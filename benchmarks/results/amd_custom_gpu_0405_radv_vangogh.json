@@ -1,0 +1,28 @@
+{
+  "device": "AMD Custom GPU 0405 (RADV VANGOGH)",
+  "vulkan_api": "1.4.350",
+  "slangc_version": "2026.14",
+  "axpby_silu_1M": {
+    "n": 1048576,
+    "gpu_ms": 0.241,
+    "cpu_ms": 8.394,
+    "speedup": 34.8,
+    "gb_s": 52.2
+  },
+  "matmul_512": {
+    "shape": [
+      512,
+      512,
+      512
+    ],
+    "gpu_ms": 1.519,
+    "cpu_ms": 1.323,
+    "speedup": 0.87,
+    "gflops": 176.7
+  },
+  "silu_mse_bwd_1M": {
+    "n": 1048576,
+    "gpu_ms": 0.716,
+    "gb_s": 46.8
+  }
+}

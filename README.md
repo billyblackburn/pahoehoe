@@ -1,0 +1,67 @@
+# pahoehoe (`import pahoe`)
+
+**Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, and living notebooks.**
+
+Named after *pāhoehoe* — smooth, low-viscosity lava — `pahoehoe` replaces GLSL
+string templates and Python shader ASTs with:
+
+- **Pure Slang shaders (`shaders/`):** type-checked generics, `interface`s,
+  modules, and first-class `[Differentiable]` reverse-mode automatic
+  differentiation (`bwd_diff`) compiled directly to SPIR-V (`-emit-spirv-directly`).
+- **Slim C11 Vulkan runtime (`csrc/`):** ~350 lines of C (`libpahoe.so`) with
+  one strict binding contract (set 0, SSBO bindings `0..7` + push constants up
+  to 128 bytes) — zero per-kernel glue code, zero CUDA, zero PyTorch required.
+- **Content-addressed `.spv` disk cache (`python/pahoe/cache.py`):** SHA-256
+  hashes source + imported `.slang` modules + entry point + flags + `slangc`
+  version so unchanged shaders load in `<0.2 ms` without re-invoking `slangc`.
+- **Single-copy deterministic notebooks (`notebooks/`):** fast defaults tuned
+  for integrated GPUs (like the Steam Deck) with an optional `FULL_BENCH`
+  toggle; per-GPU measurements live in `benchmarks/results/*.json`.
+- **Upstream Slang reproducers (`repros/`):** isolated minimal `.slang`
+  snippets + exact flags ready for `shader-slang/slang` issues or PRs.
+
+## Repository layout
+
+```text
+pahoehoe/
+├── csrc/           # Slim C11 Vulkan compute runtime (libpahoe.so) + binding ABI
+├── shaders/        # Slang modules: core/ (interfaces), ops/, autodiff/, domains/
+├── python/pahoe/   # Thin Python package (ctypes runtime, SHA-256 SPV cache, bench)
+├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb, ...)
+├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
+├── tests/          # Fast pytest numerical parity suite (Slang Vulkan vs NumPy)
+└── repros/         # Minimal upstream Slang compiler reproducers
+```
+
+## Quickstart
+
+```bash
+# 1. Build the slim C11 Vulkan core
+cmake -S csrc -B build && cmake --build build
+
+# 2. Run the pytest numerical parity + autodiff + cache suite
+PYTHONPATH=python pytest -v tests/
+
+# 3. Run the benchmark suite and write benchmarks/results/<gpu>.json
+PYTHONPATH=python python benchmarks/run.py
+```
+
+```python
+import struct
+import numpy as np
+import pahoe
+
+n = 4096
+a = np.random.default_rng(0).normal(size=n).astype(np.float32)
+b = np.random.default_rng(1).normal(size=n).astype(np.float32)
+
+with pahoe.Device(0) as dev:
+    kern = dev.load_slang("ops/axpby_act.slang", entry="axpby_silu", num_buffers=3, push_bytes=12)
+    ba, bb, bout = dev.from_numpy(a), dev.from_numpy(b), dev.buffer((n,), np.float32)
+    kern.dispatch([ba, bb, bout], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, 1.25, -0.75))
+    y = bout.to_numpy()
+```
+
+See [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) for the full
+interactive walkthrough (cache miss vs. hit, generic `IActivation` kernels,
+tiled GEMM, and `[Differentiable]` `bwd_diff` on Vulkan).

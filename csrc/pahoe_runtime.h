@@ -1,0 +1,61 @@
+/*
+ * pahoe_runtime.h — Slim C11 Vulkan/SPIR-V compute runtime for pahoehoe.
+ */
+#ifndef PAHOE_RUNTIME_H
+#define PAHOE_RUNTIME_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct PahoeContext PahoeContext;
+typedef struct PahoeBuffer PahoeBuffer;
+typedef struct PahoeKernel PahoeKernel;
+
+/* Last error string (thread-local static buffer, never NULL). */
+const char *pahoe_last_error(void);
+
+/* Device context lifecycle */
+PahoeContext *pahoe_ctx_create(int32_t device_index);
+void pahoe_ctx_destroy(PahoeContext *ctx);
+const char *pahoe_device_name(const PahoeContext *ctx);
+uint32_t pahoe_device_api_version(const PahoeContext *ctx);
+
+/* Storage buffer lifecycle + host transfers */
+PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes);
+void pahoe_buf_destroy(PahoeContext *ctx, PahoeBuffer *buf);
+uint64_t pahoe_buf_size(const PahoeBuffer *buf);
+int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, uint64_t size_bytes);
+int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst, uint64_t size_bytes);
+
+/* Compute pipeline lifecycle + dispatch */
+PahoeKernel *pahoe_kernel_create(
+    PahoeContext *ctx,
+    const uint32_t *spv_words,
+    size_t spv_bytes,
+    const char *entry_name,
+    uint32_t num_buffers,
+    uint32_t push_bytes
+);
+void pahoe_kernel_destroy(PahoeContext *ctx, PahoeKernel *kernel);
+
+int32_t pahoe_dispatch(
+    PahoeContext *ctx,
+    PahoeKernel *kernel,
+    PahoeBuffer *const *bufs,
+    uint32_t num_bufs,
+    const void *push_data,
+    uint32_t push_bytes,
+    uint32_t gx,
+    uint32_t gy,
+    uint32_t gz
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PAHOE_RUNTIME_H */

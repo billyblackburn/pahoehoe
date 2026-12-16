@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pahoehoe"
+version = "0.1.0a1"
+description = "Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, and living notebooks"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "jupyterlab>=4.0",
+    "matplotlib>=3.8",
+]
+exploratory = [
+    "slangpy>=0.30",
+]
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

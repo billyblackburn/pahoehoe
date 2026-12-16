@@ -1,0 +1,561 @@
+/*
+ * pahoe_runtime.c — Minimal C11 Vulkan 1.2+ compute runtime for Slang SPIR-V.
+ */
+#include "pahoe_runtime.h"
+#include "pahoe_bindings.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vulkan/vulkan.h>
+
+static _Thread_local char g_last_error[512] = "";
+
+static void set_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_last_error, sizeof(g_last_error), fmt, ap);
+    va_end(ap);
+}
+
+const char *pahoe_last_error(void) {
+    return g_last_error;
+}
+
+struct PahoeContext {
+    VkInstance instance;
+    VkPhysicalDevice phys;
+    VkDevice device;
+    VkQueue queue;
+    uint32_t queue_family;
+    VkCommandPool cmd_pool;
+    VkCommandBuffer cmd_buf;
+    VkFence fence;
+    VkPhysicalDeviceProperties props;
+    VkPhysicalDeviceMemoryProperties mem_props;
+};
+
+struct PahoeBuffer {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    uint64_t size;
+    void *mapped;
+};
+
+struct PahoeKernel {
+    VkShaderModule shader;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    VkDescriptorPool dpool;
+    VkDescriptorSet dset;
+    uint32_t num_buffers;
+    uint32_t push_bytes;
+};
+
+static int32_t find_memory_type(
+    const VkPhysicalDeviceMemoryProperties *mp,
+    uint32_t type_bits,
+    VkMemoryPropertyFlags required,
+    VkMemoryPropertyFlags preferred
+) {
+    int32_t fallback = -1;
+    for (uint32_t i = 0; i < mp->memoryTypeCount; ++i) {
+        if ((type_bits & (1u << i)) == 0) {
+            continue;
+        }
+        VkMemoryPropertyFlags flags = mp->memoryTypes[i].propertyFlags;
+        if ((flags & required) == required) {
+            if ((flags & preferred) == preferred) {
+                return (int32_t)i;
+            }
+            if (fallback < 0) {
+                fallback = (int32_t)i;
+            }
+        }
+    }
+    return fallback;
+}
+
+PahoeContext *pahoe_ctx_create(int32_t device_index) {
+    g_last_error[0] = '\0';
+    PahoeContext *ctx = (PahoeContext *)calloc(1, sizeof(PahoeContext));
+    if (!ctx) {
+        set_error("out of host memory");
+        return NULL;
+    }
+
+    VkApplicationInfo app_info = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "pahoehoe",
+        .applicationVersion = VK_MAKE_VERSION(0, 1, 0),
+        .pEngineName = "pahoe",
+        .engineVersion = VK_MAKE_VERSION(0, 1, 0),
+        .apiVersion = VK_API_VERSION_1_2,
+    };
+    VkInstanceCreateInfo inst_ci = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app_info,
+    };
+    VkResult rc = vkCreateInstance(&inst_ci, NULL, &ctx->instance);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateInstance failed (VkResult=%d)", (int)rc);
+        free(ctx);
+        return NULL;
+    }
+
+    uint32_t dev_count = 0;
+    vkEnumeratePhysicalDevices(ctx->instance, &dev_count, NULL);
+    if (dev_count == 0) {
+        set_error("no Vulkan physical devices found");
+        vkDestroyInstance(ctx->instance, NULL);
+        free(ctx);
+        return NULL;
+    }
+    VkPhysicalDevice *devs = (VkPhysicalDevice *)calloc(dev_count, sizeof(VkPhysicalDevice));
+    vkEnumeratePhysicalDevices(ctx->instance, &dev_count, devs);
+    if (device_index < 0 || (uint32_t)device_index >= dev_count) {
+        set_error("device_index %d out of range [0, %u)", (int)device_index, dev_count);
+        free(devs);
+        vkDestroyInstance(ctx->instance, NULL);
+        free(ctx);
+        return NULL;
+    }
+    ctx->phys = devs[device_index];
+    free(devs);
+
+    vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
+    vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->mem_props);
+
+    uint32_t qf_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qf_count, NULL);
+    VkQueueFamilyProperties *qfs = (VkQueueFamilyProperties *)calloc(qf_count, sizeof(VkQueueFamilyProperties));
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qf_count, qfs);
+    uint32_t chosen = UINT32_MAX;
+    for (uint32_t i = 0; i < qf_count; ++i) {
+        if (qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+            chosen = i;
+            if ((qfs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0) {
+                break; /* prefer dedicated compute queue when available */
+            }
+        }
+    }
+    free(qfs);
+    if (chosen == UINT32_MAX) {
+        set_error("no Vulkan compute queue family on device %s", ctx->props.deviceName);
+        vkDestroyInstance(ctx->instance, NULL);
+        free(ctx);
+        return NULL;
+    }
+    ctx->queue_family = chosen;
+
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = ctx->queue_family,
+        .queueCount = 1,
+        .pQueuePriorities = &prio,
+    };
+    VkDeviceCreateInfo dci = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &qci,
+    };
+    rc = vkCreateDevice(ctx->phys, &dci, NULL, &ctx->device);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateDevice failed (VkResult=%d)", (int)rc);
+        vkDestroyInstance(ctx->instance, NULL);
+        free(ctx);
+        return NULL;
+    }
+    vkGetDeviceQueue(ctx->device, ctx->queue_family, 0, &ctx->queue);
+
+    VkCommandPoolCreateInfo cpci = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex = ctx->queue_family,
+    };
+    rc = vkCreateCommandPool(ctx->device, &cpci, NULL, &ctx->cmd_pool);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateCommandPool failed (VkResult=%d)", (int)rc);
+        pahoe_ctx_destroy(ctx);
+        return NULL;
+    }
+
+    VkCommandBufferAllocateInfo cbai = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = ctx->cmd_pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+    rc = vkAllocateCommandBuffers(ctx->device, &cbai, &ctx->cmd_buf);
+    if (rc != VK_SUCCESS) {
+        set_error("vkAllocateCommandBuffers failed (VkResult=%d)", (int)rc);
+        pahoe_ctx_destroy(ctx);
+        return NULL;
+    }
+
+    VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    rc = vkCreateFence(ctx->device, &fci, NULL, &ctx->fence);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateFence failed (VkResult=%d)", (int)rc);
+        pahoe_ctx_destroy(ctx);
+        return NULL;
+    }
+
+    return ctx;
+}
+
+void pahoe_ctx_destroy(PahoeContext *ctx) {
+    if (!ctx) return;
+    if (ctx->device) {
+        vkDeviceWaitIdle(ctx->device);
+        if (ctx->fence) vkDestroyFence(ctx->device, ctx->fence, NULL);
+        if (ctx->cmd_pool) vkDestroyCommandPool(ctx->device, ctx->cmd_pool, NULL);
+        vkDestroyDevice(ctx->device, NULL);
+    }
+    if (ctx->instance) vkDestroyInstance(ctx->instance, NULL);
+    free(ctx);
+}
+
+const char *pahoe_device_name(const PahoeContext *ctx) {
+    return ctx ? ctx->props.deviceName : "";
+}
+
+uint32_t pahoe_device_api_version(const PahoeContext *ctx) {
+    return ctx ? ctx->props.apiVersion : 0u;
+}
+
+PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
+    if (!ctx) {
+        set_error("NULL context");
+        return NULL;
+    }
+    uint64_t alloc_size = size_bytes > 0 ? size_bytes : 4u;
+    PahoeBuffer *buf = (PahoeBuffer *)calloc(1, sizeof(PahoeBuffer));
+    if (!buf) {
+        set_error("out of host memory");
+        return NULL;
+    }
+    buf->size = size_bytes;
+
+    VkBufferCreateInfo bci = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = alloc_size,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    VkResult rc = vkCreateBuffer(ctx->device, &bci, NULL, &buf->buffer);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateBuffer failed (VkResult=%d)", (int)rc);
+        free(buf);
+        return NULL;
+    }
+
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(ctx->device, buf->buffer, &req);
+    int32_t mtype = find_memory_type(
+        &ctx->mem_props,
+        req.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+    );
+    if (mtype < 0) {
+        set_error("no HOST_VISIBLE | HOST_COHERENT memory type available");
+        vkDestroyBuffer(ctx->device, buf->buffer, NULL);
+        free(buf);
+        return NULL;
+    }
+
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = req.size,
+        .memoryTypeIndex = (uint32_t)mtype,
+    };
+    rc = vkAllocateMemory(ctx->device, &mai, NULL, &buf->memory);
+    if (rc != VK_SUCCESS) {
+        set_error("vkAllocateMemory failed for %llu bytes (VkResult=%d)", (unsigned long long)req.size, (int)rc);
+        vkDestroyBuffer(ctx->device, buf->buffer, NULL);
+        free(buf);
+        return NULL;
+    }
+    rc = vkBindBufferMemory(ctx->device, buf->buffer, buf->memory, 0);
+    if (rc != VK_SUCCESS) {
+        set_error("vkBindBufferMemory failed (VkResult=%d)", (int)rc);
+        vkFreeMemory(ctx->device, buf->memory, NULL);
+        vkDestroyBuffer(ctx->device, buf->buffer, NULL);
+        free(buf);
+        return NULL;
+    }
+    rc = vkMapMemory(ctx->device, buf->memory, 0, alloc_size, 0, &buf->mapped);
+    if (rc != VK_SUCCESS) {
+        set_error("vkMapMemory failed (VkResult=%d)", (int)rc);
+        vkFreeMemory(ctx->device, buf->memory, NULL);
+        vkDestroyBuffer(ctx->device, buf->buffer, NULL);
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+void pahoe_buf_destroy(PahoeContext *ctx, PahoeBuffer *buf) {
+    if (!ctx || !buf) return;
+    if (buf->mapped) vkUnmapMemory(ctx->device, buf->memory);
+    if (buf->buffer) vkDestroyBuffer(ctx->device, buf->buffer, NULL);
+    if (buf->memory) vkFreeMemory(ctx->device, buf->memory, NULL);
+    free(buf);
+}
+
+uint64_t pahoe_buf_size(const PahoeBuffer *buf) {
+    return buf ? buf->size : 0u;
+}
+
+int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, uint64_t size_bytes) {
+    (void)ctx;
+    if (!buf || !buf->mapped || (!src && size_bytes > 0)) {
+        set_error("invalid upload arguments");
+        return -1;
+    }
+    if (size_bytes > buf->size) {
+        set_error("upload size %llu exceeds buffer size %llu", (unsigned long long)size_bytes, (unsigned long long)buf->size);
+        return -2;
+    }
+    if (size_bytes > 0) memcpy(buf->mapped, src, (size_t)size_bytes);
+    return 0;
+}
+
+int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst, uint64_t size_bytes) {
+    (void)ctx;
+    if (!buf || !buf->mapped || (!dst && size_bytes > 0)) {
+        set_error("invalid download arguments");
+        return -1;
+    }
+    if (size_bytes > buf->size) {
+        set_error("download size %llu exceeds buffer size %llu", (unsigned long long)size_bytes, (unsigned long long)buf->size);
+        return -2;
+    }
+    if (size_bytes > 0) memcpy(dst, buf->mapped, (size_t)size_bytes);
+    return 0;
+}
+
+PahoeKernel *pahoe_kernel_create(
+    PahoeContext *ctx,
+    const uint32_t *spv_words,
+    size_t spv_bytes,
+    const char *entry_name,
+    uint32_t num_buffers,
+    uint32_t push_bytes
+) {
+    if (!ctx || !spv_words || spv_bytes == 0 || (spv_bytes % 4) != 0) {
+        set_error("invalid SPIR-V payload");
+        return NULL;
+    }
+    if (num_buffers == 0 || num_buffers > PAHOE_MAX_BUFFERS) {
+        set_error("num_buffers %u out of range [1, %u]", num_buffers, PAHOE_MAX_BUFFERS);
+        return NULL;
+    }
+    if (push_bytes > PAHOE_MAX_PUSH_BYTES) {
+        set_error("push_bytes %u exceeds limit %u", push_bytes, PAHOE_MAX_PUSH_BYTES);
+        return NULL;
+    }
+
+    PahoeKernel *k = (PahoeKernel *)calloc(1, sizeof(PahoeKernel));
+    if (!k) {
+        set_error("out of host memory");
+        return NULL;
+    }
+    k->num_buffers = num_buffers;
+    k->push_bytes = push_bytes;
+
+    VkShaderModuleCreateInfo smci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = spv_bytes,
+        .pCode = spv_words,
+    };
+    VkResult rc = vkCreateShaderModule(ctx->device, &smci, NULL, &k->shader);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateShaderModule failed (VkResult=%d)", (int)rc);
+        free(k);
+        return NULL;
+    }
+
+    VkDescriptorSetLayoutBinding bindings[PAHOE_MAX_BUFFERS];
+    for (uint32_t i = 0; i < num_buffers; ++i) {
+        bindings[i] = (VkDescriptorSetLayoutBinding){
+            .binding = i,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        };
+    }
+    VkDescriptorSetLayoutCreateInfo dslci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = num_buffers,
+        .pBindings = bindings,
+    };
+    rc = vkCreateDescriptorSetLayout(ctx->device, &dslci, NULL, &k->dsl);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateDescriptorSetLayout failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+
+    VkPushConstantRange pcr = {
+        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        .offset = 0,
+        .size = push_bytes,
+    };
+    VkPipelineLayoutCreateInfo plci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &k->dsl,
+        .pushConstantRangeCount = push_bytes > 0 ? 1u : 0u,
+        .pPushConstantRanges = push_bytes > 0 ? &pcr : NULL,
+    };
+    rc = vkCreatePipelineLayout(ctx->device, &plci, NULL, &k->layout);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreatePipelineLayout failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+
+    VkComputePipelineCreateInfo cpci = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = k->shader,
+            .pName = (entry_name && entry_name[0]) ? entry_name : "main",
+        },
+        .layout = k->layout,
+    };
+    rc = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci, NULL, &k->pipeline);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateComputePipelines failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+
+    VkDescriptorPoolSize dps = {
+        .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = num_buffers,
+    };
+    VkDescriptorPoolCreateInfo dpci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1,
+        .poolSizeCount = 1,
+        .pPoolSizes = &dps,
+    };
+    rc = vkCreateDescriptorPool(ctx->device, &dpci, NULL, &k->dpool);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateDescriptorPool failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+
+    VkDescriptorSetAllocateInfo dsai = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = k->dpool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &k->dsl,
+    };
+    rc = vkAllocateDescriptorSets(ctx->device, &dsai, &k->dset);
+    if (rc != VK_SUCCESS) {
+        set_error("vkAllocateDescriptorSets failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+
+    return k;
+}
+
+void pahoe_kernel_destroy(PahoeContext *ctx, PahoeKernel *k) {
+    if (!ctx || !k) return;
+    if (k->dpool) vkDestroyDescriptorPool(ctx->device, k->dpool, NULL);
+    if (k->pipeline) vkDestroyPipeline(ctx->device, k->pipeline, NULL);
+    if (k->layout) vkDestroyPipelineLayout(ctx->device, k->layout, NULL);
+    if (k->dsl) vkDestroyDescriptorSetLayout(ctx->device, k->dsl, NULL);
+    if (k->shader) vkDestroyShaderModule(ctx->device, k->shader, NULL);
+    free(k);
+}
+
+int32_t pahoe_dispatch(
+    PahoeContext *ctx,
+    PahoeKernel *k,
+    PahoeBuffer *const *bufs,
+    uint32_t num_bufs,
+    const void *push_data,
+    uint32_t push_bytes,
+    uint32_t gx,
+    uint32_t gy,
+    uint32_t gz
+) {
+    if (!ctx || !k || !bufs || num_bufs != k->num_buffers) {
+        set_error("buffer count mismatch: got %u, kernel expects %u", num_bufs, k ? k->num_buffers : 0u);
+        return -1;
+    }
+    if (push_bytes != k->push_bytes) {
+        set_error("push_bytes mismatch: got %u, kernel expects %u", push_bytes, k->push_bytes);
+        return -2;
+    }
+
+    VkDescriptorBufferInfo dbis[PAHOE_MAX_BUFFERS];
+    VkWriteDescriptorSet writes[PAHOE_MAX_BUFFERS];
+    for (uint32_t i = 0; i < num_bufs; ++i) {
+        dbis[i] = (VkDescriptorBufferInfo){
+            .buffer = bufs[i]->buffer,
+            .offset = 0,
+            .range = VK_WHOLE_SIZE,
+        };
+        writes[i] = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = k->dset,
+            .dstBinding = i,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &dbis[i],
+        };
+    }
+    vkUpdateDescriptorSets(ctx->device, num_bufs, writes, 0, NULL);
+
+    vkResetCommandBuffer(ctx->cmd_buf, 0);
+    VkCommandBufferBeginInfo cbbi = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    VkResult rc = vkBeginCommandBuffer(ctx->cmd_buf, &cbbi);
+    if (rc != VK_SUCCESS) {
+        set_error("vkBeginCommandBuffer failed (VkResult=%d)", (int)rc);
+        return -3;
+    }
+    vkCmdBindPipeline(ctx->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
+    vkCmdBindDescriptorSets(ctx->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->layout, 0, 1, &k->dset, 0, NULL);
+    if (push_bytes > 0 && push_data) {
+        vkCmdPushConstants(ctx->cmd_buf, k->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push_data);
+    }
+    vkCmdDispatch(ctx->cmd_buf, gx, gy, gz);
+    rc = vkEndCommandBuffer(ctx->cmd_buf);
+    if (rc != VK_SUCCESS) {
+        set_error("vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
+        return -4;
+    }
+
+    vkResetFences(ctx->device, 1, &ctx->fence);
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &ctx->cmd_buf,
+    };
+    rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
+    if (rc != VK_SUCCESS) {
+        set_error("vkQueueSubmit failed (VkResult=%d)", (int)rc);
+        return -5;
+    }
+    rc = vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX);
+    if (rc != VK_SUCCESS) {
+        set_error("vkWaitForFences failed (VkResult=%d)", (int)rc);
+        return -6;
+    }
+    return 0;
+}
