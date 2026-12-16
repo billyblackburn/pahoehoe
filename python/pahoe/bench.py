@@ -11,12 +11,16 @@ import numpy as np
 
 
 def time_ms(fn: Callable[[], Any], *, warmup: int = 2, repeats: int = 10) -> float:
+    from .runtime import sync_all_devices
+
     for _ in range(warmup):
         fn()
+        sync_all_devices()
     samples = []
     for _ in range(repeats):
         t0 = time.perf_counter()
         fn()
+        sync_all_devices()
         samples.append((time.perf_counter() - t0) * 1e3)
     return float(np.median(samples))
 

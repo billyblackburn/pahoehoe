@@ -42,6 +42,9 @@ PahoeKernel *pahoe_kernel_create(
 );
 void pahoe_kernel_destroy(PahoeContext *ctx, PahoeKernel *kernel);
 
+/* Flush any queued dispatches and wait for GPU completion. */
+int32_t pahoe_flush(PahoeContext *ctx);
+
 int32_t pahoe_dispatch(
     PahoeContext *ctx,
     PahoeKernel *kernel,

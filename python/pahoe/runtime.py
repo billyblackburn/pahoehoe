@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import weakref
 from pathlib import Path
 from typing import Iterable, Optional, Sequence, Tuple
 import numpy as np
@@ -71,6 +72,9 @@ def _lib() -> ctypes.CDLL:
     lib.pahoe_kernel_create.restype = ctypes.c_void_p
     lib.pahoe_kernel_destroy.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.pahoe_kernel_destroy.restype = None
+
+    lib.pahoe_flush.argtypes = [ctypes.c_void_p]
+    lib.pahoe_flush.restype = ctypes.c_int32
 
     lib.pahoe_dispatch.argtypes = [
         ctypes.c_void_p,
@@ -201,6 +205,16 @@ class Kernel:
             pass
 
 
+_LIVE_DEVICES: "weakref.WeakSet[Device]" = weakref.WeakSet()
+
+
+def sync_all_devices() -> None:
+    """Flush and synchronize all active Vulkan Device instances."""
+    for dev in list(_LIVE_DEVICES):
+        if dev._ptr:
+            dev.sync()
+
+
 class Device:
     """Vulkan compute device handle."""
 
@@ -210,6 +224,14 @@ class Device:
             raise RuntimeError(f"pahoe_ctx_create({index}) failed: {_err()}")
         self._ptr = ptr
         self._kernel_cache: dict[tuple, Kernel] = {}
+        _LIVE_DEVICES.add(self)
+
+    def sync(self) -> None:
+        """Flush any queued dispatches in the batch command buffer and wait for completion."""
+        if self._ptr:
+            rc = _lib().pahoe_flush(self._ptr)
+            if rc != 0:
+                raise RuntimeError(f"pahoe_flush failed: {_err()}")
 
     def cached_kernel(
         self,
