@@ -11,6 +11,10 @@ string templates and Python shader ASTs with:
 - **Slim C11 Vulkan runtime (`csrc/`):** ~350 lines of C (`libpahoe.so`) with
   one strict binding contract (set 0, SSBO bindings `0..7` + push constants up
   to 128 bytes) — zero per-kernel glue code, zero CUDA, zero PyTorch required.
+- **In-process runtime compilation + reflection (`csrc/pahoe_slang.cpp`, `%%slang`, `pahoe.live_editor`):**
+  links `libslang-compiler.so` directly (inspired by `nvpro-samples/vk_slang_editor`)
+  for ~65 ms hot-reloads in Jupyter, reflected keyword dispatch (zero `struct.pack`),
+  and auto-generated sliders for reflected push-constant uniforms.
 - **Content-addressed `.spv` disk cache (`python/pahoe/cache.py`):** SHA-256
   hashes source + imported `.slang` modules + entry point + flags + `slangc`
   version so unchanged shaders load in `<0.2 ms` without re-invoking `slangc`.
@@ -62,6 +66,8 @@ with pahoe.Device(0) as dev:
     y = bout.to_numpy()
 ```
 
-See [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) for the full
-interactive walkthrough (cache miss vs. hit, generic `IActivation` kernels,
-tiled GEMM, and `[Differentiable]` `bwd_diff` on Vulkan).
+See [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) for the
+offline-cached quickstart and
+[notebooks/01_live_slang_editor.ipynb](notebooks/01_live_slang_editor.ipynb)
+for the in-process `%%slang` cell magic, reflection API, and live Vulkan shader
+editor widget.

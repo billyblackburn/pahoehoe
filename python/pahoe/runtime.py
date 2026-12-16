@@ -9,6 +9,7 @@ from typing import Iterable, Optional, Sequence, Tuple
 import numpy as np
 
 from .cache import CompileResult, compile_slang, repo_root
+from .slang_rt import Reflection, RuntimeCompileResult, compile_source_inprocess
 
 
 def _find_lib() -> Path:
@@ -141,12 +142,28 @@ class Kernel:
         num_buffers: int,
         push_bytes: int,
         compile_info: Optional[CompileResult] = None,
+        reflection: Optional[Reflection] = None,
+        runtime_compile_info: Optional[RuntimeCompileResult] = None,
     ):
         self._device = device
         self._ptr = ptr
         self.num_buffers = int(num_buffers)
         self.push_bytes = int(push_bytes)
         self.compile_info = compile_info
+        self.reflection = reflection
+        self.runtime_compile_info = runtime_compile_info
+
+    def __call__(self, *, grid: Tuple[int, int, int], **kwargs) -> None:
+        """Reflect-driven dispatch: pass buffers and push-constant fields by Slang name."""
+        if self.reflection is None:
+            raise RuntimeError("Keyword dispatch requires reflection metadata (use dev.load_slang_source).")
+        bufs: list[Buffer] = []
+        for bb in self.reflection.buffers:
+            if bb.name not in kwargs:
+                raise KeyError(f"Missing required buffer argument {bb.name!r} (binding {bb.binding})")
+            bufs.append(kwargs[bb.name])
+        push = self.reflection.pack_push(kwargs)
+        self.dispatch(bufs, grid, push=push)
 
     def dispatch(
         self,
@@ -250,6 +267,42 @@ class Device:
         if not ptr:
             raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
         return Kernel(self, ptr, num_buffers, push_bytes, compile_info=res)
+
+    def load_slang_source(
+        self,
+        source_code: str,
+        *,
+        entry: str = "main",
+        module_name: str = "live_shader",
+        search_paths: Optional[Iterable[str | Path]] = None,
+    ) -> Kernel:
+        """Compile Slang source in-process via libslang-compiler.so with full reflection."""
+        res = compile_source_inprocess(
+            source_code, entry=entry, module_name=module_name, search_paths=search_paths
+        )
+        if not res.ok or res.reflection is None:
+            raise RuntimeError(f"In-process Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
+        refl = res.reflection
+        num_buffers = max(len(refl.buffers), 1)
+        spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
+        ptr = _lib().pahoe_kernel_create(
+            self._ptr,
+            ctypes.addressof(spv_buf),
+            len(res.spv),
+            entry.encode("utf-8"),
+            num_buffers,
+            refl.push_bytes,
+        )
+        if not ptr:
+            raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
+        return Kernel(
+            self,
+            ptr,
+            num_buffers,
+            refl.push_bytes,
+            reflection=refl,
+            runtime_compile_info=res,
+        )
 
     def close(self) -> None:
         if self._ptr:

@@ -8,3 +8,4 @@ dist/
 .pixi/
 *.spv
 python/pahoe/libpahoe.so
+python/pahoe/libpahoe_slang.so
