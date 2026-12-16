@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .bench import gpu_slug, save_benchmark_json, time_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
-from .editor import DEFAULT_LIVE_SHADER, live_editor, render_shader_rgba
+from .editor import DEFAULT_LIVE_SHADER, SHADER_PRESETS, live_editor, parse_slider_hints, render_shader_rgba
 from .runtime import Buffer, Device, Kernel
 from .slang_rt import (
     BufferBinding,
@@ -23,6 +23,7 @@ __all__ = [
     "BufferBinding",
     "CompileResult",
     "DEFAULT_LIVE_SHADER",
+    "SHADER_PRESETS",
     "Device",
     "Kernel",
     "PushField",

@@ -76,18 +76,17 @@ def test_reflected_keyword_dispatch_and_cell_magic():
     np.testing.assert_allclose(got, x * 2.5 - 1.25, rtol=1e-5, atol=1e-5)
 
 
-def test_live_editor_render_shader_rgba():
+def test_live_editor_all_presets_and_slider_hints():
+    hints = pahoe.parse_slider_hints(pahoe.DEFAULT_LIVE_SHADER)
+    assert hints["freq"] == (0.5, 10.0, 4.0)
+    assert hints["swirl"] == (-6.0, 6.0, 2.4)
+
     with pahoe.Device(0) as dev:
-        rgba, info = pahoe.render_shader_rgba(
-            dev,
-            pahoe.DEFAULT_LIVE_SHADER,
-            width=256,
-            height=192,
-            uniforms={"time": 0.5, "freq": 4.0, "swirl": 2.2, "contrast": 1.6},
-        )
-    assert rgba.shape == (192, 256, 4)
-    assert rgba.dtype == np.uint8
-    assert rgba[..., 3].min() == 255
-    assert int(rgba[..., :3].max()) > 180
-    assert info["threadgroup"] == (16, 16, 1)
-    assert "time" in [f[0] for f in info["push_fields"]]
+        for name, src in pahoe.SHADER_PRESETS.items():
+            rgba, info = pahoe.render_shader_rgba(dev, src, width=256, height=192)
+            assert rgba.shape == (192, 256, 4), name
+            assert rgba.dtype == np.uint8, name
+            assert rgba[..., 3].min() == 255, name
+            assert int(rgba[..., :3].max()) > 160, name
+            assert info["threadgroup"] == (16, 16, 1), name
+            assert "time" in [f[0] for f in info["push_fields"]], name
