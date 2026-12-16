@@ -66,8 +66,10 @@ with pahoe.Device(0) as dev:
     y = bout.to_numpy()
 ```
 
-See [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) for the
-offline-cached quickstart and
-[notebooks/01_live_slang_editor.ipynb](notebooks/01_live_slang_editor.ipynb)
-for the in-process `%%slang` cell magic, reflection API, and live Vulkan shader
-editor widget.
+## Notebooks
+
+| Notebook | What it covers |
+| --- | --- |
+| [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) | Offline SHA-256 cached Slang→SPIR-V compilation, generic `interface` activations, tiled matmul, and Steam Deck vs. NumPy benchmarks. |
+| [notebooks/01_live_slang_editor.ipynb](notebooks/01_live_slang_editor.ipynb) | In-process `libslang-compiler.so` compilation, `%%slang` cell magic, Slang reflection inspector, `// @slider(...)` auto-controls, and 4 interactive GPU presets. |
+| [notebooks/02_autodiff_kernels.ipynb](notebooks/02_autodiff_kernels.ipynb) | End-to-end `[Differentiable]` 2D neural field (499-parameter Fourier + SiLU MLP) trained 100% on Vulkan via Slang `bwd_diff()` + GPU Adam (`9.42e-05` finite-difference parity, `350×` MSE drop / `35.2 dB` PSNR in 300 steps). |
