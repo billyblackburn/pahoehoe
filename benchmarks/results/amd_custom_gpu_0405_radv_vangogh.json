@@ -4,10 +4,10 @@
   "slangc_version": "2026.14",
   "axpby_silu_1M": {
     "n": 1048576,
-    "gpu_ms": 0.241,
-    "cpu_ms": 8.394,
-    "speedup": 34.8,
-    "gb_s": 52.2
+    "gpu_ms": 0.269,
+    "cpu_ms": 8.595,
+    "speedup": 31.98,
+    "gb_s": 46.8
   },
   "matmul_512": {
     "shape": [
@@ -15,14 +15,44 @@
       512,
       512
     ],
-    "gpu_ms": 1.519,
-    "cpu_ms": 1.323,
-    "speedup": 0.87,
-    "gflops": 176.7
+    "gpu_ms": 1.462,
+    "cpu_ms": 6.059,
+    "speedup": 4.15,
+    "gflops": 183.6
   },
   "silu_mse_bwd_1M": {
     "n": 1048576,
-    "gpu_ms": 0.716,
-    "gb_s": 46.8
+    "gpu_ms": 0.647,
+    "gb_s": 51.8
+  },
+  "softmax_1024x512": {
+    "shape": [
+      1024,
+      512
+    ],
+    "gpu_ms": 0.461,
+    "cpu_ms": 2.615,
+    "speedup": 5.68
+  },
+  "rmsnorm_1024x512": {
+    "shape": [
+      1024,
+      512
+    ],
+    "gpu_ms": 0.324,
+    "cpu_ms": 1.165,
+    "speedup": 3.59
+  },
+  "fused_attention_4h_256x64": {
+    "shape": [
+      1,
+      4,
+      256,
+      64
+    ],
+    "causal": true,
+    "gpu_ms": 2.148,
+    "cpu_ms": 21.486,
+    "speedup": 10.0
   }
 }

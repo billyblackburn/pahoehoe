@@ -1,0 +1,138 @@
+// array/reduce.slang — Subgroup-accelerated axis/full reductions via Slang Wave intrinsics.
+// Strict pahoehoe binding ABI: set 0, bindings 0..1 + 16-byte push constants.
+
+[[vk::binding(0, 0)]] StructuredBuffer<float> X;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> Y;
+
+struct ReducePC {
+    uint outer;
+    uint reduce_len;
+    uint inner;
+    uint divide_by_len;  // 1 for mean, 0 otherwise
+};
+
+[[vk::push_constant]]
+ConstantBuffer<ReducePC> pc;
+
+interface IReduceOp {
+    static float identity();
+    static float combine(float a, float b);
+    static float wave_reduce(float v);
+}
+
+struct ReduceSum : IReduceOp {
+    static float identity() { return 0.0f; }
+    static float combine(float a, float b) { return a + b; }
+    static float wave_reduce(float v) { return WaveActiveSum(v); }
+}
+
+struct ReduceMax : IReduceOp {
+    static float identity() { return -3.402823466e+38f; }
+    static float combine(float a, float b) { return max(a, b); }
+    static float wave_reduce(float v) { return WaveActiveMax(v); }
+}
+
+struct ReduceMin : IReduceOp {
+    static float identity() { return 3.402823466e+38f; }
+    static float combine(float a, float b) { return min(a, b); }
+    static float wave_reduce(float v) { return WaveActiveMin(v); }
+}
+
+static const uint WG = 256u;
+groupshared float smem[32];  // supports wave sizes down to 8 (WG/8 = 32)
+groupshared uint smem_idx[32];
+
+void run_reduce<Op : IReduceOp>(uint3 gid, uint3 lid) {
+    uint out_idx = gid.x;
+    uint total_out = pc.outer * pc.inner;
+    if (out_idx >= total_out) return;
+
+    uint o = out_idx / pc.inner;
+    uint i = out_idx % pc.inner;
+    uint base = o * pc.reduce_len * pc.inner + i;
+
+    float acc = Op::identity();
+    for (uint r = lid.x; r < pc.reduce_len; r += WG) {
+        acc = Op::combine(acc, X[base + r * pc.inner]);
+    }
+
+    uint lane = WaveGetLaneIndex();
+    uint wave_size = WaveGetLaneCount();
+    uint wave_id = lid.x / wave_size;
+    uint num_waves = (WG + wave_size - 1u) / wave_size;
+
+    float wval = Op::wave_reduce(acc);
+    if (lane == 0u) {
+        smem[wave_id] = wval;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (wave_id == 0u) {
+        float v = (lane < num_waves) ? smem[lane] : Op::identity();
+        float total = Op::wave_reduce(v);
+        if (lane == 0u) {
+            Y[out_idx] = (pc.divide_by_len != 0u) ? (total / float(pc.reduce_len)) : total;
+        }
+    }
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void reduce_sum(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
+    run_reduce<ReduceSum>(gid, lid);
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void reduce_max(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
+    run_reduce<ReduceMax>(gid, lid);
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void reduce_min(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
+    run_reduce<ReduceMin>(gid, lid);
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void reduce_argmax(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
+    uint out_idx = gid.x;
+    uint total_out = pc.outer * pc.inner;
+    if (out_idx >= total_out) return;
+
+    uint o = out_idx / pc.inner;
+    uint i = out_idx % pc.inner;
+    uint base = o * pc.reduce_len * pc.inner + i;
+
+    float best_v = -3.402823466e+38f;
+    uint best_i = 0u;
+    for (uint r = lid.x; r < pc.reduce_len; r += WG) {
+        float v = X[base + r * pc.inner];
+        if (v > best_v) {
+            best_v = v;
+            best_i = r;
+        }
+    }
+
+    uint lane = WaveGetLaneIndex();
+    uint wave_size = WaveGetLaneCount();
+    uint wave_id = lid.x / wave_size;
+    uint num_waves = (WG + wave_size - 1u) / wave_size;
+
+    float wmax = WaveActiveMax(best_v);
+    uint cand = (best_v == wmax) ? best_i : 0xFFFFFFFFu;
+    uint widx = WaveActiveMin(cand);
+    if (lane == 0u) {
+        smem[wave_id] = wmax;
+        smem_idx[wave_id] = widx;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (wave_id == 0u) {
+        float v = (lane < num_waves) ? smem[lane] : -3.402823466e+38f;
+        uint idx = (lane < num_waves) ? smem_idx[lane] : 0xFFFFFFFFu;
+        float gmax = WaveActiveMax(v);
+        uint gcand = (v == gmax) ? idx : 0xFFFFFFFFu;
+        uint gidx = WaveActiveMin(gcand);
+        if (lane == 0u) {
+            Y[out_idx] = float(gidx);
+        }
+    }
+}

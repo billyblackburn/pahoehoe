@@ -167,13 +167,13 @@ class Kernel:
 
     def dispatch(
         self,
-        buffers: Sequence[Buffer],
+        buffers: Sequence[object],
         grid: Tuple[int, int, int],
         push: bytes = b"",
     ) -> None:
         n = len(buffers)
         arr_t = ctypes.c_void_p * n
-        buf_ptrs = arr_t(*(b._ptr for b in buffers))
+        buf_ptrs = arr_t(*(getattr(b, "buffer", b)._ptr for b in buffers))
         push_buf = ctypes.create_string_buffer(push, len(push)) if push else None
         rc = _lib().pahoe_dispatch(
             self._device._ptr,
@@ -209,6 +209,25 @@ class Device:
         if not ptr:
             raise RuntimeError(f"pahoe_ctx_create({index}) failed: {_err()}")
         self._ptr = ptr
+        self._kernel_cache: dict[tuple, Kernel] = {}
+
+    def cached_kernel(
+        self,
+        source: str | Path,
+        *,
+        entry: str = "main",
+        num_buffers: int,
+        push_bytes: int = 0,
+    ) -> Kernel:
+        """Load and cache a compiled Slang kernel on this Device."""
+        key = (str(source), entry, int(num_buffers), int(push_bytes))
+        kern = self._kernel_cache.get(key)
+        if kern is None:
+            kern = self.load_slang(
+                source, entry=entry, num_buffers=num_buffers, push_bytes=push_bytes
+            )
+            self._kernel_cache[key] = kern
+        return kern
 
     @property
     def name(self) -> str:
@@ -306,6 +325,9 @@ class Device:
 
     def close(self) -> None:
         if self._ptr:
+            for kern in list(self._kernel_cache.values()):
+                kern.close()
+            self._kernel_cache.clear()
             _lib().pahoe_ctx_destroy(self._ptr)
             self._ptr = 0
 
