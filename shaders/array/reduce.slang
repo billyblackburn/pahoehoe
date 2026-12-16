@@ -68,7 +68,10 @@ void run_reduce<Op : IReduceOp>(uint3 gid, uint3 lid) {
     GroupMemoryBarrierWithGroupSync();
 
     if (wave_id == 0u) {
-        float v = (lane < num_waves) ? smem[lane] : Op::identity();
+        float v = Op::identity();
+        for (uint w = lane; w < num_waves; w += wave_size) {
+            v = Op::combine(v, smem[w]);
+        }
         float total = Op::wave_reduce(v);
         if (lane == 0u) {
             Y[out_idx] = (pc.divide_by_len != 0u) ? (total / float(pc.reduce_len)) : total;
@@ -126,8 +129,16 @@ void reduce_argmax(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     GroupMemoryBarrierWithGroupSync();
 
     if (wave_id == 0u) {
-        float v = (lane < num_waves) ? smem[lane] : -3.402823466e+38f;
-        uint idx = (lane < num_waves) ? smem_idx[lane] : 0xFFFFFFFFu;
+        float v = -3.402823466e+38f;
+        uint idx = 0xFFFFFFFFu;
+        for (uint w = lane; w < num_waves; w += wave_size) {
+            float sv = smem[w];
+            uint si = smem_idx[w];
+            if (sv > v || (sv == v && si < idx)) {
+                v = sv;
+                idx = si;
+            }
+        }
         float gmax = WaveActiveMax(v);
         uint gcand = (v == gmax) ? idx : 0xFFFFFFFFu;
         uint gidx = WaveActiveMin(gcand);

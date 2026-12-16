@@ -1,30 +1,54 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "pahoehoe"
 version = "0.1.0a1"
-description = "Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, and living notebooks"
+description = "Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, live shader editor, and Array API 2023.12"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
+keywords = ["vulkan", "slang", "gpu", "compute", "spirv", "autodiff", "array-api"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering",
+]
 dependencies = [
     "numpy>=1.24",
 ]
 
+[project.urls]
+Homepage = "https://github.com/billyblackburn/pahoehoe"
+Repository = "https://github.com/billyblackburn/pahoehoe"
+Issues = "https://github.com/billyblackburn/pahoehoe/issues"
+
 [project.optional-dependencies]
+notebooks = [
+    "jupyterlab>=4.0",
+    "ipywidgets>=8.0",
+    "pillow>=10.0",
+]
 dev = [
     "pytest>=8.0",
     "jupyterlab>=4.0",
-    "matplotlib>=3.8",
+    "ipywidgets>=8.0",
+    "pillow>=10.0",
 ]
 exploratory = [
     "slangpy>=0.30",
 ]
 
-[tool.setuptools.packages.find]
-where = ["python"]
+[tool.scikit-build]
+cmake.source-dir = "csrc"
+wheel.packages = ["python/pahoe"]
+build-dir = "build/{wheel_tag}"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

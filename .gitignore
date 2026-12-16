@@ -9,3 +9,4 @@ dist/
 *.spv
 python/pahoe/libpahoe.so
 python/pahoe/libpahoe_slang.so
+python/pahoe/_shaders/

@@ -40,14 +40,19 @@ pahoehoe/
 ## Quickstart
 
 ```bash
-# 1. Build the slim C11 Vulkan core
-cmake -S csrc -B build && cmake --build build
+# 1. Install standalone toolchain (Slang 2026.14, Vulkan headers, CMake, pytest, JupyterLab)
+pixi install
 
-# 2. Run the pytest numerical parity + autodiff + cache suite
-PYTHONPATH=python pytest -v tests/
+# 2. Build libpahoe.so + libpahoe_slang.so and install editable
+pixi run build
+pixi run install-editable
 
-# 3. Run the benchmark suite and write benchmarks/results/<gpu>.json
-PYTHONPATH=python python benchmarks/run.py
+# 3. Run the full numerical parity, autodiff, live-editor, and ML suite
+pixi run test          # real Vulkan GPU
+pixi run test-lavapipe # headless CPU Vulkan (same as GitHub Actions CI)
+
+# 4. Run benchmarks and write benchmarks/results/<gpu>.json
+pixi run bench
 ```
 
 ```python

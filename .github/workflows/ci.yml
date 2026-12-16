@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-linux-lavapipe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system Vulkan loader
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 libvulkan-dev
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Build C/C++ runtime and install pahoehoe editable
+        run: |
+          pixi run build
+          pixi run install-editable
+
+      - name: Run full pytest suite on Vulkan (Mesa Lavapipe)
+        run: pixi run test-lavapipe

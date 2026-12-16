@@ -20,6 +20,7 @@ ConstantBuffer<MlPC> pc;
 
 static const uint WG = 256u;
 groupshared float smem[32];
+groupshared float smem_out;
 
 float wg_reduce_sum(float val, uint lid) {
     uint lane = WaveGetLaneIndex();
@@ -30,12 +31,17 @@ float wg_reduce_sum(float val, uint lid) {
     if (lane == 0u) smem[wave_id] = w;
     GroupMemoryBarrierWithGroupSync();
     if (wave_id == 0u) {
-        float v = (lane < num_waves) ? smem[lane] : 0.0f;
+        float v = 0.0f;
+        for (uint k = lane; k < num_waves; k += wave_size) {
+            v += smem[k];
+        }
         float tot = WaveActiveSum(v);
-        if (lane == 0u) smem[0] = tot;
+        if (lane == 0u) smem_out = tot;
     }
     GroupMemoryBarrierWithGroupSync();
-    return smem[0];
+    float res = smem_out;
+    GroupMemoryBarrierWithGroupSync();
+    return res;
 }
 
 float wg_reduce_max(float val, uint lid) {
@@ -47,12 +53,17 @@ float wg_reduce_max(float val, uint lid) {
     if (lane == 0u) smem[wave_id] = w;
     GroupMemoryBarrierWithGroupSync();
     if (wave_id == 0u) {
-        float v = (lane < num_waves) ? smem[lane] : -3.402823466e+38f;
+        float v = -3.402823466e+38f;
+        for (uint k = lane; k < num_waves; k += wave_size) {
+            v = max(v, smem[k]);
+        }
         float tot = WaveActiveMax(v);
-        if (lane == 0u) smem[0] = tot;
+        if (lane == 0u) smem_out = tot;
     }
     GroupMemoryBarrierWithGroupSync();
-    return smem[0];
+    float res = smem_out;
+    GroupMemoryBarrierWithGroupSync();
+    return res;
 }
 
 [shader("compute")]
@@ -140,6 +151,7 @@ void layernorm_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
 // Dispatch grid: (N, BH, 1) with [numthreads(128, 1, 1)].
 static const uint ATTN_WG = 128u;
 groupshared float attn_smem[16];
+groupshared float attn_smem_out;
 
 float attn_wg_sum(float val, uint lid) {
     uint lane = WaveGetLaneIndex();
@@ -150,12 +162,17 @@ float attn_wg_sum(float val, uint lid) {
     if (lane == 0u) attn_smem[wave_id] = w;
     GroupMemoryBarrierWithGroupSync();
     if (wave_id == 0u) {
-        float v = (lane < num_waves) ? attn_smem[lane] : 0.0f;
+        float v = 0.0f;
+        for (uint k = lane; k < num_waves; k += wave_size) {
+            v += attn_smem[k];
+        }
         float tot = WaveActiveSum(v);
-        if (lane == 0u) attn_smem[0] = tot;
+        if (lane == 0u) attn_smem_out = tot;
     }
     GroupMemoryBarrierWithGroupSync();
-    return attn_smem[0];
+    float res = attn_smem_out;
+    GroupMemoryBarrierWithGroupSync();
+    return res;
 }
 
 [shader("compute")]
