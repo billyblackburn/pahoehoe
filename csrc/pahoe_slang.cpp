@@ -262,7 +262,23 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
     const char *ename = (entry_name && entry_name[0]) ? entry_name : "main";
     Slang::ComPtr<slang::IEntryPoint> ep;
     if (SLANG_FAILED(module->findEntryPointByName(ename, ep.writeRef())) || !ep) {
-        res->diagnostics = dup_cstr(diag_str + "\nEntry point not found: " + std::string(ename));
+        std::string avail;
+        SlangInt32 ep_count = module->getDefinedEntryPointCount();
+        for (SlangInt32 i = 0; i < ep_count; ++i) {
+            Slang::ComPtr<slang::IEntryPoint> cand;
+            if (SLANG_SUCCEEDED(module->getDefinedEntryPoint(i, cand.writeRef())) && cand) {
+                if (!avail.empty()) avail += ", ";
+                const char *cname = cand->getFunctionReflection() ? cand->getFunctionReflection()->getName() : "?";
+                avail += cname ? cname : "?";
+            }
+        }
+        std::string msg = diag_str;
+        if (!msg.empty()) msg += "\n";
+        msg += "Entry point not found: '" + std::string(ename) + "'";
+        msg += avail.empty()
+            ? " (module defines no [shader(\"compute\")] entry points)"
+            : (" (available entry points: [" + avail + "])");
+        res->diagnostics = dup_cstr(msg);
         return res;
     }
 

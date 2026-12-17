@@ -2,6 +2,8 @@
 
 **Write typed, differentiable GPU kernels in pure Slang and run them on any Vulkan GPU from Python — zero CUDA, zero PyTorch, zero `struct.pack`.**
 
+> *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json` so every edit closes the loop in seconds. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
+
 ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](docs/assets/maxwell_photonics.png)
 
 | Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) | Tiled N-Body Galaxy Merger (`23.15 GInt/s` on Steam Deck) |

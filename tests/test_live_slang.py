@@ -179,3 +179,19 @@ def test_runtime_safety_validation_and_pool_trim():
             k(out=buf, gain=1.0)
 
         dev.trim_pool()
+
+        # Self-describing kernel signature & testing helpers
+        desc = k.describe()
+        assert "fill_gain(" in desc
+        assert "out: rw[0]" in desc
+        assert "n: uint32=auto" in desc
+        assert "numthreads(64, 1, 1)" in desc
+
+        out2 = pahoe.zeros((16,), device=dev)
+        got = pahoe.testing.dispatch_and_download(k, out=out2, gain=4.5)
+        pahoe.testing.assert_allclose(got, np.full((16,), 4.5, np.float32))
+
+        # Actionable entry-point listing when requested entry name does not exist
+        bad_ep = pahoe.compile_source_inprocess(src, entry="does_not_exist", module_name="bad_ep_mod")
+        assert not bad_ep.ok
+        assert "fill_gain" in bad_ep.diagnostics

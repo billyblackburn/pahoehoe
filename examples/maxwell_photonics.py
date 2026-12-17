@@ -1,0 +1,102 @@
+"""Headless CLI example: 2D Maxwell FDTD inverse silicon-photonics beam splitter via Slang bwd_diff().
+
+Run:
+    python examples/maxwell_photonics.py
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+import time
+
+import numpy as np
+import pahoe
+
+
+def main() -> None:
+    w, h, pad, steps, win_start, opt_steps = 40, 40, 6, 48, 34, 30
+    dt, omega, sigma2 = 0.5, 0.52, 4.0
+    src_x, src_y = 9, 20
+    win_len = steps - win_start + 1
+    loss_weight = -2.0 / win_len
+
+    eps_np = np.ones((h, w), dtype=np.float32)
+    eps_np[18:22, 6:14] = 3.2
+    eps_np[12:16, 26:34] = 3.2
+    eps_np[24:28, 26:34] = 3.2
+    dmask = np.zeros((h, w), dtype=np.float32)
+    dmask[10:30, 14:26] = 1.0
+    eps_np[10:30, 14:26] = 2.0
+
+    pmask = np.zeros((h, w), dtype=np.float32)
+    pmask[12:16, 29:32] = 1.0
+    pmask[24:28, 29:32] = 1.0
+
+    with pahoe.Device(0) as dev:
+        k_h = dev.load_slang("domains/maxwell_fdtd_fwd.slang", entry="fdtd_h_fwd", num_buffers=6, push_bytes=32)
+        k_e = dev.load_slang("domains/maxwell_fdtd_fwd.slang", entry="fdtd_e_fwd", num_buffers=6, push_bytes=32)
+        k_eb = dev.load_slang("domains/maxwell_fdtd_bwd.slang", entry="fdtd_e_bwd", num_buffers=8, push_bytes=32)
+        k_hb = dev.load_slang("domains/maxwell_fdtd_bwd.slang", entry="fdtd_h_bwd", num_buffers=8, push_bytes=32)
+        k_ia = dev.load_slang("domains/maxwell_fdtd_loss.slang", entry="fdtd_intensity_grad_add", num_buffers=4, push_bytes=16)
+        k_mg = dev.load_slang("domains/maxwell_fdtd_loss.slang", entry="fdtd_mask_grad", num_buffers=4, push_bytes=16)
+        k_ce = dev.load_slang("domains/maxwell_fdtd_loss.slang", entry="fdtd_clamp_eps", num_buffers=4, push_bytes=16)
+        k_z = dev.load_slang("domains/maxwell_fdtd_loss.slang", entry="fdtd_zero_two", num_buffers=4, push_bytes=16)
+        k_adam = dev.load_slang("autodiff/neural_field_adam.slang", entry="adam_step", num_buffers=4, push_bytes=16)
+
+        n = w * h
+        g2 = ((w + 15) // 16, (h + 15) // 16, 1)
+        g1 = ((n + 255) // 256, 1, 1)
+        zeros = np.zeros((h, w), np.float32)
+
+        ez = [dev.from_numpy(zeros) for _ in range(steps + 1)]
+        hx = [dev.from_numpy(zeros) for _ in range(steps + 1)]
+        hy = [dev.from_numpy(zeros) for _ in range(steps + 1)]
+        b_eps, b_pm, b_dm = dev.from_numpy(eps_np), dev.from_numpy(pmask), dev.from_numpy(dmask)
+        g_ez, g_hx, g_hy = dev.buffer((h, w), np.float32), dev.buffer((h, w), np.float32), dev.buffer((h, w), np.float32)
+        g_ez2, g_hx2, g_hy2 = dev.buffer((h, w), np.float32), dev.buffer((h, w), np.float32), dev.buffer((h, w), np.float32)
+        g_eps = dev.buffer((h, w), np.float32)
+        b_m, b_v = dev.from_numpy(zeros), dev.from_numpy(zeros)
+
+        def fwd():
+            for t in range(steps):
+                amp = min(1.0, (t + 1) / 8.0) * math.sin(omega * (t + 1))
+                pc = struct.pack("<IIIIIfff", w, h, pad, src_x, src_y, dt, amp, sigma2)
+                k_h.dispatch([ez[t], hx[t], hy[t], b_eps, hx[t + 1], hy[t + 1]], g2, push=pc)
+                k_e.dispatch([ez[t], hx[t + 1], hy[t + 1], b_eps, ez[t + 1], ez[t + 1]], g2, push=pc)
+
+        def port_power() -> float:
+            fwd()
+            return sum(float(np.sum(pmask * ez[t].to_numpy() ** 2)) for t in range(win_start, steps + 1)) / win_len
+
+        p0 = port_power()
+        t0 = time.perf_counter()
+        pc_bwd = struct.pack("<IIIIIfff", w, h, pad, 0, 0, dt, 0.0, 1.0)
+        pc_z = struct.pack("<Ifff", n, 0.0, 0.0, 0.0)
+        pc_l = struct.pack("<Ifff", n, loss_weight, 0.0, 0.0)
+
+        for step in range(1, opt_steps + 1):
+            fwd()
+            k_z.dispatch([b_eps, b_eps, g_ez, g_hx], g1, push=pc_z)
+            k_z.dispatch([b_eps, b_eps, g_hy, g_eps], g1, push=pc_z)
+            cez, chx, chy, nez, nhx, nhy = g_ez, g_hx, g_hy, g_ez2, g_hx2, g_hy2
+            for t in range(steps - 1, -1, -1):
+                if t + 1 >= win_start:
+                    k_ia.dispatch([ez[t + 1], b_pm, cez, cez], g1, push=pc_l)
+                k_z.dispatch([b_eps, b_eps, nez, nhx], g1, push=pc_z)
+                k_z.dispatch([b_eps, b_eps, nhy, nhy], g1, push=pc_z)
+                k_eb.dispatch([hx[t + 1], hy[t + 1], b_eps, cez, nez, chx, chy, g_eps], g2, push=pc_bwd)
+                k_hb.dispatch([chx, chy, b_eps, cez, nez, nhx, nhy, g_eps], g2, push=pc_bwd)
+                cez, chx, chy, nez, nhx, nhy = nez, nhx, nhy, cez, chx, chy
+            k_mg.dispatch([b_eps, b_dm, g_eps, g_eps], g1, push=pc_z)
+            k_adam.dispatch([b_eps, g_eps, b_m, b_v], g1, push=struct.pack("<Ifff", n, 0.08, 1.0 - 0.9**step, 1.0 - 0.999**step))
+            k_ce.dispatch([b_eps, b_dm, b_eps, b_eps], g1, push=struct.pack("<Ifff", n, 0.0, 1.0, 3.5))
+
+        p_end = port_power()
+        dt_s = time.perf_counter() - t0
+        assert p_end > p0 * 1.5
+        print(f"maxwell_photonics.py OK: power {p0:.4f} -> {p_end:.4f} ({p_end / p0:.2f}x gain in {dt_s:.2f}s)")
+
+
+if __name__ == "__main__":
+    main()

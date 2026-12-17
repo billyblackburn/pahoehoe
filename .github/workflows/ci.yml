@@ -30,8 +30,19 @@ jobs:
           pixi run build
           pixi run install-editable
 
-      - name: Run full pytest suite on Vulkan (Mesa Lavapipe + Validation Layers)
-        run: pixi run test-lavapipe
+      - name: Run full pytest suite and plain Python examples on Vulkan (Lavapipe + VVL)
+        run: |
+          pixi run test-lavapipe
+          pixi run bash -c '
+            set -e
+            LVP_ICD=$(ls "$CONDA_PREFIX/share/vulkan/icd.d"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
+            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
+              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
+              python examples/quickstart.py
+            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
+              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
+              python examples/maxwell_photonics.py
+          '
 
       - name: Build self-contained manylinux wheel via auditwheel
         run: |

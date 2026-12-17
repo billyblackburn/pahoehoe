@@ -222,6 +222,26 @@ class Kernel:
         self.reflection = reflection
         self.runtime_compile_info = runtime_compile_info
 
+    def describe(self) -> str:
+        """Return a human- and agent-readable signature describing bindings, push fields, and threadgroup."""
+        if self.reflection is None:
+            return f"Kernel(buffers={self.num_buffers}, push_bytes={self.push_bytes})"
+        r = self.reflection
+        parts: list[str] = []
+        for bb in r.buffers:
+            mode = "rw" if bb.writable else "ro"
+            parts.append(f"{bb.name}: {mode}[{bb.binding}]")
+        auto_fields = {"n", "width", "height"}
+        for pf in r.push_fields:
+            tname = pf.dtype if pf.count == 1 else f"{pf.dtype}[{pf.count}]"
+            suffix = "=auto" if pf.name in auto_fields else ""
+            parts.append(f"{pf.name}: {tname}{suffix}")
+        tx, ty, tz = r.threadgroup
+        return f"{r.entry}({', '.join(parts)}) [numthreads({tx}, {ty}, {tz})]"
+
+    def __repr__(self) -> str:
+        return f"pahoe.Kernel<{self.describe()}>"
+
     def __call__(
         self,
         *,

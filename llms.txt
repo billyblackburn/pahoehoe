@@ -1,0 +1,57 @@
+# pahoehoe (`import pahoe`) — Concise API & Recipe Reference
+
+> Slang-first Vulkan compute runtime for Python. Zero CUDA, zero PyTorch, zero `struct.pack`.
+> Runs on AMD/Steam Deck, Intel, NVIDIA, and headless CPU Mesa Lavapipe.
+
+## Install & Health Check
+```bash
+pip install pahoehoe
+pahoe doctor --json   # End-to-end compile -> dispatch -> download verification
+pahoe doctor --list   # Enumerate all Vulkan physical devices
+```
+
+## Recipe 1: Write & Run a Custom Slang Kernel (Auto-Grid + Reflection)
+```python
+import numpy as np
+import pahoe
+
+saxpy = pahoe.compile_kernel("""
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] StructuredBuffer<float> y;
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> out;
+struct P { uint n; float a; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void saxpy(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x < pc.n) out[tid.x] = pc.a * x[tid.x] + y[tid.x];
+}
+""")
+
+print(saxpy.describe())  # saxpy(x: ro[0], y: ro[1], out: rw[2], n: uint32=auto, a: float32) [numthreads(256, 1, 1)]
+x = pahoe.asarray(np.ones(4096, np.float32))
+y = pahoe.asarray(np.full(4096, 2.0, np.float32))
+out = pahoe.zeros(x.shape)
+saxpy(x=x, y=y, out=out, a=3.0)
+pahoe.testing.assert_allclose(out, np.full(4096, 5.0, np.float32))
+```
+
+## Recipe 2: Typed GPU Arrays (`float32`, `int32`, `bool`) & `pahoe.nn`
+```python
+import pahoe
+
+x = pahoe.asarray([[1.0, 2.0, 3.0, 4.0]])
+probs = pahoe.nn.softmax(x)                      # subgroup WaveActiveMax/WaveActiveSum
+idx = probs.argmax(axis=-1)                      # int32 pahoe.Array
+mask = probs > 0.2                               # bool pahoe.Array
+attn = pahoe.nn.fused_attention(q, k, v, causal=True)  # online-softmax, zero NxM VRAM
+```
+
+## Core API Surface
+- `pahoe.Device(index=0)` — `.info()`, `.sync()`, `.trim_pool()`, `.buffer(shape, dtype)`, `.from_numpy(arr)`, `.load_slang(...)`, `.load_slang_source(...)`, `Device.count()`
+- `pahoe.compile_kernel(source, entry=None, device=None)` — cached in-process Slang compile + auto-grid `Kernel`
+- `Kernel.describe()` — reflected signature (`buffers`, `push_fields`, `[numthreads(...)]`)
+- `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`), `float32`/`int32`/`bool`, `+ - * / ** @`, 4D broadcast, `where`, slicing, `concat`, `stack`, `permute_dims`, `sum`/`prod`/`mean`/`max`/`min`/`var`/`std`/`all`/`any`/`argmax`
+- `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention`
+- `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
+- `pahoe.live_editor()` — interactive Jupyter Slang widget (`%%slang`, `// @slider(min, max, default)`)
