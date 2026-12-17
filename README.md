@@ -148,7 +148,7 @@ saxpy(x=x, y=y, out=out, a=2.5)        # grid & `n` inferred automatically from 
 probs = pahoe.nn.softmax(out.reshape(64, 64))
 ```
 
-## Examples & live Jupyter support
+## Examples & reactive marimo apps
 
 Runnable plain-Python examples live in [`examples/`](examples/) and are executed in CI:
 
@@ -158,14 +158,9 @@ Runnable plain-Python examples live in [`examples/`](examples/) and are executed
 | [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py) | Inverse design of a 2D Maxwell FDTD silicon-photonics beam splitter using Slang `bwd_diff`. |
 | [`examples/eda_power_plants.py`](examples/eda_power_plants.py) | Real-world WRI Global Power Plant dataset on Vulkan: Arrow/GeoArrow GPU EDA, era-drift comparison, and a custom Slang capacity-factor audit kernel. |
 
-Tracked notebooks were removed in favor of these scripts. Interactive notebook support remains available through the optional `notebooks` extra:
+Interactive reactive apps live in [`apps/`](apps/) powered by [**marimo**](https://marimo.io) (pure `.py` files, mobile-friendly App Preview, zero Jupyter JSON noise):
 
-```python
-import pahoe
-
-# In a Jupyter cell:
-#   %load_ext pahoe.magic
-#   %%slang scale_bias --entry scale_bias
-#   ... Slang source ...
-editor = pahoe.live_editor()  # reflected push-constant sliders + 4 GPU presets
-```
+| App | Launch command | What it covers |
+| --- | --- | --- |
+| [`apps/power_plants_eda.py`](apps/power_plants_eda.py) | `pixi run app-eda` | Interactive GPU EDA, era-drift sliders, custom Slang capacity-factor audit, leakage-safe `pahoe.features` pipeline + JSON `FitReceipt`, and DuckDB fuel mix. |
+| [`apps/slang_studio.py`](apps/slang_studio.py) | `pixi run app-slang` | Live Slang compute shader editor with in-process compilation, reflected `// @slider(...)` controls, and 4 GPU presets (including `[Differentiable]` `bwd_diff`). |

@@ -33,15 +33,13 @@ Issues = "https://github.com/billyblackburn/pahoehoe/issues"
 pahoe = "pahoe.__main__:main"
 
 [project.optional-dependencies]
-notebooks = [
-    "jupyterlab>=4.0",
-    "ipywidgets>=8.0",
+apps = [
+    "marimo>=0.20",
     "pillow>=10.0",
 ]
 dev = [
     "pytest>=8.0",
-    "jupyterlab>=4.0",
-    "ipywidgets>=8.0",
+    "marimo>=0.20",
     "pillow>=10.0",
 ]
 exploratory = [
@@ -51,9 +49,6 @@ arrow = [
     "pyarrow>=14.0",
     "polars>=1.0",
     "duckdb>=1.0",
-]
-marimo = [
-    "marimo>=0.20",
 ]
 
 [tool.scikit-build]

@@ -1,12 +1,14 @@
 import marimo
 
 __generated_with = "0.26.1"
-app = marimo.App(width="medium", app_title="pahoehoe — GPU Power Plant EDA & Feature Lab")
+app = marimo.App(
+    width="full",
+    app_title="pahoehoe — GPU Power Plant EDA & Feature Lab",
+)
 
 
 @app.cell
 def _():
-    import json
     import time
     import urllib.request
     from pathlib import Path
@@ -21,7 +23,7 @@ def _():
     from pahoe import eda
     from pahoe import features as feat
 
-    return Path, duckdb, eda, feat, json, mo, np, pa, pa_gpu, pahoe, pl, time, urllib
+    return Path, duckdb, eda, feat, mo, np, pa, pa_gpu, pahoe, pl, time, urllib
 
 
 @app.cell
@@ -109,11 +111,29 @@ def _(all_fuels, mo):
             mo.hstack([clip_mw, top_k_fuels]),
         ]
     )
-    return clip_mw, fuel_filter, legacy_before, modern_from, num_bins, top_k_fuels
+    return (
+        clip_mw,
+        fuel_filter,
+        legacy_before,
+        modern_from,
+        num_bins,
+        top_k_fuels,
+    )
 
 
 @app.cell
-def _(base_df, dev, eda, fuel_filter, full_arrow_tbl, load_ms, mo, num_bins, pl, time):
+def _(
+    base_df,
+    dev,
+    eda,
+    fuel_filter,
+    full_arrow_tbl,
+    load_ms,
+    mo,
+    num_bins,
+    pl,
+    time,
+):
     if fuel_filter.value:
         active_df = base_df.filter(pl.col("primary_fuel").is_in(fuel_filter.value))
         active_input = active_df
@@ -138,7 +158,7 @@ def _(base_df, dev, eda, fuel_filter, full_arrow_tbl, load_ms, mo, num_bins, pl,
             mo.md(dataset_profile.to_markdown()),
         ]
     )
-    return active_df, dataset_profile
+    return (active_df,)
 
 
 @app.cell
@@ -157,42 +177,41 @@ def _(active_df, dev, eda, legacy_before, mo, modern_from, pl):
         drift_report = None
         drift_view = mo.md("## 2. Era Drift\n*Not enough rows in one of the selected eras.*")
     drift_view
-    return (drift_report,)
 
 
 @app.cell
 def _(active_df, dev, mo, np, pa_gpu, pahoe, pl):
     cf_slang = """
-struct Push {
-    uint n;
-    uint has_v_gen;
-    uint has_v_cap;
-};
-[[vk::push_constant]] ConstantBuffer<Push> pc;
-[[vk::binding(0, 0)]] StructuredBuffer<double> gen_gwh;
-[[vk::binding(1, 0)]] StructuredBuffer<uint> v_gen;
-[[vk::binding(2, 0)]] StructuredBuffer<double> cap_mw;
-[[vk::binding(3, 0)]] StructuredBuffer<uint> v_cap;
-[[vk::binding(4, 0)]] RWStructuredBuffer<double> out_cf;
+    struct Push {
+        uint n;
+        uint has_v_gen;
+        uint has_v_cap;
+    };
+    [[vk::push_constant]] ConstantBuffer<Push> pc;
+    [[vk::binding(0, 0)]] StructuredBuffer<double> gen_gwh;
+    [[vk::binding(1, 0)]] StructuredBuffer<uint> v_gen;
+    [[vk::binding(2, 0)]] StructuredBuffer<double> cap_mw;
+    [[vk::binding(3, 0)]] StructuredBuffer<uint> v_cap;
+    [[vk::binding(4, 0)]] RWStructuredBuffer<double> out_cf;
 
-bool is_valid(StructuredBuffer<uint> bm, uint has_bm, uint i) {
-    if (has_bm == 0u) return true;
-    return ((bm[i >> 5u] >> (i & 31u)) & 1u) != 0u;
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void capacity_factor(uint3 tid : SV_DispatchThreadID) {
-    uint i = tid.x;
-    if (i >= pc.n) return;
-    if (!is_valid(v_gen, pc.has_v_gen, i) || !is_valid(v_cap, pc.has_v_cap, i)) {
-        out_cf[i] = 0.0;
-        return;
+    bool is_valid(StructuredBuffer<uint> bm, uint has_bm, uint i) {
+        if (has_bm == 0u) return true;
+        return ((bm[i >> 5u] >> (i & 31u)) & 1u) != 0u;
     }
-    double cap = cap_mw[i];
-    out_cf[i] = (cap > 0.0) ? (gen_gwh[i] / (cap * 8.76)) : 0.0;
-}
-"""
+
+    [shader("compute")]
+    [numthreads(256, 1, 1)]
+    void capacity_factor(uint3 tid : SV_DispatchThreadID) {
+        uint i = tid.x;
+        if (i >= pc.n) return;
+        if (!is_valid(v_gen, pc.has_v_gen, i) || !is_valid(v_cap, pc.has_v_cap, i)) {
+            out_cf[i] = 0.0;
+            return;
+        }
+        double cap = cap_mw[i];
+        out_cf[i] = (cap > 0.0) ? (gen_gwh[i] / (cap * 8.76)) : 0.0;
+    }
+    """
     col_gen = pa_gpu.from_arrow(active_df["estimated_generation_gwh_2017"], device=dev)
     col_cap = pa_gpu.from_arrow(active_df["capacity_mw"], device=dev)
     n_cf = col_gen.length
@@ -235,11 +254,20 @@ void capacity_factor(uint3 tid : SV_DispatchThreadID) {
             mo.ui.table(anomalies_df.head(20)),
         ]
     )
-    return (anomalies_df,)
 
 
 @app.cell
-def _(active_df, clip_mw, dev, feat, legacy_before, mo, modern_from, pl, top_k_fuels):
+def _(
+    active_df,
+    clip_mw,
+    dev,
+    feat,
+    legacy_before,
+    mo,
+    modern_from,
+    pl,
+    top_k_fuels,
+):
     feat_cols = ["capacity_mw", "estimated_generation_gwh_2017", "primary_fuel"]
     train_split = active_df.filter(pl.col("commissioning_year") < legacy_before.value).select(feat_cols)
     test_split = active_df.filter(pl.col("commissioning_year") >= modern_from.value).select(feat_cols)
@@ -271,7 +299,6 @@ def _(active_df, clip_mw, dev, feat, legacy_before, mo, modern_from, pl, top_k_f
         pipe = None
         feat_view = mo.md("## 4. Leakage-Safe `pahoe.features` Pipeline\n*Not enough rows in train/test split.*")
     feat_view
-    return (pipe,)
 
 
 @app.cell
@@ -295,7 +322,16 @@ def _(active_df, duckdb, mo):
             mo.ui.table(fuel_summary),
         ]
     )
-    return (fuel_summary,)
+
+
+@app.cell
+def _():
+    return
+
+
+@app.cell
+def _():
+    return
 
 
 if __name__ == "__main__":
