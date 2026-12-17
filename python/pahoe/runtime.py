@@ -24,6 +24,11 @@ class _PahoeDeviceInfoC(ctypes.Structure):
         ("has_unified_memory", ctypes.c_int32),
         ("force_staging", ctypes.c_int32),
         ("validation_enabled", ctypes.c_int32),
+        ("vendor_id", ctypes.c_uint32),
+        ("device_id", ctypes.c_uint32),
+        ("driver_version", ctypes.c_uint32),
+        ("driver_name", ctypes.c_char * 128),
+        ("driver_info", ctypes.c_char * 128),
     ]
 
 
@@ -39,6 +44,11 @@ class DeviceInfo:
     has_unified_memory: bool
     force_staging: bool
     validation_enabled: bool
+    vendor_id: int
+    device_id: int
+    driver_version: int
+    driver_name: str
+    driver_info: str
 
     @property
     def memory_mode(self) -> str:
@@ -321,6 +331,11 @@ class Device:
             has_unified_memory=bool(raw.has_unified_memory),
             force_staging=bool(raw.force_staging),
             validation_enabled=bool(raw.validation_enabled),
+            vendor_id=int(raw.vendor_id),
+            device_id=int(raw.device_id),
+            driver_version=int(raw.driver_version),
+            driver_name=raw.driver_name.decode("utf-8", errors="replace"),
+            driver_info=raw.driver_info.decode("utf-8", errors="replace"),
         )
 
     def buffer(self, shape: Tuple[int, ...], dtype: object = np.float32) -> Buffer:

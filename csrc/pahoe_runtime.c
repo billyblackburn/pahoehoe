@@ -59,6 +59,8 @@ struct PahoeContext {
     int32_t force_staging;
     int32_t validation_enabled;
     uint32_t subgroup_size;
+    char driver_name[128];
+    char driver_info[128];
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
 
@@ -348,8 +350,12 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
     vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->mem_props);
+    VkPhysicalDeviceDriverProperties driver_props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+    };
     VkPhysicalDeviceSubgroupProperties sg_props = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+        .pNext = &driver_props,
     };
     VkPhysicalDeviceProperties2 props2 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
@@ -357,6 +363,8 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     };
     vkGetPhysicalDeviceProperties2(ctx->phys, &props2);
     ctx->subgroup_size = sg_props.subgroupSize;
+    snprintf(ctx->driver_name, sizeof(ctx->driver_name), "%s", driver_props.driverName);
+    snprintf(ctx->driver_info, sizeof(ctx->driver_info), "%s", driver_props.driverInfo);
 
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qf_count, NULL);
@@ -545,6 +553,11 @@ int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out) {
     out->has_unified_memory = (unified >= 0) ? 1 : 0;
     out->force_staging = ctx->force_staging;
     out->validation_enabled = ctx->validation_enabled;
+    out->vendor_id = ctx->props.vendorID;
+    out->device_id = ctx->props.deviceID;
+    out->driver_version = ctx->props.driverVersion;
+    snprintf(out->driver_name, sizeof(out->driver_name), "%s", ctx->driver_name);
+    snprintf(out->driver_info, sizeof(out->driver_info), "%s", ctx->driver_info);
     return 0;
 }
 

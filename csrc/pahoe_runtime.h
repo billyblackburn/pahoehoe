@@ -26,6 +26,11 @@ typedef struct PahoeDeviceInfo {
     int32_t has_unified_memory;
     int32_t force_staging;
     int32_t validation_enabled;
+    uint32_t vendor_id;
+    uint32_t device_id;
+    uint32_t driver_version;
+    char driver_name[128];
+    char driver_info[128];
 } PahoeDeviceInfo;
 
 /* Device context lifecycle */

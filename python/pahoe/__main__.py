@@ -25,6 +25,11 @@ def _cmd_doctor(device_index: int) -> int:
             info = dev.info()
             print(f"device[{device_index}]     : {info.name}")
             print(f"vulkan_api    : {info.api_version}")
+            print(f"driver        : {info.driver_name} {info.driver_info}".rstrip())
+            print(
+                f"ids           : vendor=0x{info.vendor_id:04x} device=0x{info.device_id:04x} "
+                f"driver_version=0x{info.driver_version:08x}"
+            )
             print(f"subgroup_size : {info.subgroup_size}")
             print(f"max_wg_size   : {info.max_workgroup_size}")
             print(f"max_push_const: {info.max_push_constant_size} B")

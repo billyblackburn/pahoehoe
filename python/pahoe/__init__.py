@@ -17,7 +17,7 @@ from .array import (
     ones,
     zeros,
 )
-from .bench import gpu_slug, save_benchmark_json, time_ms
+from .bench import gpu_slug, save_benchmark_json, time_ms, time_stats_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
 from .runtime import Buffer, Device, DeviceInfo, Kernel, sync_all_devices
 from .slang_rt import (
@@ -90,4 +90,5 @@ __all__ = [
     "gpu_slug",
     "save_benchmark_json",
     "time_ms",
+    "time_stats_ms",
 ]
