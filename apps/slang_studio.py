@@ -9,6 +9,7 @@ app = marimo.App(
 
 @app.cell
 def _():
+    import base64
     import io
     import time
 
@@ -18,7 +19,7 @@ def _():
     from pahoe.editor import SHADER_PRESETS, parse_slider_hints
     from PIL import Image
 
-    return Image, SHADER_PRESETS, io, mo, np, pahoe, parse_slider_hints, time
+    return Image, SHADER_PRESETS, base64, io, mo, np, pahoe, parse_slider_hints, time
 
 
 @app.cell
@@ -54,10 +55,19 @@ def _(SHADER_PRESETS, mo, preset_picker):
         value=SHADER_PRESETS[preset_picker.value],
         language="cpp",
         min_height=320,
+        debounce=True,
         label="Live Slang Compute Shader (edit any formula or // @slider(min, max, default) uniform)",
     )
     code_editor
     return (code_editor,)
+
+
+@app.cell
+def _(dev, np, resolution):
+    # Persistent GPU output buffer stays resident in VRAM across slider drags
+    buf_size = int(resolution.value)
+    persistent_out_buf = dev.buffer((buf_size, buf_size), np.uint32)
+    return buf_size, persistent_out_buf
 
 
 @app.cell
@@ -95,21 +105,22 @@ def _(code_editor, mo, parse_slider_hints):
 @app.cell
 def _(
     Image,
+    base64,
+    buf_size,
     compile_err,
     compiled_kernel,
-    dev,
     hints,
     io,
     mo,
     np,
-    resolution,
+    persistent_out_buf,
     time,
     uniform_sliders,
 ):
     if compile_err is not None or compiled_kernel is None:
         output = mo.callout(mo.md(f"### Slang Compile Error\n```\n{compile_err}\n```"), kind="danger")
     else:
-        size = int(resolution.value)
+        size = buf_size
         refl = compiled_kernel.reflection
         out_name = refl.buffers[0].name
         vals = {"width": size, "height": size}
@@ -125,19 +136,22 @@ def _(
         gx = (size + refl.threadgroup[0] - 1) // max(refl.threadgroup[0], 1)
         gy = (size + refl.threadgroup[1] - 1) // max(refl.threadgroup[1], 1)
 
-        out_buf = dev.buffer((size, size), np.uint32)
-        try:
-            t0 = time.perf_counter()
-            compiled_kernel(grid=(gx, gy, 1), **{out_name: out_buf, **vals})
-            packed = out_buf.to_numpy()
-            dispatch_ms = (time.perf_counter() - t0) * 1e3
-        finally:
-            out_buf.close()
+        t0 = time.perf_counter()
+        compiled_kernel(grid=(gx, gy, 1), **{out_name: persistent_out_buf, **vals})
+        packed = persistent_out_buf.to_numpy()
+        dispatch_ms = (time.perf_counter() - t0) * 1e3
 
         rgba = np.ascontiguousarray(packed.view(np.uint8).reshape(size, size, 4))
         img = Image.fromarray(rgba, mode="RGBA")
         buf = io.BytesIO()
-        img.save(buf, format="PNG")
+        img.save(buf, format="PNG", compress_level=1)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        # Inline base64 data URI avoids marimo virtual-file 404 races on fast slider drags
+        img_html = mo.Html(
+            f'<div style="width:{size}px;height:{size}px;background:#0b0b12;border-radius:8px;overflow:hidden;">'
+            f'<img src="data:image/png;base64,{b64}" width="{size}" height="{size}" '
+            f'style="display:block;width:{size}px;height:{size}px;" /></div>'
+        )
         compile_ms = compiled_kernel.runtime_compile_info.compile_ms if compiled_kernel.runtime_compile_info else 0.0
         spv_bytes = len(compiled_kernel.runtime_compile_info.spv) if compiled_kernel.runtime_compile_info else 0
         status_md = mo.md(
@@ -147,7 +161,7 @@ def _(
             f"**Threadgroup:** `{refl.threadgroup}` | "
             f"**Push:** `{refl.push_bytes} B`"
         )
-        output = mo.vstack([mo.image(buf.getvalue(), width=size), status_md])
+        output = mo.vstack([img_html, status_md])
     output
     return
 
