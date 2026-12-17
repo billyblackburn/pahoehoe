@@ -58,7 +58,6 @@ def _(SHADER_PRESETS, mo, preset_picker):
         debounce=True,
         label="Live Slang Compute Shader (edit any formula or // @slider(min, max, default) uniform)",
     )
-    code_editor
     return (code_editor,)
 
 
@@ -168,6 +167,12 @@ def _(
         )
         output = mo.vstack([img_html, status_md])
     output
+    return
+
+
+@app.cell
+def _(code_editor, mo):
+    mo.accordion({"Live Slang Compute Shader (click to edit)": code_editor})
     return
 
 
