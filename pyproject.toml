@@ -52,6 +52,9 @@ arrow = [
     "polars>=1.0",
     "duckdb>=1.0",
 ]
+marimo = [
+    "marimo>=0.20",
+]
 
 [tool.scikit-build]
 cmake.source-dir = "csrc"
