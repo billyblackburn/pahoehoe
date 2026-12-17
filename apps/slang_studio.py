@@ -1,7 +1,10 @@
 import marimo
 
 __generated_with = "0.26.1"
-app = marimo.App(width="medium", app_title="pahoehoe — Live Slang Shader Studio")
+app = marimo.App(
+    width="medium",
+    app_title="pahoehoe — Live Slang Shader Studio",
+)
 
 
 @app.cell
@@ -13,7 +16,15 @@ def _():
     from pahoe.editor import SHADER_PRESETS, parse_slider_hints, render_shader_rgba
     from PIL import Image
 
-    return Image, SHADER_PRESETS, io, mo, pahoe, parse_slider_hints, render_shader_rgba
+    return (
+        Image,
+        SHADER_PRESETS,
+        io,
+        mo,
+        pahoe,
+        parse_slider_hints,
+        render_shader_rgba,
+    )
 
 
 @app.cell
@@ -70,16 +81,21 @@ def _(code_editor, mo, parse_slider_hints):
             label=name,
         )
     uniform_sliders = mo.ui.dictionary(slider_dict)
-    (
-        mo.vstack([mo.md("### Reflected Push-Constant Uniforms"), uniform_sliders.vstack()])
-        if slider_dict
-        else mo.md("")
-    )
-    return (uniform_sliders,)
+    return slider_dict, uniform_sliders
 
 
 @app.cell
-def _(Image, code_editor, dev, io, mo, render_shader_rgba, resolution, uniform_sliders):
+def _(
+    Image,
+    code_editor,
+    dev,
+    io,
+    mo,
+    render_shader_rgba,
+    resolution,
+    slider_dict,
+    uniform_sliders,
+):
     size = int(resolution.value)
     uniforms = {k: float(v) for k, v in uniform_sliders.value.items()}
     try:
@@ -100,11 +116,16 @@ def _(Image, code_editor, dev, io, mo, render_shader_rgba, resolution, uniform_s
             f"**Threadgroup:** `{stats['threadgroup']}` | "
             f"**Push:** `{stats['push_bytes']} B`"
         )
-        output = mo.vstack([status_md, mo.image(buf.getvalue(), width=size)])
+        img_panel = mo.vstack([mo.image(buf.getvalue(), width=size), status_md])
+        if slider_dict:
+            sliders_panel = mo.vstack([mo.md("### Reflected Push-Constant Uniforms"), uniform_sliders.vstack()])
+            output = mo.hstack([img_panel, sliders_panel], align="start", gap=2, wrap=True)
+        else:
+            output = img_panel
     except Exception as exc:
         output = mo.callout(mo.md(f"### Slang Compile / Dispatch Error\n```\n{exc}\n```"), kind="danger")
     output
-    return (output,)
+    return
 
 
 if __name__ == "__main__":
