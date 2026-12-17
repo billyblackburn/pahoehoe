@@ -10,7 +10,9 @@ pixi run build
 pixi run install-editable
 pixi run lint
 pixi run test          # real Vulkan GPU
+pixi run test-vvl      # real Vulkan GPU + Vulkan Validation Layers
 pixi run test-lavapipe # headless CPU Vulkan + Vulkan Validation Layers
+pixi run pahoe doctor  # device, Slang compiler, and SPIR-V cache diagnostics
 ```
 
 ## Design principles

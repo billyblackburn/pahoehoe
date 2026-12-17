@@ -8,7 +8,7 @@ string templates and Python shader ASTs with:
 - **Pure Slang shaders (`shaders/`):** type-checked generics, `interface`s,
   modules, and first-class `[Differentiable]` reverse-mode automatic
   differentiation (`bwd_diff`) compiled directly to SPIR-V (`-emit-spirv-directly`).
-- **Slim C11 Vulkan runtime (`csrc/`):** ~850 lines of C11 (`libpahoe.so`) with
+- **Slim C11 Vulkan runtime (`csrc/`):** ~930 lines of C11 (`libpahoe.so`) with
   one strict binding contract (set 0, SSBO bindings `0..7` + push constants up
   to 128 bytes), deferred command-buffer batching, a power-of-two `VkBuffer`
   pool, automatic `DEVICE_LOCAL` + staging transfers on discrete GPUs (zero-copy
@@ -32,9 +32,9 @@ string templates and Python shader ASTs with:
 ```text
 pahoehoe/
 ├── csrc/           # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
-├── shaders/        # Slang modules: core/, ops/, autodiff/, array/ (unary, binary, reduce, linalg, ml)
-├── python/pahoe/   # Thin Python package (runtime, array + Array API 2023.12, nn, cache, slang_rt, editor)
-├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 03_array_and_ml_primitives.ipynb)
+├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, domains/ (Gray-Scott, N-body, quantum TDSE)
+├── python/pahoe/   # Thin Python package (runtime, CLI, array + Array API 2023.12, nn, cache, slang_rt, editor)
+├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 05_gpu_simulations.ipynb)
 ├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/          # Pytest numerical parity, autodiff, staging, and live-editor suite
 └── repros/         # Minimal upstream Slang compiler reproducers
@@ -52,11 +52,18 @@ pixi run install-editable
 
 # 3. Run the full numerical parity, autodiff, live-editor, and ML suite
 pixi run test          # real Vulkan GPU
-pixi run test-lavapipe # headless CPU Vulkan (same as GitHub Actions CI)
+pixi run test-vvl      # real Vulkan GPU + Validation Layers
+pixi run test-lavapipe # headless CPU Vulkan + Validation Layers (same as GitHub Actions CI)
 
-# 4. Run benchmarks and write benchmarks/results/<gpu>.json
-pixi run bench
+# 4. Inspect device/compiler/cache, then run benchmarks
+pixi run pahoe doctor
+pixi run bench         # writes benchmarks/results/<gpu>.json
 ```
+
+`PAHOE_VALIDATION=1` enables Vulkan Validation Layers for a run;
+`PAHOE_FORCE_STAGING=1` forces the discrete-GPU `DEVICE_LOCAL` + staging
+transfer path even on unified-memory devices. `pahoe cache-clear` empties the
+SHA-256 SPIR-V cache.
 
 ```python
 import struct

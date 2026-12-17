@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import numpy as np
 import pahoe
+import pytest
 from pahoe.magic import slang_cell_magic
+
+pytestmark = pytest.mark.vulkan
 
 _SCALE_BIAS_SLANG = """
 [[vk::binding(0, 0)]] StructuredBuffer<float> x_buf;
