@@ -51,6 +51,7 @@ exploratory = [
 [tool.scikit-build]
 cmake.source-dir = "csrc"
 wheel.packages = ["python/pahoe"]
+wheel.py-api = "py3"
 build-dir = "build/{wheel_tag}"
 
 [tool.pytest.ini_options]

@@ -15,24 +15,73 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install system Vulkan loader
+      - name: Verify git tag matches pyproject.toml version
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          echo "Tag version: $TAG_VER | pyproject.toml version: $PKG_VER"
+          test "$TAG_VER" = "$PKG_VER"
+
+      - name: Install system Vulkan loader & Mesa Lavapipe
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 libvulkan-dev
+          sudo apt-get install -y libvulkan1 libvulkan-dev mesa-vulkan-drivers
 
       - uses: prefix-dev/setup-pixi@v0.8.1
         with:
           pixi-version: latest
           cache: true
 
-      - name: Build wheel and sdist
+      - name: Lint and run full Lavapipe + Validation Layers test suite
         run: |
-          rm -rf dist
-          pixi run python -m build --no-isolation
-          ls -lh dist/
+          pixi run lint
+          pixi run build
+          pixi run install-editable
+          pixi run test-lavapipe
 
-      - name: Create GitHub Release with wheel and sdist
+      - name: Build repaired manylinux wheel and sdist
+        run: |
+          pixi run wheel-repaired
+          pixi run python -m build --sdist --no-isolation
+          cp dist/*.tar.gz wheelhouse/
+          ls -lh wheelhouse/
+
+      - name: Clean-venv wheel smoke test before publishing
+        run: |
+          set -e
+          TMPV=$(mktemp -d)
+          /usr/bin/python3 -m venv "$TMPV/venv"
+          "$TMPV/venv/bin/pip" install --quiet numpy wheelhouse/*.whl
+          cd "$TMPV"
+          LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/pahoe" doctor
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/python" -c 'import pahoe; y = pahoe.nn.softmax(pahoe.asarray([[1., 2., 3., 4.]])).to_numpy(); assert abs(float(y.sum()) - 1.0) < 1e-5; print("Release wheel verified!")'
+          rm -rf "$TMPV"
+
+      - name: Create GitHub Release with repaired wheel and sdist
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: wheelhouse/*
           generate_release_notes: true
+
+      - name: Upload artifacts for PyPI publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dists
+          path: wheelhouse/*
+
+  publish-pypi:
+    needs: build-and-release
+    if: vars.ENABLE_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pahoehoe
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dists
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

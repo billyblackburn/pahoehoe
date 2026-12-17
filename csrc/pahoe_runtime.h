@@ -33,12 +33,14 @@ typedef struct PahoeDeviceInfo {
     char driver_info[128];
 } PahoeDeviceInfo;
 
-/* Device context lifecycle */
+/* Device enumeration & context lifecycle */
+int32_t pahoe_device_count(void);
 PahoeContext *pahoe_ctx_create(int32_t device_index);
 void pahoe_ctx_destroy(PahoeContext *ctx);
 const char *pahoe_device_name(const PahoeContext *ctx);
 uint32_t pahoe_device_api_version(const PahoeContext *ctx);
 int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out);
+void pahoe_trim_pool(PahoeContext *ctx);
 
 /* Storage buffer lifecycle + host transfers */
 PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes);

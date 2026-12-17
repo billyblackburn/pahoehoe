@@ -93,6 +93,11 @@ static uint32_t size_to_bucket(uint64_t size, uint64_t *out_cap) {
         cap <<= 1;
         ++b;
     }
+    if (cap < size) {
+        /* Oversized allocation: exact capacity, bypass freelist pool */
+        *out_cap = size;
+        return PAHOE_POOL_BUCKETS;
+    }
     *out_cap = cap;
     return b;
 }
@@ -195,6 +200,10 @@ static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
     }
     ctx->staging_cap = 0;
 
+    if (size_bytes > (1ULL << 62)) {
+        set_error("staging allocation size %llu too large", (unsigned long long)size_bytes);
+        return -1;
+    }
     uint64_t cap = 4096u;
     while (cap < size_bytes) cap <<= 1;
 
@@ -238,11 +247,19 @@ static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
     rc = vkBindBufferMemory(ctx->device, ctx->staging_buf, ctx->staging_mem, 0);
     if (rc != VK_SUCCESS) {
         set_error("staging vkBindBufferMemory failed (VkResult=%d)", (int)rc);
+        vkFreeMemory(ctx->device, ctx->staging_mem, NULL);
+        vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
+        ctx->staging_mem = VK_NULL_HANDLE;
+        ctx->staging_buf = VK_NULL_HANDLE;
         return -4;
     }
     rc = vkMapMemory(ctx->device, ctx->staging_mem, 0, cap, 0, &ctx->staging_mapped);
     if (rc != VK_SUCCESS) {
         set_error("staging vkMapMemory failed (VkResult=%d)", (int)rc);
+        vkFreeMemory(ctx->device, ctx->staging_mem, NULL);
+        vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
+        ctx->staging_mem = VK_NULL_HANDLE;
+        ctx->staging_buf = VK_NULL_HANDLE;
         return -5;
     }
     ctx->staging_cap = cap;
@@ -462,12 +479,37 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     return ctx;
 }
 
+int32_t pahoe_device_count(void) {
+    VkApplicationInfo app_info = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "pahoehoe",
+        .applicationVersion = VK_MAKE_VERSION(0, 1, 0),
+        .pEngineName = "pahoe",
+        .engineVersion = VK_MAKE_VERSION(0, 1, 0),
+        .apiVersion = VK_API_VERSION_1_2,
+    };
+    VkInstanceCreateInfo inst_ci = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app_info,
+    };
+    VkInstance inst = VK_NULL_HANDLE;
+    if (vkCreateInstance(&inst_ci, NULL, &inst) != VK_SUCCESS) {
+        return 0;
+    }
+    uint32_t count = 0;
+    vkEnumeratePhysicalDevices(inst, &count, NULL);
+    vkDestroyInstance(inst, NULL);
+    return (int32_t)count;
+}
+
 int32_t pahoe_flush(PahoeContext *ctx) {
     if (!ctx || ctx->batch_count == 0u) return 0;
 
     VkResult rc = vkEndCommandBuffer(ctx->cmd_buf);
     if (rc != VK_SUCCESS) {
         ctx->batch_count = 0u;
+        vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
+        drain_pending_free(ctx);
         set_error("vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
         return -4;
     }
@@ -481,6 +523,8 @@ int32_t pahoe_flush(PahoeContext *ctx) {
     rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
     if (rc != VK_SUCCESS) {
         ctx->batch_count = 0u;
+        vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
+        drain_pending_free(ctx);
         set_error("vkQueueSubmit failed (VkResult=%d)", (int)rc);
         return -5;
     }
@@ -494,6 +538,23 @@ int32_t pahoe_flush(PahoeContext *ctx) {
         return -6;
     }
     return 0;
+}
+
+void pahoe_trim_pool(PahoeContext *ctx) {
+    if (!ctx || !ctx->device) return;
+    pahoe_flush(ctx);
+    drain_pending_free(ctx);
+    for (uint32_t b = 0; b < PAHOE_POOL_BUCKETS; ++b) {
+        PahoeBuffer *cur = ctx->pool_heads[b];
+        while (cur) {
+            PahoeBuffer *next = cur->next;
+            buf_free_now(ctx, cur);
+            cur = next;
+        }
+        ctx->pool_heads[b] = NULL;
+        ctx->pool_counts[b] = 0u;
+    }
+    ctx->pool_total_bytes = 0u;
 }
 
 void pahoe_ctx_destroy(PahoeContext *ctx) {
@@ -570,7 +631,7 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
     uint32_t bucket = size_to_bucket(size_bytes > 0 ? size_bytes : 4u, &alloc_size);
 
     /* Fast path: pop pre-mapped buffer from power-of-two freelist */
-    if (ctx->pool_heads[bucket]) {
+    if (bucket < PAHOE_POOL_BUCKETS && ctx->pool_heads[bucket]) {
         PahoeBuffer *buf = ctx->pool_heads[bucket];
         ctx->pool_heads[bucket] = buf->next;
         buf->next = NULL;
@@ -871,6 +932,16 @@ int32_t pahoe_dispatch(
     if (push_bytes != k->push_bytes) {
         set_error("push_bytes mismatch: got %u, kernel expects %u", push_bytes, k->push_bytes);
         return -2;
+    }
+    if (push_bytes > 0 && !push_data) {
+        set_error("push_data is NULL but kernel expects %u push bytes", push_bytes);
+        return -2;
+    }
+    for (uint32_t i = 0; i < num_bufs; ++i) {
+        if (!bufs[i] || !bufs[i]->buffer) {
+            set_error("buffer argument %u is NULL or destroyed", i);
+            return -1;
+        }
     }
 
     if (ctx->batch_count >= PAHOE_MAX_BATCH_DISPATCHES) {

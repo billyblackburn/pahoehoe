@@ -96,7 +96,14 @@ _SLANGC_VER_CACHE: dict[str, str] = {}
 
 
 def slangc_version(slangc_bin: Optional[str] = None) -> str:
-    exe = slangc_bin or find_slangc()
+    try:
+        exe = slangc_bin or find_slangc()
+    except FileNotFoundError:
+        from .slang_rt import is_inprocess_slang_available
+
+        if is_inprocess_slang_available():
+            return "inprocess-slang"
+        raise
     if exe not in _SLANGC_VER_CACHE:
         proc = subprocess.run([exe, "-v"], capture_output=True, text=True, check=False)
         ver = (proc.stdout.strip() or proc.stderr.strip() or "unknown").splitlines()[0]
@@ -159,8 +166,19 @@ def compile_slang(
         if p.is_dir() and p not in uniq_incs:
             uniq_incs.append(p)
 
-    exe = find_slangc()
-    ver = slangc_version(exe)
+    exe: Optional[str]
+    try:
+        exe = find_slangc()
+        ver = slangc_version(exe)
+    except FileNotFoundError:
+        from .slang_rt import is_inprocess_slang_available
+
+        if target == DEFAULT_TARGET and not defines and not extra_flags and is_inprocess_slang_available():
+            exe = None
+            ver = "inprocess-slang"
+        else:
+            raise
+
     key = _compute_cache_key(src_path, entry, target, profile, uniq_incs, defines, extra_flags, ver)
     out_spv = cache_dir() / f"{src_path.stem}_{entry}_{key}.spv"
 
@@ -173,6 +191,26 @@ def compile_slang(
             cache_key=key,
             cache_hit=True,
             compile_ms=(time.perf_counter() - t0) * 1e3,
+        )
+
+    if exe is None:
+        from .slang_rt import compile_source_inprocess
+
+        res = compile_source_inprocess(
+            src_path.read_text(encoding="utf-8"),
+            entry=entry,
+            module_name=src_path.stem,
+            search_paths=uniq_incs,
+        )
+        if not res.ok or not res.spv:
+            raise RuntimeError(f"In-process Slang compile failed for {src_path.name}:{entry}\n{res.diagnostics}")
+        out_spv.write_bytes(res.spv)
+        return CompileResult(
+            spv=res.spv,
+            spv_path=out_spv,
+            cache_key=key,
+            cache_hit=False,
+            compile_ms=res.compile_ms,
         )
 
     cmd = [

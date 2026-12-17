@@ -12,10 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install system Vulkan loader
+      - name: Install system Vulkan loader & Mesa Lavapipe
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 libvulkan-dev
+          sudo apt-get install -y libvulkan1 libvulkan-dev mesa-vulkan-drivers
 
       - uses: prefix-dev/setup-pixi@v0.8.1
         with:
@@ -33,20 +33,41 @@ jobs:
       - name: Run full pytest suite on Vulkan (Mesa Lavapipe + Validation Layers)
         run: pixi run test-lavapipe
 
-      - name: Build wheel and verify out-of-tree install from wheel
+      - name: Build self-contained manylinux wheel via auditwheel
         run: |
-          rm -rf dist
-          pixi run wheel
-          ls -lh dist/*.whl
-          pixi run pip install --no-deps --force-reinstall dist/*.whl
-          pixi run bash -c '
-            set -e
-            LVP_ICD=$(ls "$CONDA_PREFIX/share/vulkan/icd.d"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
-            cd /tmp
-            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
-              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
-              pahoe doctor
-            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
-              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
-              python -c "import pahoe; x = pahoe.asarray([1., 2., 3., 4.]); assert pahoe.shader_dir().name == \"_shaders\"; y = pahoe.nn.softmax(x.reshape(1, 4)).to_numpy(); assert abs(float(y.sum()) - 1.0) < 1e-5; print(\"Out-of-tree wheel smoke test OK!\")"
+          pixi run wheel-repaired
+          ls -lh wheelhouse/*.whl
+
+      - name: Clean-venv wheel smoke test (ZERO pixi, ZERO conda, ZERO slangc on PATH)
+        run: |
+          set -e
+          TMPV=$(mktemp -d)
+          /usr/bin/python3 -m venv "$TMPV/venv"
+          "$TMPV/venv/bin/pip" install --quiet numpy wheelhouse/*.whl
+          cd "$TMPV"
+          LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
+          echo "Testing with system Python: $("$TMPV/venv/bin/python" --version), ICD=$LVP_ICD"
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/pahoe" doctor
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/python" -c '
+          import pahoe, numpy as np
+          assert pahoe.shader_dir().name == "_shaders"
+          assert pahoe.is_inprocess_slang_available()
+          x = pahoe.asarray([1.0, 2.0, 3.0, 4.0]).reshape(1, 4)
+          y = pahoe.nn.softmax(x).to_numpy()
+          assert abs(float(y.sum()) - 1.0) < 1e-5
+          k = pahoe.compile_kernel("""
+          [[vk::binding(0, 0)]] StructuredBuffer<float> a;
+          [[vk::binding(1, 0)]] RWStructuredBuffer<float> b;
+          struct P { uint n; float s; };
+          [[vk::push_constant]] ConstantBuffer<P> pc;
+          [shader("compute")] [numthreads(64, 1, 1)]
+          void scale(uint3 tid : SV_DispatchThreadID) {
+              if (tid.x < pc.n) b[tid.x] = a[tid.x] * pc.s;
+          }
+          """)
+          out = pahoe.zeros((4,))
+          k(a=x.reshape(4), b=out, s=3.0)
+          np.testing.assert_allclose(out.to_numpy(), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
+          print("Zero-pixi clean-venv wheel smoke test PASSED!")
           '
+          rm -rf "$TMPV"

@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import os
 import re
+import threading
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,10 +86,14 @@ def _lib() -> ctypes.CDLL:
     lib.pahoe_last_error.argtypes = []
     lib.pahoe_last_error.restype = ctypes.c_char_p
 
+    lib.pahoe_device_count.argtypes = []
+    lib.pahoe_device_count.restype = ctypes.c_int32
     lib.pahoe_ctx_create.argtypes = [ctypes.c_int32]
     lib.pahoe_ctx_create.restype = ctypes.c_void_p
     lib.pahoe_ctx_destroy.argtypes = [ctypes.c_void_p]
     lib.pahoe_ctx_destroy.restype = None
+    lib.pahoe_trim_pool.argtypes = [ctypes.c_void_p]
+    lib.pahoe_trim_pool.restype = None
     lib.pahoe_device_name.argtypes = [ctypes.c_void_p]
     lib.pahoe_device_name.restype = ctypes.c_char_p
     lib.pahoe_device_api_version.argtypes = [ctypes.c_void_p]
@@ -164,22 +169,30 @@ class Buffer:
         return bool(self._ptr and _lib().pahoe_buf_is_device_local(self._ptr))
 
     def upload(self, arr: np.ndarray) -> None:
+        if not self._ptr:
+            raise RuntimeError("Cannot upload to a closed Buffer")
         c = np.ascontiguousarray(arr, dtype=self.dtype)
-        rc = _lib().pahoe_buf_upload(self._device._ptr, self._ptr, c.ctypes.data, c.nbytes)
+        with self._device._lock:
+            rc = _lib().pahoe_buf_upload(self._device._ptr, self._ptr, c.ctypes.data, c.nbytes)
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_upload failed: {_err()}")
 
     def to_numpy(self) -> np.ndarray:
+        if not self._ptr:
+            raise RuntimeError("Cannot download from a closed Buffer")
         out = np.empty(self.shape, dtype=self.dtype)
-        rc = _lib().pahoe_buf_download(self._device._ptr, self._ptr, out.ctypes.data, out.nbytes)
+        with self._device._lock:
+            rc = _lib().pahoe_buf_download(self._device._ptr, self._ptr, out.ctypes.data, out.nbytes)
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_download failed: {_err()}")
         return out
 
     def close(self) -> None:
         if self._ptr and self._device._ptr:
-            _lib().pahoe_buf_destroy(self._device._ptr, self._ptr)
-            self._ptr = 0
+            with self._device._lock:
+                if self._ptr and self._device._ptr:
+                    _lib().pahoe_buf_destroy(self._device._ptr, self._ptr)
+                    self._ptr = 0
 
     def __del__(self) -> None:
         try:
@@ -225,6 +238,14 @@ class Kernel:
         """
         if self.reflection is None:
             raise RuntimeError("Keyword dispatch requires reflection metadata (use compile_kernel / load_slang_source).")
+
+        known_names = {bb.name for bb in self.reflection.buffers} | {f.name for f in self.reflection.push_fields}
+        unknown = [k for k in kwargs if k not in known_names]
+        if unknown:
+            raise TypeError(
+                f"Unexpected keyword argument(s) for kernel {self.reflection.entry!r}: {', '.join(sorted(unknown))}"
+            )
+
         bufs: list[object] = []
         target_buf: object | None = None
         for bb in self.reflection.buffers:
@@ -271,7 +292,7 @@ class Kernel:
                 if "height" in field_names and "height" not in push_vals:
                     push_vals["height"] = int(shape[-2])
 
-        push = self.reflection.pack_push(push_vals)
+        push = self.reflection.pack_push(push_vals, strict=True)
         self.dispatch(bufs, grid, push=push)
 
     def dispatch(
@@ -280,21 +301,30 @@ class Kernel:
         grid: Tuple[int, int, int],
         push: bytes = b"",
     ) -> None:
-        n = len(buffers)
+        if not self._ptr:
+            raise RuntimeError("Cannot dispatch a closed Kernel")
+        raw_bufs = [getattr(b, "buffer", b) for b in buffers]
+        for idx, rb in enumerate(raw_bufs):
+            if not getattr(rb, "_ptr", 0):
+                raise RuntimeError(f"Buffer argument {idx} is closed")
+            if getattr(rb, "_device", None) is not self._device:
+                raise ValueError(f"Buffer argument {idx} belongs to a different Device")
+        n = len(raw_bufs)
         arr_t = ctypes.c_void_p * n
-        buf_ptrs = arr_t(*(getattr(b, "buffer", b)._ptr for b in buffers))
+        buf_ptrs = arr_t(*(rb._ptr for rb in raw_bufs))
         push_buf = ctypes.create_string_buffer(push, len(push)) if push else None
-        rc = _lib().pahoe_dispatch(
-            self._device._ptr,
-            self._ptr,
-            buf_ptrs,
-            n,
-            ctypes.addressof(push_buf) if push_buf is not None else None,
-            len(push),
-            int(grid[0]),
-            int(grid[1]),
-            int(grid[2]),
-        )
+        with self._device._lock:
+            rc = _lib().pahoe_dispatch(
+                self._device._ptr,
+                self._ptr,
+                buf_ptrs,
+                n,
+                ctypes.addressof(push_buf) if push_buf is not None else None,
+                len(push),
+                int(grid[0]),
+                int(grid[1]),
+                int(grid[2]),
+            )
         if rc != 0:
             raise RuntimeError(f"pahoe_dispatch failed: {_err()}")
 
@@ -321,13 +351,19 @@ def sync_all_devices() -> None:
 
 
 class Device:
-    """Vulkan compute device handle."""
+    """Vulkan compute device handle (thread-safe via a per-device RLock)."""
+
+    @staticmethod
+    def count() -> int:
+        """Return the number of available Vulkan physical devices."""
+        return int(_lib().pahoe_device_count())
 
     def __init__(self, index: int = 0):
         ptr = _lib().pahoe_ctx_create(int(index))
         if not ptr:
             raise RuntimeError(f"pahoe_ctx_create({index}) failed: {_err()}")
         self._ptr = ptr
+        self._lock = threading.RLock()
         self._kernel_cache: dict[tuple, Kernel] = {}
         self._live_buffers: weakref.WeakSet[Buffer] = weakref.WeakSet()
         _LIVE_DEVICES.add(self)
@@ -335,9 +371,18 @@ class Device:
     def sync(self) -> None:
         """Flush any queued dispatches in the batch command buffer and wait for completion."""
         if self._ptr:
-            rc = _lib().pahoe_flush(self._ptr)
-            if rc != 0:
-                raise RuntimeError(f"pahoe_flush failed: {_err()}")
+            with self._lock:
+                if self._ptr:
+                    rc = _lib().pahoe_flush(self._ptr)
+                    if rc != 0:
+                        raise RuntimeError(f"pahoe_flush failed: {_err()}")
+
+    def trim_pool(self) -> None:
+        """Flush pending work and release all cached buffers from the freelist pool."""
+        if self._ptr:
+            with self._lock:
+                if self._ptr:
+                    _lib().pahoe_trim_pool(self._ptr)
 
     def cached_kernel(
         self,
@@ -397,11 +442,12 @@ class Device:
         dt = np.dtype(dtype)
         shp = (int(shape),) if isinstance(shape, int) else tuple(int(d) for d in shape)
         nbytes = (int(np.prod(shp)) if shp else 1) * dt.itemsize
-        ptr = _lib().pahoe_buf_create(self._ptr, nbytes)
-        if not ptr:
-            raise RuntimeError(f"pahoe_buf_create({nbytes}) failed: {_err()}")
-        buf = Buffer(self, shp, dt, ptr)
-        self._live_buffers.add(buf)
+        with self._lock:
+            ptr = _lib().pahoe_buf_create(self._ptr, nbytes)
+            if not ptr:
+                raise RuntimeError(f"pahoe_buf_create({nbytes}) failed: {_err()}")
+            buf = Buffer(self, shp, dt, ptr)
+            self._live_buffers.add(buf)
         return buf
 
     def from_numpy(self, arr: np.ndarray) -> Buffer:
@@ -458,7 +504,17 @@ class Device:
         if not res.ok or res.reflection is None:
             raise RuntimeError(f"In-process Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
         refl = res.reflection
-        num_buffers = max(len(refl.buffers), 1)
+        if len(refl.buffers) == 0:
+            raise ValueError(
+                f"Kernel {module_name}:{entry} declares 0 storage buffers; pahoehoe requires 1..8 SSBOs on set 0."
+            )
+        for expected_idx, bb in enumerate(refl.buffers):
+            if bb.set != 0 or bb.binding != expected_idx:
+                raise ValueError(
+                    f"Kernel {module_name}:{entry} violates strict pahoehoe ABI: buffer {bb.name!r} "
+                    f"uses (binding={bb.binding}, set={bb.set}), expected contiguous (binding={expected_idx}, set=0)."
+                )
+        num_buffers = len(refl.buffers)
         spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
         ptr = _lib().pahoe_kernel_create(
             self._ptr,
@@ -481,14 +537,17 @@ class Device:
 
     def close(self) -> None:
         if self._ptr:
-            for buf in list(self._live_buffers):
-                buf.close()
-            self._live_buffers.clear()
-            for kern in list(self._kernel_cache.values()):
-                kern.close()
-            self._kernel_cache.clear()
-            _lib().pahoe_ctx_destroy(self._ptr)
-            self._ptr = 0
+            with self._lock:
+                if not self._ptr:
+                    return
+                for buf in list(self._live_buffers):
+                    buf.close()
+                self._live_buffers.clear()
+                for kern in list(self._kernel_cache.values()):
+                    kern.close()
+                self._kernel_cache.clear()
+                _lib().pahoe_ctx_destroy(self._ptr)
+                self._ptr = 0
 
     def __enter__(self) -> "Device":
         return self

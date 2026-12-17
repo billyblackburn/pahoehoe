@@ -297,8 +297,13 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
     std::string refl = reflect_to_json(linked->getLayout(), ename);
 
     res->spv_size = code->getBufferSize();
-    res->spv_bytes = static_cast<uint8_t *>(std::malloc(res->spv_size));
-    if (res->spv_bytes && res->spv_size > 0) {
+    if (res->spv_size > 0) {
+        res->spv_bytes = static_cast<uint8_t *>(std::malloc(res->spv_size));
+        if (!res->spv_bytes) {
+            res->spv_size = 0;
+            res->diagnostics = dup_cstr("Out of host memory allocating SPIR-V buffer");
+            return res;
+        }
         std::memcpy(res->spv_bytes, code->getBufferPointer(), res->spv_size);
     }
     res->reflection_json = dup_cstr(refl);

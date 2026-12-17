@@ -25,6 +25,8 @@ jupyterlab = ">=4.2,<5"
 ruff = ">=0.8"
 scikit-build-core = ">=0.10"
 python-build = ">=1.2"
+auditwheel = ">=6.0"
+patchelf = ">=0.18"
 
 [tasks]
 build = "bash -c 'VK_LIB=$(ls /usr/lib/x86_64-linux-gnu/libvulkan.so* /usr/lib/libvulkan.so* \"$CONDA_PREFIX\"/lib/libvulkan.so* 2>/dev/null | head -n 1); VK_ARG=${VK_LIB:+-DVulkan_LIBRARY=$VK_LIB}; cmake -S csrc -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $VK_ARG && cmake --build build --parallel'"
@@ -36,3 +38,4 @@ test-lavapipe = "bash -c 'LVP_ICD=$(ls \"$CONDA_PREFIX/share/vulkan/icd.d\"/lvp_
 bench = "python benchmarks/run.py"
 lab = "jupyter lab notebooks"
 wheel = "python -m build --wheel --no-isolation"
+wheel-repaired = "bash -c 'rm -rf dist wheelhouse && python -m build --wheel --no-isolation && LD_LIBRARY_PATH=\"$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}\" auditwheel repair --exclude libvulkan.so.1 -w wheelhouse dist/*.whl'"

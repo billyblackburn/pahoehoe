@@ -49,7 +49,7 @@ class Reflection:
     push_bytes: int
     push_fields: tuple[PushField, ...]
 
-    def pack_push(self, values: dict[str, Any]) -> bytes:
+    def pack_push(self, values: dict[str, Any], *, strict: bool = False) -> bytes:
         """Pack keyword arguments into push-constant bytes using reflected offsets."""
         if self.push_bytes == 0:
             return b""
@@ -69,6 +69,8 @@ class Reflection:
         }
         for fld in self.push_fields:
             if fld.name not in values:
+                if strict:
+                    raise KeyError(f"Missing required push-constant argument {fld.name!r} ({fld.dtype})")
                 continue
             fc = fmt_map.get(fld.dtype)
             if not fc:
@@ -110,10 +112,27 @@ def _find_slang_lib() -> Optional[Path]:
 
 
 _SLANG_LIB: Optional[ctypes.CDLL] = None
+_SLANG_LOAD_ERROR: Optional[str] = None
+
+
+def inprocess_slang_error() -> Optional[str]:
+    """Return the load error string if libpahoe_slang.so failed to load, else None."""
+    is_inprocess_slang_available()
+    return _SLANG_LOAD_ERROR
 
 
 def is_inprocess_slang_available() -> bool:
-    return _find_slang_lib() is not None
+    """Return True only if libpahoe_slang.so and its Slang compiler deps actually load."""
+    global _SLANG_LOAD_ERROR
+    if _SLANG_LIB is not None:
+        return True
+    try:
+        _slang_lib()
+        _SLANG_LOAD_ERROR = None
+        return True
+    except (FileNotFoundError, OSError) as exc:
+        _SLANG_LOAD_ERROR = str(exc)
+        return False
 
 
 def _slang_lib() -> ctypes.CDLL:

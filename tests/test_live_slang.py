@@ -136,3 +136,46 @@ def test_compile_kernel_auto_grid_1d_and_2d():
         dst = pahoe.zeros((37, 53), device=dev)
         k2(src=pahoe.asarray(m_np, device=dev), dst=dst, gain=-3.0)
         np.testing.assert_allclose(dst.to_numpy(), m_np * -3.0 + 1.0, rtol=1e-5, atol=1e-5)
+
+
+def test_runtime_safety_validation_and_pool_trim():
+    import pytest
+
+    assert pahoe.Device.count() >= 1
+    with pahoe.Device(0) as dev:
+        src = """
+        [[vk::binding(0, 0)]] RWStructuredBuffer<float> out;
+        struct P { uint n; float gain; };
+        [[vk::push_constant]] ConstantBuffer<P> pc;
+        [shader("compute")] [numthreads(64, 1, 1)]
+        void fill_gain(uint3 tid : SV_DispatchThreadID) {
+            if (tid.x < pc.n) out[tid.x] = pc.gain;
+        }
+        """
+        k = pahoe.compile_kernel(src, device=dev)
+        out = pahoe.zeros((16,), device=dev)
+
+        # Typo'd keyword argument must raise TypeError
+        with pytest.raises(TypeError, match="Unexpected keyword"):
+            k(out=out, gain=1.0, typo_arg=2.0)
+
+        # Missing required push constant must raise KeyError
+        with pytest.raises(KeyError, match="gain"):
+            k(out=out)
+
+        # Non-contiguous binding ABI must raise ValueError at load time
+        bad_abi_src = """
+        [[vk::binding(1, 0)]] RWStructuredBuffer<float> out;
+        [shader("compute")] [numthreads(1, 1, 1)]
+        void bad_abi(uint3 tid : SV_DispatchThreadID) { out[0] = 1.0f; }
+        """
+        with pytest.raises(ValueError, match="strict pahoehoe ABI"):
+            dev.load_slang_source(bad_abi_src, entry="bad_abi", module_name="bad_abi_mod")
+
+        # Closed buffer dispatch must raise RuntimeError
+        buf = dev.buffer((16,), np.float32)
+        buf.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            k(out=buf, gain=1.0)
+
+        dev.trim_pool()
