@@ -58,6 +58,8 @@ struct PahoeContext {
     uint32_t batch_count;
     int32_t force_staging;
     int32_t validation_enabled;
+    int32_t has_float64;
+    int32_t has_int64;
     uint32_t subgroup_size;
     char driver_name[128];
     char driver_info[128];
@@ -405,6 +407,18 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     }
     ctx->queue_family = chosen;
 
+    VkPhysicalDeviceFeatures supported_features = {0};
+    vkGetPhysicalDeviceFeatures(ctx->phys, &supported_features);
+    VkPhysicalDeviceFeatures enabled_features = {0};
+    if (supported_features.shaderFloat64) {
+        enabled_features.shaderFloat64 = VK_TRUE;
+        ctx->has_float64 = 1;
+    }
+    if (supported_features.shaderInt64) {
+        enabled_features.shaderInt64 = VK_TRUE;
+        ctx->has_int64 = 1;
+    }
+
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -416,6 +430,7 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &qci,
+        .pEnabledFeatures = &enabled_features,
     };
     rc = vkCreateDevice(ctx->phys, &dci, NULL, &ctx->device);
     if (rc != VK_SUCCESS) {
@@ -614,6 +629,8 @@ int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out) {
     out->has_unified_memory = (unified >= 0) ? 1 : 0;
     out->force_staging = ctx->force_staging;
     out->validation_enabled = ctx->validation_enabled;
+    out->has_float64 = ctx->has_float64;
+    out->has_int64 = ctx->has_int64;
     out->vendor_id = ctx->props.vendorID;
     out->device_id = ctx->props.deviceID;
     out->driver_version = ctx->props.driverVersion;

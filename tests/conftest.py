@@ -34,3 +34,11 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "vulkan" in item.keywords:
             item.add_marker(skip_vk)
+
+
+@pytest.fixture(scope="module")
+def device():
+    import pahoe
+
+    with pahoe.Device(0) as dev:
+        yield dev

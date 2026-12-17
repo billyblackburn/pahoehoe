@@ -27,6 +27,8 @@ class _PahoeDeviceInfoC(ctypes.Structure):
         ("has_unified_memory", ctypes.c_int32),
         ("force_staging", ctypes.c_int32),
         ("validation_enabled", ctypes.c_int32),
+        ("has_float64", ctypes.c_int32),
+        ("has_int64", ctypes.c_int32),
         ("vendor_id", ctypes.c_uint32),
         ("device_id", ctypes.c_uint32),
         ("driver_version", ctypes.c_uint32),
@@ -47,6 +49,8 @@ class DeviceInfo:
     has_unified_memory: bool
     force_staging: bool
     validation_enabled: bool
+    has_float64: bool
+    has_int64: bool
     vendor_id: int
     device_id: int
     driver_version: int
@@ -176,6 +180,30 @@ class Buffer:
             rc = _lib().pahoe_buf_upload(self._device._ptr, self._ptr, c.ctypes.data, c.nbytes)
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_upload failed: {_err()}")
+
+    def upload_bytes(self, data: bytes | bytearray | memoryview) -> None:
+        if not self._ptr:
+            raise RuntimeError("Cannot upload to a closed Buffer")
+        arr = np.frombuffer(memoryview(data).cast("B"), dtype=np.uint8)
+        if arr.nbytes == 0:
+            return
+        with self._device._lock:
+            rc = _lib().pahoe_buf_upload(self._device._ptr, self._ptr, arr.ctypes.data, arr.nbytes)
+        if rc != 0:
+            raise RuntimeError(f"pahoe_buf_upload failed: {_err()}")
+
+    def to_bytes(self, nbytes: Optional[int] = None) -> bytes:
+        if not self._ptr:
+            raise RuntimeError("Cannot download from a closed Buffer")
+        nb = self.nbytes if nbytes is None else int(nbytes)
+        if nb == 0:
+            return b""
+        out = np.empty((nb,), dtype=np.uint8)
+        with self._device._lock:
+            rc = _lib().pahoe_buf_download(self._device._ptr, self._ptr, out.ctypes.data, nb)
+        if rc != 0:
+            raise RuntimeError(f"pahoe_buf_download failed: {_err()}")
+        return out.tobytes()
 
     def to_numpy(self) -> np.ndarray:
         if not self._ptr:
@@ -451,6 +479,8 @@ class Device:
             has_unified_memory=bool(raw.has_unified_memory),
             force_staging=bool(raw.force_staging),
             validation_enabled=bool(raw.validation_enabled),
+            has_float64=bool(raw.has_float64),
+            has_int64=bool(raw.has_int64),
             vendor_id=int(raw.vendor_id),
             device_id=int(raw.device_id),
             driver_version=int(raw.driver_version),
@@ -474,6 +504,23 @@ class Device:
         c = np.ascontiguousarray(arr)
         buf = self.buffer(c.shape, c.dtype)
         buf.upload(c)
+        return buf
+
+    def from_bytes(self, data: bytes | bytearray | memoryview, *, pad_to: int = 4) -> Buffer:
+        """Allocate a raw byte Buffer (padded to at least `pad_to` bytes for Vulkan SSBO alignment)."""
+        mv = memoryview(data).cast("B")
+        n = mv.nbytes
+        alloc = max(pad_to, ((n + pad_to - 1) // pad_to) * pad_to) if pad_to > 1 else max(1, n)
+        buf = self.buffer((alloc,), np.uint8)
+        if n > 0:
+            if alloc == n:
+                buf.upload_bytes(mv)
+            else:
+                padded = bytearray(alloc)
+                padded[:n] = mv
+                buf.upload_bytes(padded)
+        else:
+            buf.upload_bytes(bytes(alloc))
         return buf
 
     def load_slang(

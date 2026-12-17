@@ -27,6 +27,9 @@ scikit-build-core = ">=0.10"
 python-build = ">=1.2"
 auditwheel = ">=6.0"
 patchelf = ">=0.18"
+pyarrow = ">=26.0.1,<27"
+polars = ">=2.2.0,<3"
+duckdb = ">=2.0.1,<3"
 
 [tasks]
 build = "bash -c 'VK_LIB=$(ls /usr/lib/x86_64-linux-gnu/libvulkan.so* /usr/lib/libvulkan.so* \"$CONDA_PREFIX\"/lib/libvulkan.so* 2>/dev/null | head -n 1); VK_ARG=${VK_LIB:+-DVulkan_LIBRARY=$VK_LIB}; cmake -S csrc -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $VK_ARG && cmake --build build --parallel'"

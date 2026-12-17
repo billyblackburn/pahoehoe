@@ -26,6 +26,8 @@ typedef struct PahoeDeviceInfo {
     int32_t has_unified_memory;
     int32_t force_staging;
     int32_t validation_enabled;
+    int32_t has_float64;
+    int32_t has_int64;
     uint32_t vendor_id;
     uint32_t device_id;
     uint32_t driver_version;
