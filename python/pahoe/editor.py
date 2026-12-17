@@ -103,8 +103,8 @@ float2 rot2(float2 p, float a) {
 float sd_scene(float3 p) {
     p.xz = rot2(p.xz, pc.time * 0.7f);
     p.yz = rot2(p.yz, pc.time * 0.45f + 0.55f);
-    // Optional twist along Y
-    p.xz = rot2(p.xz, pc.twist * p.y * 0.45f);
+    // Twist around X (warps the torus ring into a 3D twisted ribbon)
+    p.yz = rot2(p.yz, pc.twist * p.x * 1.15f);
     float2 q = float2(length(p.xz) - pc.major_r, p.y);
     return length(q) - pc.minor_r;
 }
@@ -131,10 +131,10 @@ void render_main(uint3 tid : SV_DispatchThreadID) {
 
     float t = 0.0f;
     bool hit = false;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 80; ++i) {
         float d = sd_scene(ro + rd * t);
         if (d < 0.002f) { hit = true; break; }
-        t += d;
+        t += d * 0.65f;
         if (t > 8.0f) break;
     }
 
