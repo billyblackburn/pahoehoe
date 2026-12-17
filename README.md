@@ -10,6 +10,31 @@
 | :---: | :---: |
 | ![Gray-Scott Turing patterns](docs/assets/gray_scott.png) | ![Tiled N-Body galaxy merger](docs/assets/nbody_galaxy.png) |
 
+## Where `pahoehoe` sits
+
+`pahoehoe` is a **portable Vulkan + Slang GPU kernel layer** — not a new DataFrame or ML framework. It plugs underneath your existing tools via zero-copy **Arrow** and **Array API** contracts:
+
+```mermaid
+flowchart TD
+    FE["Polars · DuckDB · PyArrow · GeoArrow · NumPy"]
+    ABI["Arrow C Data Interface & Python Array API 2023.12"]
+    subgraph PAHOE["pahoehoe"]
+        direction TB
+        EDA["pahoe.eda — Structured JSON/Arrow Profiles, Receipts & Drift"]
+        COL["pahoe.arrow — GPU Columns, Validity Bitmaps, Kleene & Offsets"]
+        ARR["pahoe.Array & nn — Tensors, GEMM, Attention & Live Slang"]
+    end
+    SLANG["Slang Compiler + Reflection + SHA-256 SPIR-V Cache"]
+    VK["Slim C11 Vulkan Runtime (libpahoe.so) — Zero CUDA"]
+    HW["AMD / Steam Deck · NVIDIA · Intel · CPU Lavapipe"]
+
+    FE --> ABI
+    ABI --> PAHOE
+    PAHOE --> SLANG
+    SLANG --> VK
+    VK --> HW
+```
+
 Named after *pāhoehoe* — smooth, low-viscosity lava — `pahoehoe` replaces GLSL
 string templates and Python shader ASTs with:
 
@@ -29,6 +54,18 @@ string templates and Python shader ASTs with:
 - **Content-addressed `.spv` disk cache (`python/pahoe/cache.py`):** SHA-256
   hashes source + imported `.slang` modules + entry point + flags + `slangc`
   version so unchanged shaders load in `<0.2 ms` without re-invoking `slangc`.
+- **Structured GPU EDA (`pahoe.eda`):** profiles Polars DataFrames/LazyFrames,
+  DuckDB Relations, and PyArrow Tables directly via Arrow into JSON, Arrow, and
+  Markdown artifacts — single-pass GPU Welford stats & histograms, GPU string
+  hashing, spatial bounding boxes + CRS checks, deterministic seeded samples,
+  SHA-256 receipts, and schema/PSI drift reports (`pahoe.eda.compare`).
+- **Arrow-native GPU columnar core (`pahoe.arrow`):** zero-dependency Arrow C
+  Data Interface & C Stream import/export (`__arrow_c_array__` /
+  `__arrow_c_stream__`) for Polars, DuckDB, PyArrow, and GeoArrow (preserving
+  extension/CRS metadata verbatim), with native 64-bit Vulkan `float64`/`int64`,
+  LSB validity bitmaps, Kleene 3-valued logic, Polars-exact `floor_div`, and
+  offset-layout GPU kernels (`byte_lengths`, `list_lengths`, 64-bit FNV-1a
+  `utf8_hash`).
 - **Typed GPU arrays (`pahoe.Array`):** `float32`, `int32`, and `bool` slots
   with GPU casts, typed arithmetic and comparisons (returning `bool` masks),
   `where`/slicing/`concat`/`stack`/transpose, and reductions (`sum`, `prod`,
@@ -45,8 +82,8 @@ string templates and Python shader ASTs with:
 ```text
 pahoehoe/
 ├── csrc/           # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
-├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, domains/ (Gray-Scott, N-body, Maxwell FDTD)
-├── python/pahoe/   # Thin Python package (runtime, CLI, array + Array API 2023.12, nn, cache, slang_rt, editor)
+├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, arrow/, domains/ (Gray-Scott, N-body, Maxwell FDTD)
+├── python/pahoe/   # Thin Python package (runtime, CLI, arrow/, eda/, array + Array API 2023.12, nn, cache, slang_rt, editor)
 ├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 05_gpu_simulations.ipynb)
 ├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/          # Pytest numerical parity, autodiff, staging, and live-editor suite

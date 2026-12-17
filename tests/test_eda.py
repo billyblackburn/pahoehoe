@@ -1,0 +1,184 @@
+"""Differential and end-to-end tests for pahoe.eda across Polars, DuckDB, and PyArrow."""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+from pahoe import eda
+
+pa = pytest.importorskip("pyarrow")
+pl = pytest.importorskip("polars")
+duckdb = pytest.importorskip("duckdb")
+
+
+def test_eda_gpu_numeric_stats_and_histogram_vs_polars_and_duckdb(device):
+    """Verify GPU Welford mean/std, min/max/sum, NaN/Inf/zero/neg counts, and GPU histogram."""
+    rng = np.random.default_rng(123)
+    n = 1000  # spans 4 GPU workgroups (4 * 256)
+    vals_f64 = rng.normal(loc=100.0, scale=15.0, size=n).astype(np.float64)
+    vals_f64[0] = 0.0
+    vals_f64[1] = -25.5
+    mask = rng.random(n) > 0.1
+    f64_list = [float(vals_f64[i]) if mask[i] else None for i in range(n)]
+
+    i32_vals = rng.integers(-50, 50, size=n, dtype=np.int32)
+    i32_list = [int(i32_vals[i]) if i % 7 != 0 else None for i in range(n)]
+
+    # Column with NaN, Inf, and constant column
+    dirty_f64 = [1.0, float("nan"), float("inf"), None, -2.0] + [3.0] * (n - 5)
+    const_i64 = [42] * n
+    all_null_f32 = [None] * n
+
+    df = pl.DataFrame(
+        {
+            "price": pl.Series("price", f64_list, dtype=pl.Float64),
+            "delta": pl.Series("delta", i32_list, dtype=pl.Int32),
+            "dirty": pl.Series("dirty", dirty_f64, dtype=pl.Float64),
+            "const": pl.Series("const", const_i64, dtype=pl.Int64),
+            "empty_col": pl.Series("empty_col", all_null_f32, dtype=pl.Float32),
+        }
+    )
+
+    prof = eda.profile(df, seed=7, sample_rows=4, num_bins=16, device=device)
+
+    # Receipt & deterministic reproducibility
+    prof2 = eda.profile(df, seed=7, sample_rows=4, num_bins=16, device=device)
+    assert prof.receipt.source_kind == "polars.DataFrame"
+    assert prof.receipt.row_count == n
+    assert prof.receipt.column_count == 5
+    assert prof.receipt.schema_fingerprint == prof2.receipt.schema_fingerprint
+    assert prof.receipt.data_fingerprint == prof2.receipt.data_fingerprint
+    assert prof.sample == prof2.sample
+    assert len(prof.sample) == 4
+
+    # Differential check of GPU Welford stats vs Polars & DuckDB
+    p_price = prof.columns["price"]
+    assert p_price.backend == "gpu"
+    assert p_price.count == df["price"].count()
+    assert math.isclose(p_price.min, df["price"].min(), rel_tol=1e-12)
+    assert math.isclose(p_price.max, df["price"].max(), rel_tol=1e-12)
+    assert math.isclose(p_price.sum, df["price"].sum(), rel_tol=1e-10)
+    assert math.isclose(p_price.mean, df["price"].mean(), rel_tol=1e-12)
+    assert math.isclose(p_price.std, df["price"].std(), rel_tol=1e-10)
+    assert p_price.histogram is not None
+    assert sum(p_price.histogram["counts"]) == p_price.count
+    assert p_price.quantiles_method == "histogram"
+    assert p_price.min <= p_price.quantiles["p50"] <= p_price.max
+
+    p_delta = prof.columns["delta"]
+    assert p_delta.backend == "gpu"
+    assert math.isclose(p_delta.mean, df["delta"].mean(), rel_tol=1e-10)
+    assert math.isclose(p_delta.std, df["delta"].std(), rel_tol=1e-10)
+
+    # Warnings on dirty / constant / all-null columns
+    p_dirty = prof.columns["dirty"]
+    assert p_dirty.nan_count == 1
+    assert p_dirty.inf_count == 1
+    assert any("contains_nan" in w for w in p_dirty.warnings)
+    assert any("contains_inf" in w for w in p_dirty.warnings)
+    assert "constant_column" in prof.columns["const"].warnings
+    assert "all_null" in prof.columns["empty_col"].warnings
+
+    # Strict JSON (no invalid NaN tokens), Arrow table, and Markdown output
+    parsed = json.loads(prof.to_json())
+    assert parsed["columns"]["dirty"]["mean"] == "NaN"
+    pa_summary = prof.to_arrow()
+    assert pa_summary.num_rows == 5
+    md = prof.to_markdown()
+    assert "Dataset Profile" in md
+    assert "`price`" in md
+
+
+def test_eda_engine_agnostic_ingestion_lazyframe_duckdb_pyarrow_and_geo(device):
+    """Same profiler works on Polars LazyFrame, DuckDB Relation, and PyArrow Table with GeoArrow CRS."""
+    crs_meta = {
+        b"ARROW:extension:name": b"geoarrow.point",
+        b"ARROW:extension:metadata": b'{"crs":{"id":{"authority":"EPSG","code":4326}}}',
+    }
+    tbl = pa.table(
+        {
+            "city": pa.array(["Hilo", "Kona", None, "Hilo", "Pāhoa 🌋"], type=pa.string()),
+            "active": pa.array([True, False, None, True, True], type=pa.bool_()),
+            "geom": pa.array([[-155.08, 19.72], [-155.99, 19.64], None, [-155.08, 19.72], [-154.94, 19.49]], type=pa.list_(pa.float64(), 2)),
+            "geom_no_crs": pa.array([[0.0, 1.0], [2.0, 3.0], None, [4.0, 5.0], [6.0, 7.0]], type=pa.list_(pa.float64(), 2)),
+        },
+        schema=pa.schema(
+            [
+                pa.field("city", pa.string()),
+                pa.field("active", pa.bool_()),
+                pa.field("geom", pa.list_(pa.float64(), 2), metadata=crs_meta),
+                pa.field("geom_no_crs", pa.list_(pa.float64(), 2)),
+            ]
+        ),
+    )
+
+    p_arrow = eda.profile(tbl, device=device)
+    assert p_arrow.receipt.source_kind == "pyarrow.Table"
+    assert p_arrow.columns["city"].backend == "gpu"
+    assert p_arrow.columns["city"].distinct_count == 3
+    assert p_arrow.columns["city"].distinct_method == "gpu_fnv1a_64"
+    assert p_arrow.columns["city"].top_values[0] == {"value": "Hilo", "count": 2}
+    assert p_arrow.columns["active"].true_count == 3
+    assert p_arrow.columns["active"].false_count == 1
+    assert p_arrow.columns["geom"].bbox == [-155.99, 19.49, -154.94, 19.72]
+    assert "4326" in (p_arrow.columns["geom"].crs or "")
+    assert "missing_crs_metadata" not in p_arrow.columns["geom"].warnings
+    assert "missing_crs_metadata" in p_arrow.columns["geom_no_crs"].warnings
+
+    # Polars LazyFrame
+    lf = pl.DataFrame({"x": [1.0, 2.0, 3.0, 4.0], "y": [2.0, 4.0, 6.0, 8.0]}).lazy()
+    p_lf = eda.profile(lf, device=device)
+    assert p_lf.receipt.source_kind == "polars.LazyFrame"
+    assert math.isclose(p_lf.correlations["x"]["y"], 1.0, rel_tol=1e-9)
+
+    # DuckDB Relation
+    rel = duckdb.sql("SELECT 10.0::DOUBLE AS a, 'lava' AS tag UNION ALL SELECT 20.0, 'ash'")
+    p_duck = eda.profile(rel, device=device)
+    assert p_duck.receipt.source_kind == "duckdb.Relation"
+    assert p_duck.columns["a"].mean == 15.0
+    assert p_duck.columns["tag"].distinct_count == 2
+
+
+def test_eda_drift_compare_detects_schema_crs_null_and_distribution_shifts(device):
+    """Verify pahoe.eda.compare catches schema, CRS metadata, null-rate, mean z-shift, and PSI drift."""
+    rng = np.random.default_rng(99)
+    n = 400
+    base_df = pl.DataFrame(
+        {
+            "score": rng.normal(0.0, 1.0, size=n).astype(np.float64),
+            "keep": [1, 2, 3, 4] * (n // 4),
+            "dropped": [0.5] * n,
+        }
+    )
+    # No-drift self-comparison passes cleanly
+    rep_same = eda.compare(base_df, base_df, device=device)
+    assert rep_same.passed is True
+    assert rep_same.alerts == []
+
+    # Candidate with mean shift (+3 sigma), null spike (30%), dtype change, removed & added column
+    cand_score = rng.normal(3.0, 1.0, size=n).astype(np.float64)
+    cand_score_list = [float(cand_score[i]) if i % 3 != 0 else None for i in range(n)]
+    cand_df = pl.DataFrame(
+        {
+            "score": pl.Series("score", cand_score_list, dtype=pl.Float64),
+            "keep": pl.Series("keep", [1.0, 2.0, 3.0, 4.0] * (n // 4), dtype=pl.Float64),
+            "added": [True] * n,
+        }
+    )
+    rep = eda.compare(base_df, cand_df, device=device)
+    assert rep.passed is False
+    kinds = {(a.column, a.kind) for a in rep.alerts}
+    assert ("dropped", "schema_removed") in kinds
+    assert ("added", "schema_added") in kinds
+    assert ("keep", "dtype_changed") in kinds
+    assert ("score", "null_rate_shift") in kinds
+    assert ("score", "mean_shift") in kinds
+    assert ("score", "psi_drift") in kinds
+
+    # Valid JSON and Markdown output
+    j = json.loads(rep.to_json())
+    assert j["passed"] is False
+    assert "DRIFT DETECTED" in rep.to_markdown()
