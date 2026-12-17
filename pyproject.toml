@@ -29,6 +29,9 @@ Homepage = "https://github.com/billyblackburn/pahoehoe"
 Repository = "https://github.com/billyblackburn/pahoehoe"
 Issues = "https://github.com/billyblackburn/pahoehoe/issues"
 
+[project.scripts]
+pahoe = "pahoe.__main__:main"
+
 [project.optional-dependencies]
 notebooks = [
     "jupyterlab>=4.0",

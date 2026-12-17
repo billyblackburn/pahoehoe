@@ -169,6 +169,40 @@ def test_fused_attention_parity(dev, causal):
     np.testing.assert_allclose(out.to_numpy(), ref, rtol=1e-4, atol=1e-4)
 
 
+def test_device_info_and_selection_ops(dev):
+    info = dev.info()
+    assert info.name == dev.name
+    assert info.subgroup_size >= 4
+    assert info.max_push_constant_size >= 128
+    assert info.memory_mode in ("unified_zero_copy", "discrete_staging")
+
+    rng = np.random.default_rng(11)
+    a_np = rng.normal(size=(2, 4, 6)).astype(np.float32)
+    b_np = rng.normal(size=(1, 4, 6)).astype(np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+
+    # 4D broadcast where
+    w = pahoe.where(a > 0.0, a, b)
+    np.testing.assert_allclose(w.to_numpy(), np.where(a_np > 0.0, a_np, b_np), atol=1e-6)
+
+    # Slicing: integer index, stepped slice, ellipsis, negative index
+    np.testing.assert_allclose(a[1].to_numpy(), a_np[1], atol=1e-6)
+    np.testing.assert_allclose(a[:, 1:4, ::2].to_numpy(), a_np[:, 1:4, ::2], atol=1e-6)
+    np.testing.assert_allclose(a[..., -1].to_numpy(), a_np[..., -1], atol=1e-6)
+
+    # concat & stack
+    c0 = pahoe.concat([a, a], axis=0)
+    c1 = pahoe.concat([a, a[:, :2, :]], axis=1)
+    c2 = pahoe.concat([a, a], axis=-1)
+    np.testing.assert_allclose(c0.to_numpy(), np.concatenate([a_np, a_np], axis=0), atol=1e-6)
+    np.testing.assert_allclose(c1.to_numpy(), np.concatenate([a_np, a_np[:, :2, :]], axis=1), atol=1e-6)
+    np.testing.assert_allclose(c2.to_numpy(), np.concatenate([a_np, a_np], axis=-1), atol=1e-6)
+
+    st = pahoe.stack([a, a * 2.0], axis=1)
+    np.testing.assert_allclose(st.to_numpy(), np.stack([a_np, a_np * 2.0], axis=1), atol=1e-6)
+
+
 def test_device_local_staging_path(monkeypatch):
     """Force the discrete-GPU DEVICE_LOCAL + staging transfer path and verify parity."""
     monkeypatch.setenv("PAHOE_FORCE_STAGING", "1")

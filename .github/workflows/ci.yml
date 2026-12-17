@@ -33,8 +33,20 @@ jobs:
       - name: Run full pytest suite on Vulkan (Mesa Lavapipe + Validation Layers)
         run: pixi run test-lavapipe
 
-      - name: Build wheel and verify clean wheel contents
+      - name: Build wheel and verify out-of-tree install from wheel
         run: |
+          rm -rf dist
           pixi run wheel
           ls -lh dist/*.whl
-          pixi run python -c "import zipfile, glob; z = zipfile.ZipFile(glob.glob('dist/*.whl')[0]); names = z.namelist(); assert any(n.endswith('libpahoe.so') for n in names); assert any('_shaders/array/ml.slang' in n for n in names); print('Wheel verified:', len(names), 'entries')"
+          pixi run pip install --no-deps --force-reinstall dist/*.whl
+          pixi run bash -c '
+            set -e
+            LVP_ICD=$(ls "$CONDA_PREFIX/share/vulkan/icd.d"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
+            cd /tmp
+            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
+              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
+              pahoe doctor
+            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
+              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
+              python -c "import pahoe; x = pahoe.asarray([1., 2., 3., 4.]); assert pahoe.shader_dir().name == \"_shaders\"; y = pahoe.nn.softmax(x.reshape(1, 4)).to_numpy(); assert abs(float(y.sum()) - 1.0) < 1e-5; print(\"Out-of-tree wheel smoke test OK!\")"
+          '

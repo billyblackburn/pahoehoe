@@ -18,11 +18,22 @@ typedef struct PahoeKernel PahoeKernel;
 /* Last error string (thread-local static buffer, never NULL). */
 const char *pahoe_last_error(void);
 
+typedef struct PahoeDeviceInfo {
+    uint32_t api_version;
+    uint32_t subgroup_size;
+    uint32_t max_workgroup_size[3];
+    uint32_t max_push_constant_size;
+    int32_t has_unified_memory;
+    int32_t force_staging;
+    int32_t validation_enabled;
+} PahoeDeviceInfo;
+
 /* Device context lifecycle */
 PahoeContext *pahoe_ctx_create(int32_t device_index);
 void pahoe_ctx_destroy(PahoeContext *ctx);
 const char *pahoe_device_name(const PahoeContext *ctx);
 uint32_t pahoe_device_api_version(const PahoeContext *ctx);
+int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out);
 
 /* Storage buffer lifecycle + host transfers */
 PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes);

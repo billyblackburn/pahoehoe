@@ -1,0 +1,79 @@
+// array/select.slang — 4D broadcast where(cond, a, b), strided ND slicing, and axis concat copy.
+// Strict pahoehoe binding ABI: set 0, bindings 0..3 + 80-byte push constants.
+
+[[vk::binding(0, 0)]] StructuredBuffer<float> In0;
+[[vk::binding(1, 0)]] StructuredBuffer<float> In1;
+[[vk::binding(2, 0)]] StructuredBuffer<float> In2;
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> Out;
+
+struct SelectPC {
+    uint p0;           // where/slice: n        | concat: outer
+    uint p1;           // where/slice: aux      | concat: src_axis
+    uint p2;           // concat: dst_axis
+    uint p3;           // concat: inner
+    uint4 out_shape;   // where/slice: 4D shape | concat: (dst_offset, 0, 0, 0)
+    uint4 s0;          // where: cond_strides   | slice: in_strides
+    uint4 s1;          // where: a_strides      | slice: starts
+    uint4 s2;          // where: b_strides      | slice: steps
+};
+
+[[vk::push_constant]]
+ConstantBuffer<SelectPC> pc;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void where_4d(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+
+    uint rem = i;
+    uint c3 = rem % pc.out_shape.w; rem /= pc.out_shape.w;
+    uint c2 = rem % pc.out_shape.z; rem /= pc.out_shape.z;
+    uint c1 = rem % pc.out_shape.y; rem /= pc.out_shape.y;
+    uint c0 = rem;
+
+    uint ic = c0 * pc.s0.x + c1 * pc.s0.y + c2 * pc.s0.z + c3 * pc.s0.w;
+    uint ia = c0 * pc.s1.x + c1 * pc.s1.y + c2 * pc.s1.z + c3 * pc.s1.w;
+    uint ib = c0 * pc.s2.x + c1 * pc.s2.y + c2 * pc.s2.z + c3 * pc.s2.w;
+    Out[i] = (In0[ic] != 0.0f) ? In1[ia] : In2[ib];
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void slice_4d(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+
+    uint rem = i;
+    uint c3 = rem % pc.out_shape.w; rem /= pc.out_shape.w;
+    uint c2 = rem % pc.out_shape.z; rem /= pc.out_shape.z;
+    uint c1 = rem % pc.out_shape.y; rem /= pc.out_shape.y;
+    uint c0 = rem;
+
+    uint ia = (pc.s1.x + c0 * pc.s2.x) * pc.s0.x
+            + (pc.s1.y + c1 * pc.s2.y) * pc.s0.y
+            + (pc.s1.z + c2 * pc.s2.z) * pc.s0.z
+            + (pc.s1.w + c3 * pc.s2.w) * pc.s0.w;
+    Out[i] = In0[ia];
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void concat_copy(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    uint total = pc.p0 * pc.p1 * pc.p3;
+    if (i >= total) return;
+
+    uint inner = pc.p3;
+    uint src_axis = pc.p1;
+    uint dst_axis = pc.p2;
+    uint dst_off = pc.out_shape.x;
+
+    uint in_idx = i % inner;
+    uint tmp = i / inner;
+    uint ax_idx = tmp % src_axis;
+    uint out_idx = tmp / src_axis;
+
+    uint dst_i = ((out_idx * dst_axis) + (dst_off + ax_idx)) * inner + in_idx;
+    Out[dst_i] = In0[i];
+}

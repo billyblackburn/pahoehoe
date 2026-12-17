@@ -57,6 +57,8 @@ struct PahoeContext {
     VkDescriptorPool batch_dpool;
     uint32_t batch_count;
     int32_t force_staging;
+    int32_t validation_enabled;
+    uint32_t subgroup_size;
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
 
@@ -297,6 +299,7 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     if (env_is_enabled("PAHOE_VALIDATION")) {
         if (has_instance_layer(vvl_name)) {
             layer_count = 1;
+            ctx->validation_enabled = 1;
         } else {
             fprintf(stderr, "[pahoe] PAHOE_VALIDATION=1 requested, but %s not found\n", vvl_name);
         }
@@ -345,6 +348,15 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
     vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->mem_props);
+    VkPhysicalDeviceSubgroupProperties sg_props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+    };
+    VkPhysicalDeviceProperties2 props2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &sg_props,
+    };
+    vkGetPhysicalDeviceProperties2(ctx->phys, &props2);
+    ctx->subgroup_size = sg_props.subgroupSize;
 
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qf_count, NULL);
@@ -510,6 +522,30 @@ const char *pahoe_device_name(const PahoeContext *ctx) {
 
 uint32_t pahoe_device_api_version(const PahoeContext *ctx) {
     return ctx ? ctx->props.apiVersion : 0u;
+}
+
+int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out) {
+    if (!ctx || !out) {
+        set_error("NULL context or output pointer");
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    out->api_version = ctx->props.apiVersion;
+    out->subgroup_size = ctx->subgroup_size;
+    out->max_workgroup_size[0] = ctx->props.limits.maxComputeWorkGroupSize[0];
+    out->max_workgroup_size[1] = ctx->props.limits.maxComputeWorkGroupSize[1];
+    out->max_workgroup_size[2] = ctx->props.limits.maxComputeWorkGroupSize[2];
+    out->max_push_constant_size = ctx->props.limits.maxPushConstantsSize;
+    int32_t unified = find_memory_type(
+        &ctx->mem_props,
+        0xFFFFFFFFu,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        0
+    );
+    out->has_unified_memory = (unified >= 0) ? 1 : 0;
+    out->force_staging = ctx->force_staging;
+    out->validation_enabled = ctx->validation_enabled;
+    return 0;
 }
 
 PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {

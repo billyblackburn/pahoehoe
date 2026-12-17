@@ -167,6 +167,9 @@ class Array:
     def __repr__(self) -> str:
         return f"pahoe.Array(shape={self._shape}, dtype={self.dtype}, device={self.device.name!r})"
 
+    def __getitem__(self, key) -> "Array":
+        return _slice_array(self, key)
+
     # --- Shape ops (zero-copy view over same Buffer) ---
     def reshape(self, *shape) -> "Array":
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
@@ -511,6 +514,122 @@ def std(x: Array, axis: Optional[int] = None, correction: float = 0.0, keepdims:
 
 
 # ---------------------------------------------------------------------------
+# Selection, slicing, concat & stack (shaders/array/select.slang)
+# ---------------------------------------------------------------------------
+
+def where(condition, x, y) -> Array:
+    """Elementwise selection ``condition ? x : y`` with up to 4D NumPy broadcasting."""
+    dev = next((a.device for a in (condition, x, y) if isinstance(a, Array)), None) or default_device()
+    c_arr = condition if isinstance(condition, Array) else asarray(condition, device=dev)
+    x_arr = x if isinstance(x, Array) else asarray(x, device=dev)
+    y_arr = y if isinstance(y, Array) else asarray(y, device=dev)
+
+    out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
+    n = _prod(out_shape)
+    out_buf = dev.buffer(out_shape if out_shape else (1,), np.float32)
+    kern = dev.cached_kernel("array/select.slang", entry="where_4d", num_buffers=4, push_bytes=80)
+    oshp = _pad4(out_shape, pad=1)
+    cs = _broadcast_strides(c_arr.shape, out_shape)
+    xs = _broadcast_strides(x_arr.shape, out_shape)
+    ys = _broadcast_strides(y_arr.shape, out_shape)
+    push = struct.pack("<4I4I4I4I4I", n, 0, 0, 0, *oshp, *cs, *xs, *ys)
+    kern.dispatch([c_arr.buffer, x_arr.buffer, y_arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+    return Array(out_buf, out_shape)
+
+
+def _slice_array(x: Array, key) -> Array:
+    if not isinstance(key, tuple):
+        key = (key,)
+    # Expand Ellipsis
+    if Ellipsis in key:
+        idx = key.index(Ellipsis)
+        if Ellipsis in key[idx + 1 :]:
+            raise IndexError("an index can only have a single ellipsis ('...')")
+        n_fill = x.ndim - (len(key) - 1)
+        key = key[:idx] + (slice(None),) * builtins.max(0, n_fill) + key[idx + 1 :]
+    if len(key) > x.ndim:
+        raise IndexError(f"too many indices for {x.ndim}D array")
+    key = key + (slice(None),) * (x.ndim - len(key))
+
+    in_strides = _row_major_strides(x.shape)
+    starts, steps, slice_shape, out_shape = [], [], [], []
+    for dim, k in zip(x.shape, key):
+        if isinstance(k, (int, np.integer)):
+            ik = int(k)
+            if ik < 0:
+                ik += dim
+            if ik < 0 or ik >= dim:
+                raise IndexError(f"index {k} is out of bounds for axis with size {dim}")
+            starts.append(ik)
+            steps.append(1)
+            slice_shape.append(1)
+        elif isinstance(k, slice):
+            st, sp, step = k.indices(dim)
+            if step <= 0:
+                raise NotImplementedError("pahoe.Array slicing currently requires positive step")
+            length = builtins.max(0, (sp - st + step - 1) // step)
+            starts.append(st)
+            steps.append(step)
+            slice_shape.append(length)
+            out_shape.append(length)
+        else:
+            raise TypeError(f"Unsupported index type: {type(k).__name__}")
+
+    out_shape_t = tuple(out_shape)
+    n = _prod(out_shape_t)
+    dev = x.device
+    out_buf = dev.buffer(out_shape_t if out_shape_t else (1,), np.float32)
+    if n > 0:
+        kern = dev.cached_kernel("array/select.slang", entry="slice_4d", num_buffers=4, push_bytes=80)
+        oshp4 = _pad4(slice_shape, pad=1)
+        istr4 = _pad4(in_strides, pad=0)
+        st4 = _pad4(starts, pad=0)
+        step4 = _pad4(steps, pad=1)
+        push = struct.pack("<4I4I4I4I4I", n, 0, 0, 0, *oshp4, *istr4, *st4, *step4)
+        kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+    return Array(out_buf, out_shape_t)
+
+
+def concat(arrays: Sequence[Array], axis: int = 0) -> Array:
+    """Concatenate a non-empty sequence of ``pahoe.Array``s along ``axis``."""
+    arrs = list(arrays)
+    if not arrs:
+        raise ValueError("concat requires at least one array")
+    first = arrs[0]
+    ax = axis % first.ndim
+    for a in arrs[1:]:
+        if a.ndim != first.ndim or a.shape[:ax] != first.shape[:ax] or a.shape[ax + 1 :] != first.shape[ax + 1 :]:
+            raise ValueError(f"Incompatible shapes for concat along axis {axis}: {[x.shape for x in arrs]}")
+
+    outer = _prod(first.shape[:ax])
+    inner = _prod(first.shape[ax + 1 :])
+    dst_axis = builtins.sum(a.shape[ax] for a in arrs)
+    out_shape = first.shape[:ax] + (dst_axis,) + first.shape[ax + 1 :]
+
+    dev = first.device
+    out_buf = dev.buffer(out_shape, np.float32)
+    kern = dev.cached_kernel("array/select.slang", entry="concat_copy", num_buffers=4, push_bytes=80)
+
+    offset = 0
+    for a in arrs:
+        src_axis = a.shape[ax]
+        n = outer * src_axis * inner
+        if n > 0:
+            push = struct.pack("<4I4I12I", outer, src_axis, dst_axis, inner, offset, 0, 0, 0, *([0] * 12))
+            kern.dispatch([a.buffer, a.buffer, a.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        offset += src_axis
+    return Array(out_buf, out_shape)
+
+
+def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
+    """Stack a sequence of same-shaped ``pahoe.Array``s along a new ``axis``."""
+    arrs = list(arrays)
+    if not arrs:
+        raise ValueError("stack requires at least one array")
+    return concat([expand_dims(a, axis) for a in arrs], axis=axis)
+
+
+# ---------------------------------------------------------------------------
 # Python Array API 2023.12 namespace object
 # ---------------------------------------------------------------------------
 
@@ -561,4 +680,7 @@ array_api = types.SimpleNamespace(
     var=var,
     std=std,
     argmax=argmax,
+    where=where,
+    concat=concat,
+    stack=stack,
 )

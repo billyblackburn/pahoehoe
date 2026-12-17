@@ -38,13 +38,10 @@ def repo_root() -> Path:
 
 
 def shader_dir() -> Path:
-    src_shaders = repo_root() / "shaders"
-    if src_shaders.is_dir():
-        return src_shaders
     pkg_shaders = Path(__file__).resolve().parent / "_shaders"
     if pkg_shaders.is_dir():
         return pkg_shaders
-    return src_shaders
+    return repo_root() / "shaders"
 
 
 def shader_path(rel: str | Path) -> Path:
