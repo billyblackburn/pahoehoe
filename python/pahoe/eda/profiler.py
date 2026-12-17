@@ -315,7 +315,7 @@ def _profile_column(col: Column, *, num_bins: int = 16, top_k: int = 5) -> Colum
         empty_cnt = builtins.sum(1 for v in valid_lens if v == 0)
 
         backend = "gpu"
-        if dt.kind in ("utf8", "binary") and col.device.info().has_int64:
+        if dt.is_varlen_bytes and col.device.info().has_int64:
             hashes_col = arrow_ops.utf8_hash(col)
             valid_hashes = [h for h in hashes_col.to_list() if h is not None]
             distinct = len(set(valid_hashes))

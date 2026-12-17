@@ -202,7 +202,7 @@ def _read_metadata_ptr(meta_ptr: int) -> Tuple[Tuple[str, str], ...]:
     return tuple(out)
 
 
-def _parse_c_schema(schema: ArrowSchema) -> ArrowField:
+def _parse_c_schema(schema: ArrowSchema) -> Tuple[ArrowField, str]:
     fmt = schema.format.decode("utf-8") if schema.format else ""
     name = schema.name.decode("utf-8", errors="replace") if schema.name else ""
     nullable = bool(schema.flags & ARROW_FLAG_NULLABLE)
@@ -210,20 +210,49 @@ def _parse_c_schema(schema: ArrowSchema) -> ArrowField:
 
     children: List[ArrowField] = []
     for i in range(int(schema.n_children)):
-        children.append(_parse_c_schema(schema.children[i].contents))
+        cf, _ = _parse_c_schema(schema.children[i].contents)
+        children.append(cf)
 
     dict_field: Optional[ArrowField] = None
     if schema.dictionary:
-        dict_field = _parse_c_schema(schema.dictionary.contents)
+        dict_field, _ = _parse_c_schema(schema.dictionary.contents)
 
     dtype = parse_arrow_format(fmt, children=tuple(children), dictionary_field=dict_field)
-    return ArrowField(name=name, dtype=dtype, nullable=nullable, metadata=metadata)
+    return ArrowField(name=name, dtype=dtype, nullable=nullable, metadata=metadata), fmt
+
+
+def _extract_binary_view(arr: ArrowArray, total_offset: int, length: int) -> Tuple[bytes, bytes]:
+    """Decode Arrow utf8_view ('vu') / binary_view ('vz') 16-byte view structs into (offsets_i32, payload_bytes)."""
+    views_ptr = int(arr.buffers[1]) if arr.n_buffers >= 2 and arr.buffers[1] else 0
+    if length == 0 or not views_ptr:
+        return np.zeros((length + 1,), dtype=np.int32).tobytes(), b""
+
+    raw_views = ctypes.string_at(views_ptr + total_offset * 16, length * 16)
+    offsets = np.empty((length + 1,), dtype=np.int32)
+    offsets[0] = 0
+    chunks: List[bytes] = []
+    pos = 0
+    for i in range(length):
+        base = i * 16
+        (slen,) = struct.unpack_from("<i", raw_views, base)
+        if slen <= 0:
+            chunks.append(b"")
+        elif slen <= 12:
+            chunks.append(raw_views[base + 4 : base + 4 + slen])
+        else:
+            buf_idx, buf_off = struct.unpack_from("<ii", raw_views, base + 8)
+            data_ptr = int(arr.buffers[2 + buf_idx])
+            chunks.append(ctypes.string_at(data_ptr + buf_off, slen))
+        pos += max(0, slen)
+        offsets[i + 1] = pos
+    return offsets.tobytes(), b"".join(chunks)
 
 
 def _extract_c_array(
     field: ArrowField,
     arr: ArrowArray,
     *,
+    raw_format: str = "",
     extra_offset: int = 0,
     override_length: Optional[int] = None,
 ) -> HostArrowData:
@@ -277,6 +306,9 @@ def _extract_c_array(
             values_bytes = ctypes.string_at(data_ptr + total_offset * itemsize, length * itemsize)
         else:
             values_bytes = b""
+
+    elif raw_format in ("vu", "vz"):
+        offsets_bytes, values_bytes = _extract_binary_view(arr, total_offset, length)
 
     elif dtype.is_varlen_bytes:
         off_dt = dtype.offset_dtype
@@ -381,7 +413,7 @@ def _import_from_arrow_c_stream(obj: Any) -> HostArrowData:
     if rc != 0:
         raise RuntimeError(f"ArrowArrayStream.get_schema failed with errno={rc}")
     try:
-        field = _parse_c_schema(c_schema)
+        field, raw_fmt = _parse_c_schema(c_schema)
     finally:
         if c_schema.release:
             _RELEASE_SCHEMA_CB(c_schema.release)(ctypes.addressof(c_schema))
@@ -395,7 +427,7 @@ def _import_from_arrow_c_stream(obj: Any) -> HostArrowData:
         if not c_arr.release:
             break
         try:
-            chunks.append(_extract_c_array(field, c_arr))
+            chunks.append(_extract_c_array(field, c_arr, raw_format=raw_fmt))
         finally:
             if c_arr.release:
                 _RELEASE_ARRAY_CB(c_arr.release)(ctypes.addressof(c_arr))
@@ -424,8 +456,8 @@ def import_from_arrow_c(obj: Any) -> HostArrowData:
         c_schema = ctypes.cast(schema_ptr, ctypes.POINTER(ArrowSchema)).contents
         c_array = ctypes.cast(array_ptr, ctypes.POINTER(ArrowArray)).contents
 
-        field = _parse_c_schema(c_schema)
-        return _extract_c_array(field, c_array)
+        field, raw_fmt = _parse_c_schema(c_schema)
+        return _extract_c_array(field, c_array, raw_format=raw_fmt)
 
     if hasattr(obj, "__arrow_c_stream__"):
         return _import_from_arrow_c_stream(obj)

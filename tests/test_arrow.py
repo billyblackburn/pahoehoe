@@ -296,9 +296,15 @@ def test_offset_layout_gpu_kernels_utf8_and_list(device):
     exp_hashes = [_fnv1a_64(x.encode("utf-8")) if x is not None else None for x in strings]
     assert got_hashes == exp_hashes
 
-    # 64-bit large_utf8 byte_lengths
+    # 64-bit large_utf8 byte_lengths & GPU utf8_hash
     c_large = pa_gpu.from_arrow(pa.array(strings, type=pa.large_string()), device=device)
     assert pa_gpu.byte_lengths(c_large).to_list() == exp_lens
+    assert pa_gpu.utf8_hash(c_large).to_list() == exp_hashes
+
+    # Polars 2.x String Series uses Arrow utf8_view ('vu') over __arrow_c_stream__
+    c_pl_str = pa_gpu.from_arrow(s_str, device=device)
+    assert c_pl_str.to_list() == strings
+    assert pa_gpu.utf8_hash(c_pl_str).to_list() == exp_hashes
 
     # List lengths
     lists = [[1.0, 2.0, 3.0], None, [], [4.0]]

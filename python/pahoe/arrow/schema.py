@@ -256,11 +256,11 @@ def parse_arrow_format(
         tz_raw = fmt[4:]
         return timestamp(_TS_UNITS[unit_code], tz_raw if tz_raw else None)
 
-    if fmt == "u":
+    if fmt in ("u", "vu"):
         return utf8
     if fmt == "U":
         return large_utf8
-    if fmt == "z":
+    if fmt in ("z", "vz"):
         return binary
     if fmt == "Z":
         return large_binary

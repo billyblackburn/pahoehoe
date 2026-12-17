@@ -586,8 +586,8 @@ def list_lengths(col: Column) -> Column:
 
 def utf8_hash(col: Column) -> Column:
     """Compute 64-bit FNV-1a hash per string/binary entry directly on GPU `(offsets, bytes, validity)`."""
-    if col.dtype.kind not in ("utf8", "binary"):
-        raise TypeError(f"utf8_hash currently supports 32-bit offset utf8/binary Columns, got {col.dtype}")
+    if not col.dtype.is_varlen_bytes:
+        raise TypeError(f"utf8_hash requires utf8/large_utf8/binary/large_binary Columns, got {col.dtype}")
     if not col.device.info().has_int64:
         raise RuntimeError(f"Device {col.device.name!r} does not support shaderInt64 for utf8_hash")
 
@@ -599,8 +599,9 @@ def utf8_hash(col: Column) -> Column:
 
     assert col.offsets is not None and col.values is not None
     out_hash = dev.buffer((n,), np.uint64)
+    entry = "bytes_hash_fnv1a_i64" if col.dtype.kind in ("large_utf8", "large_binary") else "bytes_hash_fnv1a_i32"
     kern = dev.cached_kernel(
-        shader_path(_OFFSETS_SHADER), entry="bytes_hash_fnv1a_i32", num_buffers=4, push_bytes=8
+        shader_path(_OFFSETS_SHADER), entry=entry, num_buffers=4, push_bytes=8
     )
     va = col.validity if col.validity is not None else col._dummy_u32()
     push = struct.pack("<II", n, 1 if col.validity is not None else 0)

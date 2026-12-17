@@ -72,3 +72,25 @@ void bytes_hash_fnv1a_i32(uint3 tid : SV_DispatchThreadID) {
     }
     out_hash_u64[i] = h;
 }
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void bytes_hash_fnv1a_i64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    if (!bit_valid(hash_val_bm, pc.has_v, i)) {
+        out_hash_u64[i] = uint64_t(0);
+        return;
+    }
+    uint start = uint(off_i64[i]);
+    uint end = uint(off_i64[i + 1u]);
+    uint64_t h = uint64_t(14695981039346656037ULL);
+    uint64_t prime = uint64_t(1099511628211ULL);
+    for (uint b = start; b < end; ++b) {
+        uint word = raw_bytes_u32[b >> 2u];
+        uint byte_val = (word >> ((b & 3u) * 8u)) & 0xFFu;
+        h ^= uint64_t(byte_val);
+        h *= prime;
+    }
+    out_hash_u64[i] = h;
+}
