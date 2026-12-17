@@ -77,9 +77,10 @@ string templates and Python shader ASTs with:
   `where`/slicing/`concat`/`stack`/transpose, and reductions (`sum`, `prod`,
   `all`, `any`, `mean`, `argmax` returning `int32`) under the Python Array API
   2023.12 namespace.
-- **Single-copy deterministic notebooks (`notebooks/`):** fast defaults tuned
-  for integrated GPUs (like the Steam Deck) with an optional `FULL_BENCH`
-  toggle; per-GPU measurements live in `benchmarks/results/*.json`.
+- **CI-tested examples & per-GPU benchmarks:** plain Python demos in `examples/`
+  cover the quickstart, differentiable photonics, and real-world Arrow/EDA
+  workflows without committed notebook files; repeatable per-GPU measurements
+  live in `benchmarks/results/<gpu>.json`.
 - **Upstream Slang reproducers (`repros/`):** isolated minimal `.slang`
   snippets + exact flags ready for `shader-slang/slang` issues or PRs.
 
@@ -90,7 +91,7 @@ pahoehoe/
 ├── csrc/           # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, arrow/, domains/ (Gray-Scott, N-body, Maxwell FDTD)
 ├── python/pahoe/   # Thin Python package (runtime, CLI, arrow/, eda/, features/, array + Array API 2023.12, nn, cache, slang_rt, editor)
-├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 05_gpu_simulations.ipynb)
+├── examples/       # CI-tested plain Python scripts (quickstart, Maxwell photonics, WRI power-plant EDA)
 ├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/          # Pytest numerical parity, autodiff, staging, and live-editor suite
 └── repros/         # Minimal upstream Slang compiler reproducers
@@ -147,13 +148,24 @@ saxpy(x=x, y=y, out=out, a=2.5)        # grid & `n` inferred automatically from 
 probs = pahoe.nn.softmax(out.reshape(64, 64))
 ```
 
-## Notebooks
+## Examples & live Jupyter support
 
-| Notebook | What it covers |
+Runnable plain-Python examples live in [`examples/`](examples/) and are executed in CI:
+
+| Script | What it covers |
 | --- | --- |
-| [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) | Offline SHA-256 cached Slang→SPIR-V compilation, generic `interface` activations, tiled matmul, and Steam Deck vs. NumPy benchmarks. |
-| [notebooks/01_live_slang_editor.ipynb](notebooks/01_live_slang_editor.ipynb) | In-process `libslang-compiler.so` compilation, `%%slang` cell magic, Slang reflection inspector, `// @slider(...)` auto-controls, and 4 interactive GPU presets. |
-| [notebooks/02_autodiff_kernels.ipynb](notebooks/02_autodiff_kernels.ipynb) | End-to-end `[Differentiable]` 2D neural field (499-parameter Fourier + SiLU MLP) trained 100% on Vulkan via Slang `bwd_diff()` + GPU Adam (`9.42e-05` finite-difference parity, `350×` MSE drop / `35.2 dB` PSNR in 300 steps). |
-| [notebooks/03_array_and_ml_primitives.ipynb](notebooks/03_array_and_ml_primitives.ipynb) | Thin `pahoe.Array` + Python Array API 2023.12 (`__array_namespace__`) with `float32`/`int32`/`bool` dtypes and plain-Slang array shaders, subgroup `Softmax`/`RMSNorm`/`LayerNorm`, FlashAttention-style causal `fused_attention`, and a 12-line SwiGLU Transformer block. |
-| [notebooks/04_differentiable_physics.ipynb](notebooks/04_differentiable_physics.ipynb) | Differentiable photonics: inverse silicon-photonics design of a two-port optical beam splitter via 2D TMz Maxwell FDTD (Yee grid) and Slang `bwd_diff()` across 160 time steps (`2.74e-05` finite-diff parity; `12.5×` transmitted optical power gain in `1.75 s`). |
-| [notebooks/05_gpu_simulations.ipynb](notebooks/05_gpu_simulations.ipynb) | Real-time GPU simulations in pure Slang: Gray-Scott reaction-diffusion (`interface IReactionLaw`, `31,000 steps/s` / `2.05 GPix/s` at 256×256) and shared-memory tiled N-Body galaxy merger (`4,096` stars, `23.15 GInteractions/s`). |
+| [`examples/quickstart.py`](examples/quickstart.py) | SHA-256 cached Slang→SPIR-V compilation, generic activation interfaces, tiled GEMM, and `[Differentiable]` `bwd_diff` parity. |
+| [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py) | Inverse design of a 2D Maxwell FDTD silicon-photonics beam splitter using Slang `bwd_diff`. |
+| [`examples/eda_power_plants.py`](examples/eda_power_plants.py) | Real-world WRI Global Power Plant dataset on Vulkan: Arrow/GeoArrow GPU EDA, era-drift comparison, and a custom Slang capacity-factor audit kernel. |
+
+Tracked notebooks were removed in favor of these scripts. Interactive notebook support remains available through the optional `notebooks` extra:
+
+```python
+import pahoe
+
+# In a Jupyter cell:
+#   %load_ext pahoe.magic
+#   %%slang scale_bias --entry scale_bias
+#   ... Slang source ...
+editor = pahoe.live_editor()  # reflected push-constant sliders + 4 GPU presets
+```

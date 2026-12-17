@@ -1,7 +1,7 @@
 """Repeatable Slang + Vulkan compute benchmark runner for pahoehoe.
 
 Writes a compact JSON report to ``benchmarks/results/<gpu_slug>.json`` so
-multi-GPU comparisons never require duplicating notebooks per device. Every
+multi-GPU comparisons never require duplicating benchmark scripts per device. Every
 entry records warmup/repeat counts and min/median/p95/max timings alongside
 the median ``gpu_ms`` / ``cpu_ms`` values; the report header records git,
 Vulkan driver, and host metadata for reproducible comparisons.

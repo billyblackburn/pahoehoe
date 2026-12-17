@@ -2,6 +2,11 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [Unreleased]
+
+### Removed
+- Tracked companion notebooks (`notebooks/00_quickstart.ipynb` through `05_gpu_simulations.ipynb`) were removed from the repository in favor of the CI-tested plain-Python scripts under `examples/`. Notebook support remains available through `%%slang`, `pahoe.live_editor()`, and the optional `notebooks` extra.
+
 ## [0.1.0a1] - 2026-12-17
 
 First alpha release of **pahoehoe** — smooth, low-viscosity Slang-first Vulkan compute from Python.

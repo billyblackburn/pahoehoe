@@ -25,8 +25,7 @@ pixi run bench              # Run benchmarks and write benchmarks/results/<gpu>.
   - `autodiff/` — `[Differentiable]` / `bwd_diff` neural field + GPU Adam kernels.
   - `domains/` — Physics & simulation kernels (`maxwell_fdtd_*`, `gray_scott`, `nbody`).
 - `python/pahoe/` — Thin Python package: `runtime.py`, `array.py`, `nn.py`, `cache.py`, `slang_rt.py`, `testing.py`, `bench.py`, `editor.py` (lazy), `magic.py`, `__main__.py`.
-- `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`).
-- `notebooks/` — Curated, executed companion notebooks (`00_quickstart.ipynb` – `05_gpu_simulations.ipynb`).
+- `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`).
 - `tests/` — Fast pytest suite (~6 s) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
 - `repros/` — Minimal standalone `.slang` reproducers for upstream `shader-slang/slang` issues.
 
