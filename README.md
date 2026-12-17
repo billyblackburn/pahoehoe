@@ -20,7 +20,7 @@ flowchart TD
     ABI["Arrow C Data Interface & Python Array API 2023.12"]
     subgraph PAHOE["pahoehoe"]
         direction TB
-        EDA["pahoe.eda — Structured JSON/Arrow Profiles, Receipts & Drift"]
+        EDA["pahoe.eda & pahoe.features — Profiles, Drift & Leakage-Safe Pipelines"]
         COL["pahoe.arrow — GPU Columns, Validity Bitmaps, Kleene & Offsets"]
         ARR["pahoe.Array & nn — Tensors, GEMM, Attention & Live Slang"]
     end
@@ -54,6 +54,12 @@ string templates and Python shader ASTs with:
 - **Content-addressed `.spv` disk cache (`python/pahoe/cache.py`):** SHA-256
   hashes source + imported `.slang` modules + entry point + flags + `slangc`
   version so unchanged shaders load in `<0.2 ms` without re-invoking `slangc`.
+- **Leakage-safe GPU feature pipelines (`pahoe.features`):** Arrow-native
+  `FeaturePipeline` with strict `fit(train)` / `transform(test)` separation,
+  JSON-serialized learned state & provenance `FitReceipt`, GPU numeric
+  transforms (`NumericImputer`, `StandardScaler`, `MinMaxScaler`, `Clipper`,
+  `Log1p`, `MissingIndicator`), and category encoders (`TopKOneHot`, GPU FNV-1a
+  `HashEncoder`) across Polars, PyArrow, and DuckDB.
 - **Structured GPU EDA (`pahoe.eda`):** profiles Polars DataFrames/LazyFrames,
   DuckDB Relations, and PyArrow Tables directly via Arrow into JSON, Arrow, and
   Markdown artifacts — single-pass GPU Welford stats & histograms, GPU string
@@ -83,7 +89,7 @@ string templates and Python shader ASTs with:
 pahoehoe/
 ├── csrc/           # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, arrow/, domains/ (Gray-Scott, N-body, Maxwell FDTD)
-├── python/pahoe/   # Thin Python package (runtime, CLI, arrow/, eda/, array + Array API 2023.12, nn, cache, slang_rt, editor)
+├── python/pahoe/   # Thin Python package (runtime, CLI, arrow/, eda/, features/, array + Array API 2023.12, nn, cache, slang_rt, editor)
 ├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 05_gpu_simulations.ipynb)
 ├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/          # Pytest numerical parity, autodiff, staging, and live-editor suite
