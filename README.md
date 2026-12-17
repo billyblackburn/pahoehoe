@@ -8,9 +8,12 @@ string templates and Python shader ASTs with:
 - **Pure Slang shaders (`shaders/`):** type-checked generics, `interface`s,
   modules, and first-class `[Differentiable]` reverse-mode automatic
   differentiation (`bwd_diff`) compiled directly to SPIR-V (`-emit-spirv-directly`).
-- **Slim C11 Vulkan runtime (`csrc/`):** ~350 lines of C (`libpahoe.so`) with
+- **Slim C11 Vulkan runtime (`csrc/`):** ~850 lines of C11 (`libpahoe.so`) with
   one strict binding contract (set 0, SSBO bindings `0..7` + push constants up
-  to 128 bytes) — zero per-kernel glue code, zero CUDA, zero PyTorch required.
+  to 128 bytes), deferred command-buffer batching, a power-of-two `VkBuffer`
+  pool, automatic `DEVICE_LOCAL` + staging transfers on discrete GPUs (zero-copy
+  unified memory on APUs/ReBAR), and `PAHOE_VALIDATION=1` Vulkan Validation
+  Layers support — zero per-kernel glue code, zero CUDA, zero PyTorch required.
 - **In-process runtime compilation + reflection (`csrc/pahoe_slang.cpp`, `%%slang`, `pahoe.live_editor`):**
   links `libslang-compiler.so` directly (inspired by `nvpro-samples/vk_slang_editor`)
   for ~65 ms hot-reloads in Jupyter, reflected keyword dispatch (zero `struct.pack`),
@@ -28,12 +31,12 @@ string templates and Python shader ASTs with:
 
 ```text
 pahoehoe/
-├── csrc/           # Slim C11 Vulkan compute runtime (libpahoe.so) + binding ABI
-├── shaders/        # Slang modules: core/ (interfaces), ops/, autodiff/, domains/
-├── python/pahoe/   # Thin Python package (ctypes runtime, SHA-256 SPV cache, bench)
-├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb, ...)
+├── csrc/           # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
+├── shaders/        # Slang modules: core/, ops/, autodiff/, array/ (unary, binary, reduce, linalg, ml)
+├── python/pahoe/   # Thin Python package (runtime, array + Array API 2023.12, nn, cache, slang_rt, editor)
+├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 03_array_and_ml_primitives.ipynb)
 ├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
-├── tests/          # Fast pytest numerical parity suite (Slang Vulkan vs NumPy)
+├── tests/          # Pytest numerical parity, autodiff, staging, and live-editor suite
 └── repros/         # Minimal upstream Slang compiler reproducers
 ```
 

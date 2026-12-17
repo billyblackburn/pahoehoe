@@ -28,6 +28,7 @@ uint32_t pahoe_device_api_version(const PahoeContext *ctx);
 PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes);
 void pahoe_buf_destroy(PahoeContext *ctx, PahoeBuffer *buf);
 uint64_t pahoe_buf_size(const PahoeBuffer *buf);
+int32_t pahoe_buf_is_device_local(const PahoeBuffer *buf);
 int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, uint64_t size_bytes);
 int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst, uint64_t size_bytes);
 

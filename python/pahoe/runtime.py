@@ -7,6 +7,7 @@ import os
 import weakref
 from pathlib import Path
 from typing import Iterable, Optional, Sequence, Tuple
+
 import numpy as np
 
 from .cache import CompileResult, compile_slang, repo_root
@@ -56,6 +57,8 @@ def _lib() -> ctypes.CDLL:
     lib.pahoe_buf_destroy.restype = None
     lib.pahoe_buf_size.argtypes = [ctypes.c_void_p]
     lib.pahoe_buf_size.restype = ctypes.c_uint64
+    lib.pahoe_buf_is_device_local.argtypes = [ctypes.c_void_p]
+    lib.pahoe_buf_is_device_local.restype = ctypes.c_int32
     lib.pahoe_buf_upload.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
     lib.pahoe_buf_upload.restype = ctypes.c_int32
     lib.pahoe_buf_download.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
@@ -110,6 +113,10 @@ class Buffer:
     @property
     def nbytes(self) -> int:
         return int(np.prod(self.shape)) * self.dtype.itemsize if self.shape else self.dtype.itemsize
+
+    @property
+    def is_device_local(self) -> bool:
+        return bool(self._ptr and _lib().pahoe_buf_is_device_local(self._ptr))
 
     def upload(self, arr: np.ndarray) -> None:
         c = np.ascontiguousarray(arr, dtype=self.dtype)

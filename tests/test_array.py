@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
+import pahoe
 import pytest
 
-import pahoe
+pytestmark = pytest.mark.vulkan
 
 
 @pytest.fixture(scope="module")
@@ -125,18 +127,18 @@ def test_ml_primitives_parity(dev):
     shifted = x_np - x_np.max(axis=-1, keepdims=True)
     sm_ref = np.exp(shifted) / np.exp(shifted).sum(axis=-1, keepdims=True)
     lsm_ref = shifted - np.log(np.exp(shifted).sum(axis=-1, keepdims=True))
-    np.testing.assert_allclose(pahoe.softmax(x).to_numpy(), sm_ref, rtol=1e-5, atol=1e-5)
-    np.testing.assert_allclose(pahoe.log_softmax(x).to_numpy(), lsm_ref, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(pahoe.nn.softmax(x).to_numpy(), sm_ref, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(pahoe.nn.log_softmax(x).to_numpy(), lsm_ref, rtol=1e-4, atol=1e-4)
 
     # RMSNorm
     rms_ref = x_np / np.sqrt(np.mean(x_np ** 2, axis=-1, keepdims=True) + 1e-6) * w_np
-    np.testing.assert_allclose(pahoe.rmsnorm(x, w, eps=1e-6).to_numpy(), rms_ref, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(pahoe.nn.rmsnorm(x, w, eps=1e-6).to_numpy(), rms_ref, rtol=1e-5, atol=1e-5)
 
     # LayerNorm
     mu = x_np.mean(axis=-1, keepdims=True)
     var = np.mean((x_np - mu) ** 2, axis=-1, keepdims=True)
     ln_ref = (x_np - mu) / np.sqrt(var + 1e-5) * w_np + b_np
-    np.testing.assert_allclose(pahoe.layernorm(x, w, b, eps=1e-5).to_numpy(), ln_ref, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(pahoe.nn.layernorm(x, w, b, eps=1e-5).to_numpy(), ln_ref, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("causal", [False, True])
@@ -158,13 +160,29 @@ def test_fused_attention_parity(dev, causal):
     probs /= probs.sum(axis=-1, keepdims=True)
     ref = np.matmul(probs, v_np)
 
-    out = pahoe.fused_attention(
+    out = pahoe.nn.fused_attention(
         pahoe.asarray(q_np, device=dev),
         pahoe.asarray(k_np, device=dev),
         pahoe.asarray(v_np, device=dev),
         causal=causal,
     )
     np.testing.assert_allclose(out.to_numpy(), ref, rtol=1e-4, atol=1e-4)
+
+
+def test_device_local_staging_path(monkeypatch):
+    """Force the discrete-GPU DEVICE_LOCAL + staging transfer path and verify parity."""
+    monkeypatch.setenv("PAHOE_FORCE_STAGING", "1")
+    rng = np.random.default_rng(7)
+    x_np = rng.normal(size=(32, 64)).astype(np.float32)
+    with pahoe.Device(0) as sdev:
+        x = pahoe.asarray(x_np, device=sdev)
+        assert x.buffer.is_device_local
+        y = pahoe.nn.softmax(x * 1.5 - 0.25)
+        assert y.buffer.is_device_local
+        ref = x_np * 1.5 - 0.25
+        ref -= ref.max(axis=-1, keepdims=True)
+        ref = np.exp(ref) / np.exp(ref).sum(axis=-1, keepdims=True)
+        np.testing.assert_allclose(y.to_numpy(), ref, rtol=1e-5, atol=1e-5)
 
 
 def test_array_api_namespace_and_custom_kernel_interop(dev):

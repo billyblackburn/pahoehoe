@@ -18,6 +18,7 @@ import re
 import threading
 import time
 from typing import Any, Optional
+
 import numpy as np
 
 from .runtime import Device

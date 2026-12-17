@@ -74,21 +74,24 @@ def clear_cache() -> int:
 
 
 def find_slangc() -> str:
-    env_bin = os.environ.get("SLANGC")
-    if env_bin and Path(env_bin).is_file():
-        return env_bin
+    for var in ("PAHOE_SLANGC", "SLANGC"):
+        env_bin = os.environ.get(var)
+        if env_bin and Path(env_bin).is_file():
+            return env_bin
     found = shutil.which("slangc")
     if found:
         return found
-    # Check common pixi/conda dev locations
-    for cand in (
-        repo_root() / ".pixi" / "envs" / "default" / "bin" / "slangc",
-        repo_root().parent / "delightful-hertz" / ".pixi" / "envs" / "default" / "bin" / "slangc",
-    ):
+    conda_prefix = os.environ.get("CONDA_PREFIX")
+    candidates = []
+    if conda_prefix:
+        candidates.append(Path(conda_prefix) / "bin" / "slangc")
+    candidates.append(repo_root() / ".pixi" / "envs" / "default" / "bin" / "slangc")
+    for cand in candidates:
         if cand.is_file():
             return str(cand)
     raise FileNotFoundError(
-        "slangc not found in PATH or SLANGC env var. Install slang (e.g. via pixi) to compile .slang shaders."
+        "slangc not found in PATH, CONDA_PREFIX, or PAHOE_SLANGC/SLANGC. "
+        "Install shader-slang (e.g. `pixi install`) to compile .slang shaders."
     )
 
 

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
-
 import pahoe
 from pahoe.magic import slang_cell_magic
 

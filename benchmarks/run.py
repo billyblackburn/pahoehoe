@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
-import numpy as np
 
+import numpy as np
 import pahoe
 
 
@@ -86,7 +86,7 @@ def main() -> None:
         # 4. Subgroup Softmax (1024 x 512)
         sm_np = rng.normal(size=(1024, 512)).astype(np.float32)
         sm_arr = pahoe.asarray(sm_np, device=dev)
-        sm_gpu_ms = pahoe.time_ms(lambda: pahoe.softmax(sm_arr))
+        sm_gpu_ms = pahoe.time_ms(lambda: pahoe.nn.softmax(sm_arr))
         def _np_softmax(a):
             s = a - a.max(axis=-1, keepdims=True)
             e = np.exp(s)
@@ -102,7 +102,7 @@ def main() -> None:
         # 5. Subgroup RMSNorm (1024 x 512)
         w_np = rng.uniform(0.5, 1.5, size=(512,)).astype(np.float32)
         w_arr = pahoe.asarray(w_np, device=dev)
-        rms_gpu_ms = pahoe.time_ms(lambda: pahoe.rmsnorm(sm_arr, w_arr))
+        rms_gpu_ms = pahoe.time_ms(lambda: pahoe.nn.rmsnorm(sm_arr, w_arr))
         rms_cpu_ms = pahoe.time_ms(lambda: sm_np / np.sqrt(np.mean(sm_np ** 2, axis=-1, keepdims=True) + 1e-6) * w_np)
         results["rmsnorm_1024x512"] = {
             "shape": [1024, 512],
@@ -121,7 +121,7 @@ def main() -> None:
             pahoe.asarray(k_np, device=dev),
             pahoe.asarray(v_np, device=dev),
         )
-        attn_gpu_ms = pahoe.time_ms(lambda: pahoe.fused_attention(q_a, k_a, v_a, causal=True))
+        attn_gpu_ms = pahoe.time_ms(lambda: pahoe.nn.fused_attention(q_a, k_a, v_a, causal=True))
         mask = np.triu(np.ones((N_seq, N_seq), dtype=bool), k=1)
         scale = 1.0 / np.sqrt(D_head)
         def _np_attn():

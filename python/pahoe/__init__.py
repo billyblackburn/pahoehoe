@@ -1,68 +1,25 @@
-"""pahoehoe (import pahoe) — Slang-first Vulkan compute runtime, SPIR-V cache & live editor."""
+"""pahoehoe (import pahoe) — Slang-first Vulkan compute runtime, Array API 2023.12 & live editor."""
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
+
+from . import array, bench, cache, nn, runtime, slang_rt
 from .array import (
     Array,
-    abs,
-    add,
     arange,
-    argmax,
     array_api,
     asarray,
-    clip,
-    cos,
     default_device,
-    divide,
-    equal,
-    exp,
-    expand_dims,
-    float32,
     full,
-    fused_attention,
-    gelu,
-    greater,
-    greater_equal,
-    layernorm,
-    less,
-    less_equal,
     linspace,
-    log,
-    log_softmax,
-    matmul,
-    max,
-    maximum,
-    mean,
-    min,
-    minimum,
-    multiply,
-    negative,
     ones,
-    permute_dims,
-    pow,
-    reciprocal,
-    relu,
-    reshape,
-    rmsnorm,
-    sigmoid,
-    silu,
-    sin,
-    softmax,
-    sqrt,
-    square,
-    squeeze,
-    std,
-    subtract,
-    sum,
-    tanh,
-    transpose,
-    var,
     zeros,
 )
 from .bench import gpu_slug, save_benchmark_json, time_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
-from .editor import DEFAULT_LIVE_SHADER, SHADER_PRESETS, live_editor, parse_slider_hints, render_shader_rgba
-from .runtime import Buffer, Device, Kernel
+from .runtime import Buffer, Device, Kernel, sync_all_devices
 from .slang_rt import (
     BufferBinding,
     PushField,
@@ -72,17 +29,51 @@ from .slang_rt import (
     is_inprocess_slang_available,
 )
 
-__version__ = "0.1.0a1"
+try:
+    __version__ = _pkg_version("pahoehoe")
+except PackageNotFoundError:
+    __version__ = "0.1.0a1"
+
+
+def __getattr__(name: str):
+    """Lazy access to optional notebook editor helpers and flat array/nn aliases."""
+    if name in ("DEFAULT_LIVE_SHADER", "SHADER_PRESETS", "live_editor", "parse_slider_hints", "render_shader_rgba"):
+        from . import editor
+        return getattr(editor, name)
+    if hasattr(nn, name):
+        return getattr(nn, name)
+    if hasattr(array, name):
+        return getattr(array, name)
+    raise AttributeError(f"module 'pahoe' has no attribute {name!r}")
+
 
 __all__ = [
     "__version__",
+    # Submodules
+    "array",
+    "array_api",
+    "bench",
+    "cache",
+    "nn",
+    "runtime",
+    "slang_rt",
+    # Core runtime
     "Buffer",
-    "BufferBinding",
-    "CompileResult",
-    "DEFAULT_LIVE_SHADER",
-    "SHADER_PRESETS",
     "Device",
     "Kernel",
+    "default_device",
+    "sync_all_devices",
+    # Core Array creation
+    "Array",
+    "arange",
+    "asarray",
+    "full",
+    "linspace",
+    "ones",
+    "zeros",
+    # Compiler & reflection
+    "BufferBinding",
+    "CompileResult",
     "PushField",
     "Reflection",
     "RuntimeCompileResult",
@@ -90,13 +81,12 @@ __all__ = [
     "clear_cache",
     "compile_slang",
     "compile_source_inprocess",
-    "gpu_slug",
     "is_inprocess_slang_available",
-    "live_editor",
-    "render_shader_rgba",
-    "save_benchmark_json",
     "shader_dir",
     "shader_path",
     "slangc_version",
+    # Benchmarking
+    "gpu_slug",
+    "save_benchmark_json",
     "time_ms",
 ]

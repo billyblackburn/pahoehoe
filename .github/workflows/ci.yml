@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test-linux-lavapipe:
+  lint-and-test-lavapipe:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +22,19 @@ jobs:
           pixi-version: latest
           cache: true
 
-      - name: Build C/C++ runtime and install pahoehoe editable
+      - name: Lint Python sources with ruff
+        run: pixi run lint
+
+      - name: Build C/C++ runtime and install editable
         run: |
           pixi run build
           pixi run install-editable
 
-      - name: Run full pytest suite on Vulkan (Mesa Lavapipe)
+      - name: Run full pytest suite on Vulkan (Mesa Lavapipe + Validation Layers)
         run: pixi run test-lavapipe
+
+      - name: Build wheel and verify clean wheel contents
+        run: |
+          pixi run wheel
+          ls -lh dist/*.whl
+          pixi run python -c "import zipfile, glob; z = zipfile.ZipFile(glob.glob('dist/*.whl')[0]); names = z.namelist(); assert any(n.endswith('libpahoe.so') for n in names); assert any('_shaders/array/ml.slang' in n for n in names); print('Wheel verified:', len(names), 'entries')"

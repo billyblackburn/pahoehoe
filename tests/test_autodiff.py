@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import struct
-import numpy as np
 
+import numpy as np
 import pahoe
+import pytest
+
+pytestmark = pytest.mark.vulkan
 
 
 def _silu_loss_and_grads(x: np.ndarray, w: np.ndarray, b: np.ndarray, target: np.ndarray):

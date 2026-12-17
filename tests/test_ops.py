@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import struct
+
 import numpy as np
+import pahoe
 import pytest
 
-import pahoe
+pytestmark = pytest.mark.vulkan
 
 
 def _ref_gelu(x: np.ndarray) -> np.ndarray:

@@ -52,3 +52,14 @@ build-dir = "build/{wheel_tag}"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "vulkan: tests requiring a Vulkan compute device (GPU or Mesa Lavapipe)",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501", "E701"]

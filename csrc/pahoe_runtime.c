@@ -40,6 +40,7 @@ struct PahoeBuffer {
     uint64_t size;       /* logical requested size */
     uint64_t capacity;   /* power-of-two backing allocation size */
     uint32_t bucket;
+    int32_t is_device_local; /* 1 = discrete VRAM (uses staging copy), 0 = host-mapped */
     void *mapped;
     struct PahoeBuffer *next;
 };
@@ -55,8 +56,15 @@ struct PahoeContext {
     VkFence fence;
     VkDescriptorPool batch_dpool;
     uint32_t batch_count;
+    int32_t force_staging;
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
+
+    /* Reusable host-visible staging buffer for discrete DEVICE_LOCAL transfers */
+    VkBuffer staging_buf;
+    VkDeviceMemory staging_mem;
+    uint64_t staging_cap;
+    void *staging_mapped;
 
     /* Power-of-two buffer freelist + deferred-free list during active batches */
     PahoeBuffer *pool_heads[PAHOE_POOL_BUCKETS];
@@ -142,12 +150,156 @@ static int32_t find_memory_type(
     return fallback;
 }
 
+static int has_instance_layer(const char *layer_name) {
+    uint32_t count = 0;
+    if (vkEnumerateInstanceLayerProperties(&count, NULL) != VK_SUCCESS || count == 0) {
+        return 0;
+    }
+    VkLayerProperties *layers = (VkLayerProperties *)calloc(count, sizeof(VkLayerProperties));
+    if (!layers) return 0;
+    int found = 0;
+    if (vkEnumerateInstanceLayerProperties(&count, layers) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (strcmp(layers[i].layerName, layer_name) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(layers);
+    return found;
+}
+
+static int env_is_enabled(const char *name) {
+    const char *v = getenv(name);
+    return v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0);
+}
+
+static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
+    if (ctx->staging_buf && ctx->staging_cap >= size_bytes) return 0;
+    if (ctx->staging_mapped) {
+        vkUnmapMemory(ctx->device, ctx->staging_mem);
+        ctx->staging_mapped = NULL;
+    }
+    if (ctx->staging_buf) {
+        vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
+        ctx->staging_buf = VK_NULL_HANDLE;
+    }
+    if (ctx->staging_mem) {
+        vkFreeMemory(ctx->device, ctx->staging_mem, NULL);
+        ctx->staging_mem = VK_NULL_HANDLE;
+    }
+    ctx->staging_cap = 0;
+
+    uint64_t cap = 4096u;
+    while (cap < size_bytes) cap <<= 1;
+
+    VkBufferCreateInfo bci = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = cap,
+        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    VkResult rc = vkCreateBuffer(ctx->device, &bci, NULL, &ctx->staging_buf);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkCreateBuffer failed (VkResult=%d)", (int)rc);
+        return -1;
+    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(ctx->device, ctx->staging_buf, &req);
+    int32_t mtype = find_memory_type(
+        &ctx->mem_props,
+        req.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        0
+    );
+    if (mtype < 0) {
+        set_error("no HOST_VISIBLE | HOST_COHERENT memory type for staging");
+        vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
+        ctx->staging_buf = VK_NULL_HANDLE;
+        return -2;
+    }
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = req.size,
+        .memoryTypeIndex = (uint32_t)mtype,
+    };
+    rc = vkAllocateMemory(ctx->device, &mai, NULL, &ctx->staging_mem);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkAllocateMemory failed (VkResult=%d)", (int)rc);
+        vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
+        ctx->staging_buf = VK_NULL_HANDLE;
+        return -3;
+    }
+    rc = vkBindBufferMemory(ctx->device, ctx->staging_buf, ctx->staging_mem, 0);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkBindBufferMemory failed (VkResult=%d)", (int)rc);
+        return -4;
+    }
+    rc = vkMapMemory(ctx->device, ctx->staging_mem, 0, cap, 0, &ctx->staging_mapped);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkMapMemory failed (VkResult=%d)", (int)rc);
+        return -5;
+    }
+    ctx->staging_cap = cap;
+    return 0;
+}
+
+static int32_t copy_buffer_sync(PahoeContext *ctx, VkBuffer src, VkBuffer dst, uint64_t size_bytes) {
+    vkResetCommandBuffer(ctx->cmd_buf, 0);
+    VkCommandBufferBeginInfo cbbi = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    VkResult rc = vkBeginCommandBuffer(ctx->cmd_buf, &cbbi);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkBeginCommandBuffer failed (VkResult=%d)", (int)rc);
+        return -3;
+    }
+    VkBufferCopy region = {.srcOffset = 0, .dstOffset = 0, .size = size_bytes};
+    vkCmdCopyBuffer(ctx->cmd_buf, src, dst, 1, &region);
+    rc = vkEndCommandBuffer(ctx->cmd_buf);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
+        return -4;
+    }
+    vkResetFences(ctx->device, 1, &ctx->fence);
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &ctx->cmd_buf,
+    };
+    rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkQueueSubmit failed (VkResult=%d)", (int)rc);
+        return -5;
+    }
+    rc = vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX);
+    if (rc != VK_SUCCESS) {
+        set_error("staging vkWaitForFences failed (VkResult=%d)", (int)rc);
+        return -6;
+    }
+    return 0;
+}
+
 PahoeContext *pahoe_ctx_create(int32_t device_index) {
     g_last_error[0] = '\0';
     PahoeContext *ctx = (PahoeContext *)calloc(1, sizeof(PahoeContext));
     if (!ctx) {
         set_error("out of host memory");
         return NULL;
+    }
+    ctx->force_staging = env_is_enabled("PAHOE_FORCE_STAGING");
+
+    const char *vvl_name = "VK_LAYER_KHRONOS_validation";
+    uint32_t layer_count = 0;
+    const char *enabled_layers[1] = {vvl_name};
+    if (env_is_enabled("PAHOE_VALIDATION")) {
+        if (has_instance_layer(vvl_name)) {
+            layer_count = 1;
+        } else {
+            fprintf(stderr, "[pahoe] PAHOE_VALIDATION=1 requested, but %s not found\n", vvl_name);
+        }
     }
 
     VkApplicationInfo app_info = {
@@ -161,6 +313,8 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     VkInstanceCreateInfo inst_ci = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app_info,
+        .enabledLayerCount = layer_count,
+        .ppEnabledLayerNames = layer_count ? enabled_layers : NULL,
     };
     VkResult rc = vkCreateInstance(&inst_ci, NULL, &ctx->instance);
     if (rc != VK_SUCCESS) {
@@ -338,6 +492,9 @@ void pahoe_ctx_destroy(PahoeContext *ctx) {
             ctx->pool_heads[b] = NULL;
             ctx->pool_counts[b] = 0u;
         }
+        if (ctx->staging_mapped) vkUnmapMemory(ctx->device, ctx->staging_mem);
+        if (ctx->staging_buf) vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
+        if (ctx->staging_mem) vkFreeMemory(ctx->device, ctx->staging_mem, NULL);
         if (ctx->batch_dpool) vkDestroyDescriptorPool(ctx->device, ctx->batch_dpool, NULL);
         if (ctx->fence) vkDestroyFence(ctx->device, ctx->fence, NULL);
         if (ctx->cmd_pool) vkDestroyCommandPool(ctx->device, ctx->cmd_pool, NULL);
@@ -398,14 +555,35 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
 
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(ctx->device, buf->buffer, &req);
-    int32_t mtype = find_memory_type(
-        &ctx->mem_props,
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-    );
+    int32_t mtype = -1;
+    int32_t use_device_local = 0;
+
+    if (!ctx->force_staging) {
+        /* Prefer unified/ReBAR memory (HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL) */
+        mtype = find_memory_type(
+            &ctx->mem_props,
+            req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            0
+        );
+    }
     if (mtype < 0) {
-        set_error("no HOST_VISIBLE | HOST_COHERENT memory type available");
+        /* Discrete GPU path (or PAHOE_FORCE_STAGING=1): allocate DEVICE_LOCAL VRAM and transfer via staging */
+        mtype = find_memory_type(&ctx->mem_props, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        if (mtype >= 0) {
+            use_device_local = 1;
+        } else {
+            /* Final fallback: plain host-visible coherent */
+            mtype = find_memory_type(
+                &ctx->mem_props,
+                req.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                0
+            );
+        }
+    }
+    if (mtype < 0) {
+        set_error("no suitable Vulkan memory type available");
         vkDestroyBuffer(ctx->device, buf->buffer, NULL);
         free(buf);
         return NULL;
@@ -431,13 +609,16 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
         free(buf);
         return NULL;
     }
-    rc = vkMapMemory(ctx->device, buf->memory, 0, alloc_size, 0, &buf->mapped);
-    if (rc != VK_SUCCESS) {
-        set_error("vkMapMemory failed (VkResult=%d)", (int)rc);
-        vkFreeMemory(ctx->device, buf->memory, NULL);
-        vkDestroyBuffer(ctx->device, buf->buffer, NULL);
-        free(buf);
-        return NULL;
+    buf->is_device_local = use_device_local;
+    if (!use_device_local) {
+        rc = vkMapMemory(ctx->device, buf->memory, 0, alloc_size, 0, &buf->mapped);
+        if (rc != VK_SUCCESS) {
+            set_error("vkMapMemory failed (VkResult=%d)", (int)rc);
+            vkFreeMemory(ctx->device, buf->memory, NULL);
+            vkDestroyBuffer(ctx->device, buf->buffer, NULL);
+            free(buf);
+            return NULL;
+        }
     }
     return buf;
 }
@@ -456,8 +637,12 @@ uint64_t pahoe_buf_size(const PahoeBuffer *buf) {
     return buf ? buf->size : 0u;
 }
 
+int32_t pahoe_buf_is_device_local(const PahoeBuffer *buf) {
+    return buf ? buf->is_device_local : 0;
+}
+
 int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, uint64_t size_bytes) {
-    if (!ctx || !buf || !buf->mapped || (!src && size_bytes > 0)) {
+    if (!ctx || !buf || (!src && size_bytes > 0)) {
         set_error("invalid upload arguments");
         return -1;
     }
@@ -469,12 +654,19 @@ int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, u
         int32_t frc = pahoe_flush(ctx);
         if (frc != 0) return frc;
     }
-    if (size_bytes > 0) memcpy(buf->mapped, src, (size_t)size_bytes);
-    return 0;
+    if (size_bytes == 0) return 0;
+    if (!buf->is_device_local) {
+        memcpy(buf->mapped, src, (size_t)size_bytes);
+        return 0;
+    }
+    int32_t src_rc = ensure_staging(ctx, size_bytes);
+    if (src_rc != 0) return src_rc;
+    memcpy(ctx->staging_mapped, src, (size_t)size_bytes);
+    return copy_buffer_sync(ctx, ctx->staging_buf, buf->buffer, size_bytes);
 }
 
 int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst, uint64_t size_bytes) {
-    if (!ctx || !buf || !buf->mapped || (!dst && size_bytes > 0)) {
+    if (!ctx || !buf || (!dst && size_bytes > 0)) {
         set_error("invalid download arguments");
         return -1;
     }
@@ -486,7 +678,16 @@ int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst,
         int32_t frc = pahoe_flush(ctx);
         if (frc != 0) return frc;
     }
-    if (size_bytes > 0) memcpy(dst, buf->mapped, (size_t)size_bytes);
+    if (size_bytes == 0) return 0;
+    if (!buf->is_device_local) {
+        memcpy(dst, buf->mapped, (size_t)size_bytes);
+        return 0;
+    }
+    int32_t src_rc = ensure_staging(ctx, size_bytes);
+    if (src_rc != 0) return src_rc;
+    int32_t crc = copy_buffer_sync(ctx, buf->buffer, ctx->staging_buf, size_bytes);
+    if (crc != 0) return crc;
+    memcpy(dst, ctx->staging_mapped, (size_t)size_bytes);
     return 0;
 }
 
