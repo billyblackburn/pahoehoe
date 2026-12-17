@@ -66,10 +66,15 @@ def _(code_editor, mo, parse_slider_hints):
             stop=hi,
             value=default,
             step=step,
+            show_value=True,
             label=name,
         )
     uniform_sliders = mo.ui.dictionary(slider_dict)
-    mo.vstack([mo.md("### Reflected Push-Constant Uniforms"), uniform_sliders]) if slider_dict else mo.md("")
+    (
+        mo.vstack([mo.md("### Reflected Push-Constant Uniforms"), uniform_sliders.vstack()])
+        if slider_dict
+        else mo.md("")
+    )
     return (uniform_sliders,)
 
 
@@ -89,10 +94,11 @@ def _(Image, code_editor, dev, io, mo, render_shader_rgba, resolution, uniform_s
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         status_md = mo.md(
-            f"**Compiled:** `{stats['compile_ms']:.1f} ms` | "
+            f"**Compile:** `{stats['compile_ms']:.1f} ms` | "
             f"**Dispatch:** `{stats['dispatch_ms']:.2f} ms` | "
             f"**SPIR-V:** `{stats['spv_bytes']} B` | "
-            f"**Entry:** `{stats['entry']}` | **Grid:** `{stats['grid']}`"
+            f"**Threadgroup:** `{stats['threadgroup']}` | "
+            f"**Push:** `{stats['push_bytes']} B`"
         )
         output = mo.vstack([status_md, mo.image(buf.getvalue(), width=size)])
     except Exception as exc:
