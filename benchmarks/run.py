@@ -45,25 +45,21 @@ def main() -> None:
             "gb_s": round((n * 12) / (gpu_ms * 1e-3) / 1e9, 1),
         }
 
-        # 2. Tiled GEMM (512x512x512)
-        m = k = n_col = 512
-        A = rng.normal(size=(m, k)).astype(np.float32)
-        B = rng.normal(size=(k, n_col)).astype(np.float32)
-        bA, bB, bC = dev.from_numpy(A), dev.from_numpy(B), dev.buffer((m, n_col), np.float32)
-        k_gemm = dev.load_slang("ops/matmul.slang", entry="matmul_tiled", num_buffers=3, push_bytes=12)
-        push_gemm = struct.pack("<III", m, n_col, k)
-        grid_gemm = ((n_col + 15) // 16, (m + 15) // 16, 1)
-
-        gemm_gpu_ms = pahoe.time_ms(lambda: k_gemm.dispatch([bA, bB, bC], grid_gemm, push=push_gemm))
-        gemm_cpu_ms = pahoe.time_ms(lambda: A @ B)
-        gflops = (2.0 * m * n_col * k) / (gemm_gpu_ms * 1e-3) / 1e9
-        results["matmul_512"] = {
-            "shape": [m, n_col, k],
-            "gpu_ms": round(gemm_gpu_ms, 3),
-            "cpu_ms": round(gemm_cpu_ms, 3),
-            "speedup": round(gemm_cpu_ms / max(gemm_gpu_ms, 1e-6), 2),
-            "gflops": round(gflops, 1),
-        }
+        # 2. Register-blocked 64x64 (4x4 VGPR) GEMM (512x512 & 1024x1024)
+        for dim in (512, 1024):
+            A = rng.normal(size=(dim, dim)).astype(np.float32)
+            B = rng.normal(size=(dim, dim)).astype(np.float32)
+            pA, pB = pahoe.asarray(A, device=dev), pahoe.asarray(B, device=dev)
+            gemm_gpu_ms = pahoe.time_ms(lambda: pA @ pB, warmup=8, repeats=15)
+            gemm_cpu_ms = pahoe.time_ms(lambda: A @ B, warmup=3, repeats=10)
+            gflops = (2.0 * dim * dim * dim) / (gemm_gpu_ms * 1e-3) / 1e9
+            results[f"matmul_{dim}"] = {
+                "shape": [dim, dim, dim],
+                "gpu_ms": round(gemm_gpu_ms, 3),
+                "cpu_ms": round(gemm_cpu_ms, 3),
+                "speedup": round(gemm_cpu_ms / max(gemm_gpu_ms, 1e-6), 2),
+                "gflops": round(gflops, 1),
+            }
 
         # 3. [Differentiable] bwd_diff SiLU MSE (1M float32)
         x = rng.normal(size=n).astype(np.float32)
@@ -146,6 +142,7 @@ def main() -> None:
     for key in (
         "axpby_silu_1M",
         "matmul_512",
+        "matmul_1024",
         "silu_mse_bwd_1M",
         "softmax_1024x512",
         "rmsnorm_1024x512",

@@ -445,7 +445,7 @@ def matmul(a: Array, b: Array) -> Array:
     out_buf = dev.buffer(out_shape, np.float32)
     kern = dev.cached_kernel("array/linalg.slang", entry="matmul_batched", num_buffers=3, push_bytes=48)
     push = struct.pack("<IIII8I", B, M, N, K, *([0] * 8))
-    kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 15) // 16, (M + 15) // 16, B), push=push)
+    kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 63) // 64, (M + 63) // 64, B), push=push)
     return Array(out_buf, out_shape)
 
 
