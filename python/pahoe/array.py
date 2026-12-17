@@ -15,6 +15,11 @@ from .runtime import Buffer, Device
 
 __array_api_version__ = "2023.12"
 float32 = np.dtype(np.float32)
+int32 = np.dtype(np.int32)
+bool_ = np.dtype(np.bool_)
+
+_DTYPE_CODES = {float32: 0, int32: 1, bool_: 2}
+_STORAGE_DTYPES = {float32: np.dtype(np.float32), int32: np.dtype(np.int32), bool_: np.dtype(np.int32)}
 
 _DEFAULT_DEVICE: Optional[Device] = None
 
@@ -92,14 +97,113 @@ def _is_scalar(x: object) -> bool:
     return isinstance(x, (int, float, bool, np.number, np.bool_))
 
 
+def _normalize_dtype(dtype: object, *, default: Optional[np.dtype] = None) -> np.dtype:
+    if dtype is None:
+        if default is None:
+            raise TypeError("dtype is required")
+        return default
+    if dtype is builtins.bool or dtype is np.bool_ or isinstance(dtype, np.dtype) and dtype == bool_:
+        return bool_
+    if dtype is builtins.int or (isinstance(dtype, np.dtype) and dtype == int32):
+        return int32
+    if dtype is builtins.float or (isinstance(dtype, np.dtype) and dtype == float32):
+        return float32
+    try:
+        dt = np.dtype(dtype)
+    except TypeError as exc:
+        raise TypeError(f"Unsupported pahoe.Array dtype {dtype!r}") from exc
+    if dt == bool_:
+        return bool_
+    if dt == int32:
+        return int32
+    if dt == float32:
+        return float32
+    if dt in (np.dtype(np.int8), np.dtype(np.int16), np.dtype(np.uint8), np.dtype(np.uint16)):
+        return int32
+    raise NotImplementedError(
+        f"pahoe.Array supports float32, int32, and bool dtypes; got {dt}. "
+        "Explicitly cast with astype/device transfer or use a supported dtype."
+    )
+
+
+def _infer_dtype(arr: np.ndarray) -> np.dtype:
+    dt = arr.dtype
+    if dt == np.bool_:
+        return bool_
+    if np.issubdtype(dt, np.integer):
+        return int32
+    if np.issubdtype(dt, np.floating):
+        return float32
+    raise NotImplementedError(
+        f"pahoe.Array supports float32, int32, and bool dtypes; cannot infer from {dt}"
+    )
+
+
+def _scalar_dtype(value: object) -> np.dtype:
+    if isinstance(value, (builtins.bool, np.bool_)):
+        return bool_
+    if isinstance(value, (builtins.int, np.integer)):
+        return int32
+    if isinstance(value, (builtins.float, np.floating)):
+        return float32
+    return _normalize_dtype(np.asarray(value).dtype)
+
+
+def _storage_dtype(dtype: np.dtype) -> np.dtype:
+    return _STORAGE_DTYPES[_normalize_dtype(dtype)]
+
+
+def _dtype_code(dtype: np.dtype) -> int:
+    return _DTYPE_CODES[_normalize_dtype(dtype)]
+
+
+def _promote(*dtypes: np.dtype) -> np.dtype:
+    raw = np.result_type(*[_normalize_dtype(d) for d in dtypes])
+    if raw == np.bool_:
+        return bool_
+    if np.issubdtype(raw, np.integer):
+        return int32
+    if np.issubdtype(raw, np.floating):
+        return float32
+    raise NotImplementedError(f"Unsupported promoted dtype {raw}")
+
+
+def _pad_buffer_shape(shape: Tuple[int, ...]) -> Tuple[int, ...]:
+    return shape if shape else (1,)
+
+
+def _fill_bits(value: object, dtype: np.dtype) -> int:
+    storage = np.asarray(value, dtype=dtype).astype(_storage_dtype(dtype)).reshape(1)
+    return int(storage.view(np.uint32)[0])
+
+
+def _cast(x: "Array", dtype: object) -> "Array":
+    target = _normalize_dtype(dtype)
+    if x.dtype == target:
+        return x
+    dev = x.device
+    n = x.size
+    out_buf = dev.buffer(_pad_buffer_shape(x.shape), _storage_dtype(target))
+    kern = dev.cached_kernel("array/typed_cast.slang", entry="typed_cast", num_buffers=2, push_bytes=16)
+    push = struct.pack("<IIII", n, _dtype_code(x.dtype), _dtype_code(target), 0)
+    kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+    return Array(out_buf, x.shape, dtype=target)
+
+
 class Array:
     """Thin GPU array wrapping a Vulkan ``pahoe.Buffer`` with Array API 2023.12 semantics."""
 
-    def __init__(self, buffer: Buffer, shape: Optional[Tuple[int, ...]] = None):
+    def __init__(self, buffer: Buffer, shape: Optional[Tuple[int, ...]] = None, dtype: Optional[object] = None):
         self._buffer = buffer
         self._shape = tuple(int(d) for d in (buffer.shape if shape is None else shape))
         if _prod(self._shape) != _prod(buffer.shape):
             raise ValueError(f"Buffer size {_prod(buffer.shape)} does not match shape {self._shape}")
+        sem = _normalize_dtype(dtype) if dtype is not None else _normalize_dtype(buffer.dtype)
+        if self._buffer.dtype != _storage_dtype(sem):
+            raise ValueError(
+                f"Buffer storage dtype {self._buffer.dtype} does not match semantic dtype {sem}"
+            )
+        self._dtype = sem
 
     @property
     def buffer(self) -> Buffer:
@@ -123,7 +227,7 @@ class Array:
 
     @property
     def dtype(self) -> np.dtype:
-        return self._buffer.dtype
+        return self._dtype
 
     @property
     def T(self) -> "Array":
@@ -140,7 +244,13 @@ class Array:
         return permute_dims(self, tuple(axes))
 
     def to_numpy(self) -> np.ndarray:
-        return self._buffer.to_numpy().reshape(self._shape)
+        raw = self._buffer.to_numpy().reshape(self._shape)
+        if self._dtype == bool_:
+            return raw.astype(np.bool_, copy=False)
+        return raw.astype(self._dtype, copy=False)
+
+    def astype(self, dtype: object) -> "Array":
+        return _cast(self, dtype)
 
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
         arr = self.to_numpy()
@@ -162,7 +272,9 @@ class Array:
         return float(self.to_numpy().reshape(()))
 
     def __int__(self) -> int:
-        return int(float(self))
+        if self.size != 1:
+            raise TypeError("only length-1 arrays can be converted to Python scalars")
+        return int(self.to_numpy().reshape(()))
 
     def __repr__(self) -> str:
         return f"pahoe.Array(shape={self._shape}, dtype={self.dtype}, device={self.device.name!r})"
@@ -184,7 +296,7 @@ class Array:
             if known == 0 or self.size % known != 0:
                 raise ValueError(f"Cannot reshape size {self.size} into {tuple(target)}")
             target[neg_idx[0]] = self.size // known
-        return Array(self._buffer, tuple(int(d) for d in target))
+        return Array(self._buffer, tuple(int(d) for d in target), dtype=self._dtype)
 
     # --- Arithmetic & comparison operators ---
     def __neg__(self) -> "Array": return negative(self)
@@ -204,6 +316,7 @@ class Array:
     def __matmul__(self, other) -> "Array": return matmul(self, other)
 
     def __eq__(self, other) -> "Array": return equal(self, other)  # type: ignore[override]
+    def __ne__(self, other) -> "Array": return not_equal(self, other)  # type: ignore[override]
     def __lt__(self, other) -> "Array": return less(self, other)
     def __le__(self, other) -> "Array": return less_equal(self, other)
     def __gt__(self, other) -> "Array": return greater(self, other)
@@ -212,6 +325,15 @@ class Array:
     # --- Reductions ---
     def sum(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
         return sum(self, axis=axis, keepdims=keepdims)
+
+    def prod(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
+        return prod(self, axis=axis, keepdims=keepdims)
+
+    def all(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
+        return all(self, axis=axis, keepdims=keepdims)
+
+    def any(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
+        return any(self, axis=axis, keepdims=keepdims)
 
     def mean(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
         return mean(self, axis=axis, keepdims=keepdims)
@@ -236,70 +358,129 @@ class Array:
 # Creation functions
 # ---------------------------------------------------------------------------
 
-def asarray(obj, *, dtype=np.float32, device: Optional[Device] = None) -> Array:
+def asarray(obj, *, dtype: Optional[object] = None, device: Optional[Device] = None) -> Array:
     if isinstance(obj, Array):
-        if device is None or obj.device is device:
+        sem = _normalize_dtype(dtype) if dtype is not None else obj.dtype
+        if (device is None or obj.device is device) and sem == obj.dtype:
             return obj
+        dev = device or obj.device
         arr = obj.to_numpy()
     else:
-        arr = np.asarray(obj, dtype=dtype)
-    dev = device or default_device()
-    c = np.ascontiguousarray(arr, dtype=np.float32)
+        np_arr = np.asarray(obj)
+        sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np_arr)
+        arr = np_arr
+        dev = device or default_device()
+    sem_arr = np.asarray(arr, dtype=sem)
+    storage_arr = np.ascontiguousarray(sem_arr.astype(_storage_dtype(sem)))
     # 0-D scalar stored in a 1-element buffer while preserving () shape
-    buf_shape = c.shape if c.shape else (1,)
-    buf = dev.buffer(buf_shape, np.float32)
-    buf.upload(c.reshape(buf_shape))
-    return Array(buf, c.shape)
+    buf_shape = storage_arr.shape if storage_arr.shape else (1,)
+    buf = dev.buffer(buf_shape, _storage_dtype(sem))
+    buf.upload(storage_arr.reshape(buf_shape))
+    return Array(buf, storage_arr.shape, dtype=sem)
 
 
 def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
+    if x.dtype != float32:
+        if x.dtype == int32:
+            if entry == "unary_neg":
+                return subtract(0, x)
+            if entry == "unary_abs":
+                return maximum(x, subtract(0, x))
+            if entry == "unary_square":
+                return multiply(x, x)
+            if entry == "unary_relu":
+                return maximum(x, 0)
+        x = _cast(x, float32)
     dev = x.device
     n = x.size
     out_buf = dev.buffer(x.shape if x.shape else (1,), np.float32)
     kern = dev.cached_kernel("array/unary.slang", entry=entry, num_buffers=2, push_bytes=12)
     kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, float(p0), float(p1)))
-    return Array(out_buf, x.shape)
+    return Array(out_buf, x.shape, dtype=float32)
 
 
-def full(shape: Union[int, Sequence[int]], fill_value: float, *, device: Optional[Device] = None) -> Array:
+def full(
+    shape: Union[int, Sequence[int]],
+    fill_value: object,
+    *,
+    dtype: Optional[object] = None,
+    device: Optional[Device] = None,
+) -> Array:
     dev = device or default_device()
     shp = _normalize_shape(shape)
     n = _prod(shp)
-    out_buf = dev.buffer(shp if shp else (1,), np.float32)
-    kern = dev.cached_kernel("array/unary.slang", entry="unary_fill", num_buffers=2, push_bytes=12)
-    kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, float(fill_value), 0.0))
-    return Array(out_buf, shp)
+    sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np.asarray(fill_value))
+    out_buf = dev.buffer(shp if shp else (1,), _storage_dtype(sem))
+    if n > 0:
+        kern = dev.cached_kernel("array/typed_fill.slang", entry="typed_fill", num_buffers=1, push_bytes=16)
+        push = struct.pack("<IIII", n, _fill_bits(fill_value, sem), 0, _dtype_code(sem))
+        kern.dispatch([out_buf], ((n + 255) // 256, 1, 1), push=push)
+    return Array(out_buf, shp, dtype=sem)
 
 
-def zeros(shape: Union[int, Sequence[int]], *, device: Optional[Device] = None) -> Array:
-    return full(shape, 0.0, device=device)
+def zeros(
+    shape: Union[int, Sequence[int]], *, dtype: Optional[object] = None, device: Optional[Device] = None
+) -> Array:
+    sem = _normalize_dtype(dtype, default=float32)
+    return full(shape, 0, dtype=sem, device=device)
 
 
-def ones(shape: Union[int, Sequence[int]], *, device: Optional[Device] = None) -> Array:
-    return full(shape, 1.0, device=device)
+def ones(
+    shape: Union[int, Sequence[int]], *, dtype: Optional[object] = None, device: Optional[Device] = None
+) -> Array:
+    sem = _normalize_dtype(dtype, default=float32)
+    return full(shape, 1, dtype=sem, device=device)
 
 
-def arange(start: float, stop: Optional[float] = None, step: float = 1.0, *, device: Optional[Device] = None) -> Array:
+def arange(
+    start: float,
+    stop: Optional[float] = None,
+    step: float = 1.0,
+    *,
+    dtype: Optional[object] = None,
+    device: Optional[Device] = None,
+) -> Array:
     if stop is None:
         start, stop = 0.0, float(start)
     n = builtins.max(0, int(math.ceil((float(stop) - float(start)) / float(step))))
+    sem = _normalize_dtype(dtype, default=float32)
+    if sem == bool_:
+        raise NotImplementedError("arange does not support bool dtype")
     dev = device or default_device()
-    out_buf = dev.buffer((builtins.max(n, 1),), np.float32)
+    if sem == float32:
+        out_buf = dev.buffer((builtins.max(n, 1),), np.float32)
+        if n > 0:
+            kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
+            kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, float(start), float(step)))
+        return Array(out_buf, (n,), dtype=float32)
+    out_buf = dev.buffer((builtins.max(n, 1),), np.int32)
     if n > 0:
-        kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
-        kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, float(start), float(step)))
-    return Array(out_buf, (n,))
+        kern = dev.cached_kernel("array/typed_fill.slang", entry="typed_arange", num_buffers=1, push_bytes=16)
+        start_bits = _fill_bits(int(start), int32)
+        step_bits = _fill_bits(int(step), int32)
+        kern.dispatch([out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<IIII", n, start_bits, step_bits, 1))
+    return Array(out_buf, (n,), dtype=int32)
 
 
-def linspace(start: float, stop: float, num: int, *, device: Optional[Device] = None) -> Array:
+def linspace(
+    start: float,
+    stop: float,
+    num: int,
+    *,
+    dtype: Optional[object] = None,
+    device: Optional[Device] = None,
+) -> Array:
+    sem = _normalize_dtype(dtype, default=float32)
+    if sem != float32:
+        raise NotImplementedError("linspace currently supports float32 only")
     if num <= 1:
-        return full((num,), start, device=device)
+        return full((num,), start, dtype=float32, device=device)
     step = (float(stop) - float(start)) / float(num - 1)
     dev = device or default_device()
     out_buf = dev.buffer((num,), np.float32)
     kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
     kern.dispatch([out_buf, out_buf], ((num + 255) // 256, 1, 1), push=struct.pack("<Iff", num, float(start), float(step)))
-    return Array(out_buf, (num,))
+    return Array(out_buf, (num,), dtype=float32)
 
 
 # ---------------------------------------------------------------------------
@@ -327,60 +508,95 @@ def clip(x: Array, min_val: float, max_val: float) -> Array: return _unary(x, "u
 # Binary elementwise ops (4D NumPy broadcast + zero-alloc scalar fast-path)
 # ---------------------------------------------------------------------------
 
-def _binary(a, b, entry: str) -> Array:
-    if isinstance(a, Array) and _is_scalar(b):
-        dev = a.device
-        n = a.size
-        out_buf = dev.buffer(a.shape if a.shape else (1,), np.float32)
-        kern = dev.cached_kernel("array/binary.slang", entry=entry, num_buffers=3, push_bytes=64)
-        push = struct.pack("<IIIf12I", n, 0, 1, float(b), *([0] * 12))
-        kern.dispatch([a.buffer, a.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, a.shape)
+_ARITH_OPS = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3, "pow": 4, "maximum": 5, "minimum": 6}
+_COMPARE_OPS = {"equal": 7, "less": 8, "less_equal": 9, "greater": 10, "greater_equal": 11, "not_equal": 12}
 
-    if _is_scalar(a) and isinstance(b, Array):
-        dev = b.device
-        n = b.size
-        out_buf = dev.buffer(b.shape if b.shape else (1,), np.float32)
-        kern = dev.cached_kernel("array/binary.slang", entry=entry, num_buffers=3, push_bytes=64)
-        push = struct.pack("<IIIf12I", n, 0, 2, float(a), *([0] * 12))
-        kern.dispatch([b.buffer, b.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, b.shape)
 
-    if not isinstance(a, Array):
-        a = asarray(a, device=b.device if isinstance(b, Array) else None)
-    if not isinstance(b, Array):
+def _binary(a, b, op_name: str) -> Array:
+    is_cmp = op_name in _COMPARE_OPS
+    op_code = _COMPARE_OPS[op_name] if is_cmp else _ARITH_OPS[op_name]
+    a_arr = isinstance(a, Array)
+    b_arr = isinstance(b, Array)
+    a_scalar = not a_arr and _is_scalar(a)
+    b_scalar = not b_arr and _is_scalar(b)
+    if not a_arr and not a_scalar:
+        a = asarray(a, device=b.device if b_arr else None)
+    if not b_arr and not b_scalar:
+        b = asarray(b, device=a.device if isinstance(a, Array) else None)
+    if a_scalar and b_scalar:
+        a = asarray(a)
         b = asarray(b, device=a.device)
+        a_scalar = b_scalar = False
 
-    dev = a.device
-    out_shape = _broadcast_shapes(a.shape, b.shape)
+    dt_a = _scalar_dtype(a) if a_scalar else a.dtype
+    dt_b = _scalar_dtype(b) if b_scalar else b.dtype
+    common = _promote(dt_a, dt_b)
+    if not is_cmp:
+        if op_name == "divide":
+            common = float32
+        elif common == bool_ and op_name in ("add", "subtract", "multiply", "pow"):
+            common = int32
+    out_sem = bool_ if is_cmp else common
+    out_storage = _storage_dtype(out_sem)
+    common_code = _dtype_code(common)
+
+    if a_scalar or b_scalar:
+        arr = b if a_scalar else a
+        arr = _cast(arr, common) if arr.dtype != common else arr
+        scalar_val = a if a_scalar else b
+        mode = 2 if a_scalar else 1
+        dev = arr.device
+        n = arr.size
+        out_buf = dev.buffer(_pad_buffer_shape(arr.shape), out_storage)
+        kern = dev.cached_kernel("array/typed_binary.slang", entry="typed_binary", num_buffers=3, push_bytes=80)
+        push = struct.pack(
+            "<8I12I",
+            n,
+            op_code,
+            0,
+            mode,
+            common_code,
+            _fill_bits(scalar_val, common),
+            0,
+            0,
+            *([0] * 12),
+        )
+        kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, arr.shape, dtype=out_sem)
+
+    aa = _cast(a, common) if a.dtype != common else a
+    bb = _cast(b, common) if b.dtype != common else b
+    dev = aa.device
+    out_shape = _broadcast_shapes(aa.shape, bb.shape)
     n = _prod(out_shape)
-    out_buf = dev.buffer(out_shape if out_shape else (1,), np.float32)
-    kern = dev.cached_kernel("array/binary.slang", entry=entry, num_buffers=3, push_bytes=64)
-
-    if a.shape == b.shape:
-        push = struct.pack("<IIIf12I", n, 0, 0, 0.0, *([0] * 12))
+    out_buf = dev.buffer(_pad_buffer_shape(out_shape), out_storage)
+    kern = dev.cached_kernel("array/typed_binary.slang", entry="typed_binary", num_buffers=3, push_bytes=80)
+    if aa.shape == bb.shape:
+        push = struct.pack("<8I12I", n, op_code, 0, 0, common_code, 0, 0, 0, *([0] * 12))
     else:
         oshp = _pad4(out_shape, pad=1)
-        astr = _broadcast_strides(a.shape, out_shape)
-        bstr = _broadcast_strides(b.shape, out_shape)
-        push = struct.pack("<IIIf4I4I4I", n, len(out_shape), 0, 0.0, *oshp, *astr, *bstr)
+        astr = _broadcast_strides(aa.shape, out_shape)
+        bstr = _broadcast_strides(bb.shape, out_shape)
+        push = struct.pack(
+            "<8I4I4I4I", n, op_code, len(out_shape), 0, common_code, 0, 0, 0, *oshp, *astr, *bstr
+        )
+    kern.dispatch([aa.buffer, bb.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+    return Array(out_buf, out_shape, dtype=out_sem)
 
-    kern.dispatch([a.buffer, b.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape)
 
-
-def add(a, b) -> Array: return _binary(a, b, "binary_add")
-def subtract(a, b) -> Array: return _binary(a, b, "binary_sub")
-def multiply(a, b) -> Array: return _binary(a, b, "binary_mul")
-def divide(a, b) -> Array: return _binary(a, b, "binary_div")
-def pow(a, b) -> Array: return _binary(a, b, "binary_pow")
-def maximum(a, b) -> Array: return _binary(a, b, "binary_max")
-def minimum(a, b) -> Array: return _binary(a, b, "binary_min")
-def equal(a, b) -> Array: return _binary(a, b, "binary_eq")
-def less(a, b) -> Array: return _binary(a, b, "binary_lt")
-def less_equal(a, b) -> Array: return _binary(a, b, "binary_le")
-def greater(a, b) -> Array: return _binary(a, b, "binary_gt")
-def greater_equal(a, b) -> Array: return _binary(a, b, "binary_ge")
+def add(a, b) -> Array: return _binary(a, b, "add")
+def subtract(a, b) -> Array: return _binary(a, b, "subtract")
+def multiply(a, b) -> Array: return _binary(a, b, "multiply")
+def divide(a, b) -> Array: return _binary(a, b, "divide")
+def pow(a, b) -> Array: return _binary(a, b, "pow")
+def maximum(a, b) -> Array: return _binary(a, b, "maximum")
+def minimum(a, b) -> Array: return _binary(a, b, "minimum")
+def equal(a, b) -> Array: return _binary(a, b, "equal")
+def not_equal(a, b) -> Array: return _binary(a, b, "not_equal")
+def less(a, b) -> Array: return _binary(a, b, "less")
+def less_equal(a, b) -> Array: return _binary(a, b, "less_equal")
+def greater(a, b) -> Array: return _binary(a, b, "greater")
+def greater_equal(a, b) -> Array: return _binary(a, b, "greater_equal")
 
 
 # ---------------------------------------------------------------------------
@@ -415,13 +631,19 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
 
     dev = x.device
     n = x.size
-    out_buf = dev.buffer(out_shape, np.float32)
-    kern = dev.cached_kernel("array/linalg.slang", entry="transpose_nd", num_buffers=3, push_bytes=48)
     oshp4 = _pad4(out_shape, pad=1)
     istr4 = _pad4(perm_strides, pad=0)
-    push = struct.pack("<IIII4I4I", n, x.ndim, 0, 0, *oshp4, *istr4)
-    kern.dispatch([x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape)
+    if x.dtype == float32:
+        out_buf = dev.buffer(_pad_buffer_shape(out_shape), np.float32)
+        kern = dev.cached_kernel("array/linalg.slang", entry="transpose_nd", num_buffers=3, push_bytes=48)
+        push = struct.pack("<IIII4I4I", n, x.ndim, 0, 0, *oshp4, *istr4)
+        kern.dispatch([x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=float32)
+    out_buf = dev.buffer(_pad_buffer_shape(out_shape), _storage_dtype(x.dtype))
+    kern = dev.cached_kernel("array/typed_select.slang", entry="typed_transpose_nd", num_buffers=4, push_bytes=80)
+    push = struct.pack("<4I4I4I4I4I", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
+    kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+    return Array(out_buf, out_shape, dtype=x.dtype)
 
 
 def transpose(x: Array, axes: Optional[Sequence[int]] = None) -> Array:
@@ -431,6 +653,8 @@ def transpose(x: Array, axes: Optional[Sequence[int]] = None) -> Array:
 
 
 def matmul(a: Array, b: Array) -> Array:
+    if a.dtype != float32 or b.dtype != float32:
+        raise TypeError("matmul currently supports float32 arrays (use .astype(float32) to cast)")
     if a.ndim < 2 or b.ndim < 2:
         raise ValueError(f"matmul requires >= 2D arrays (got {a.shape} and {b.shape})")
     M, K = a.shape[-2], a.shape[-1]
@@ -456,7 +680,9 @@ def matmul(a: Array, b: Array) -> Array:
 # Subgroup-accelerated reductions (WaveActiveSum / WaveActiveMax / WaveActiveMin)
 # ---------------------------------------------------------------------------
 
-def _reduce(x: Array, entry: str, axis: Optional[int], keepdims: bool, divide_by_len: bool = False) -> Array:
+def _reduction_geometry(
+    x: Array, axis: Optional[int], keepdims: bool
+) -> tuple[int, int, int, Tuple[int, ...]]:
     if axis is None:
         outer, reduce_len, inner = 1, x.size, 1
         out_shape = (1,) * x.ndim if keepdims else ()
@@ -470,34 +696,88 @@ def _reduce(x: Array, entry: str, axis: Optional[int], keepdims: bool, divide_by
             if keepdims
             else x.shape[:ax] + x.shape[ax + 1 :]
         )
+    return outer, reduce_len, inner, out_shape
 
+
+def _reduce(x: Array, entry: str, axis: Optional[int], keepdims: bool, divide_by_len: bool = False) -> Array:
+    if x.dtype != float32:
+        raise TypeError("_reduce is the float32 kernel path; cast or use a typed reduction")
+    outer, reduce_len, inner, out_shape = _reduction_geometry(x, axis, keepdims)
     dev = x.device
     total_out = outer * inner
     out_buf = dev.buffer(out_shape if out_shape else (1,), np.float32)
     kern = dev.cached_kernel("array/reduce.slang", entry=entry, num_buffers=2, push_bytes=16)
     push = struct.pack("<IIII", outer, reduce_len, inner, 1 if divide_by_len else 0)
     kern.dispatch([x.buffer, out_buf], (total_out, 1, 1), push=push)
-    return Array(out_buf, out_shape)
+    return Array(out_buf, out_shape, dtype=float32)
+
+
+def _typed_reduce(
+    x: Array,
+    op: int,
+    axis: Optional[int],
+    keepdims: bool,
+    out_dtype: np.dtype,
+    divide_by_len: bool = False,
+) -> Array:
+    outer, reduce_len, inner, out_shape = _reduction_geometry(x, axis, keepdims)
+    dev = x.device
+    total_out = outer * inner
+    out_buf = dev.buffer(out_shape if out_shape else (1,), _storage_dtype(out_dtype))
+    kern = dev.cached_kernel("array/typed_reduce.slang", entry="typed_reduce", num_buffers=2, push_bytes=32)
+    push = struct.pack(
+        "<IIIIIIII",
+        outer,
+        reduce_len,
+        inner,
+        op,
+        _dtype_code(x.dtype),
+        _dtype_code(out_dtype),
+        1 if divide_by_len else 0,
+        0,
+    )
+    kern.dispatch([x.buffer, out_buf], (total_out, 1, 1), push=push)
+    return Array(out_buf, out_shape, dtype=out_dtype)
 
 
 def sum(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
-    return _reduce(x, "reduce_sum", axis, keepdims, divide_by_len=False)
+    if x.dtype == float32:
+        return _reduce(x, "reduce_sum", axis, keepdims, divide_by_len=False)
+    return _typed_reduce(x, 0, axis, keepdims, int32)
+
+
+def prod(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
+    return _typed_reduce(x, 1, axis, keepdims, x.dtype)
+
+
+def all(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
+    return _typed_reduce(x, 4, axis, keepdims, bool_)
+
+
+def any(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
+    return _typed_reduce(x, 5, axis, keepdims, bool_)
 
 
 def mean(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
+    if x.dtype != float32:
+        x = _cast(x, float32)
     return _reduce(x, "reduce_sum", axis, keepdims, divide_by_len=True)
 
 
 def max(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
-    return _reduce(x, "reduce_max", axis, keepdims, divide_by_len=False)
+    if x.dtype == float32:
+        return _reduce(x, "reduce_max", axis, keepdims, divide_by_len=False)
+    return _typed_reduce(x, 2, axis, keepdims, x.dtype)
 
 
 def min(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
-    return _reduce(x, "reduce_min", axis, keepdims, divide_by_len=False)
+    if x.dtype == float32:
+        return _reduce(x, "reduce_min", axis, keepdims, divide_by_len=False)
+    return _typed_reduce(x, 3, axis, keepdims, x.dtype)
 
 
 def argmax(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
-    return _reduce(x, "reduce_argmax", axis, keepdims, divide_by_len=False)
+    return _typed_reduce(x, 6, axis, keepdims, int32)
 
 
 def var(x: Array, axis: Optional[int] = None, correction: float = 0.0, keepdims: bool = False) -> Array:
@@ -523,18 +803,21 @@ def where(condition, x, y) -> Array:
     c_arr = condition if isinstance(condition, Array) else asarray(condition, device=dev)
     x_arr = x if isinstance(x, Array) else asarray(x, device=dev)
     y_arr = y if isinstance(y, Array) else asarray(y, device=dev)
+    result_dtype = _promote(x_arr.dtype, y_arr.dtype)
+    x_arr = _cast(x_arr, result_dtype) if x_arr.dtype != result_dtype else x_arr
+    y_arr = _cast(y_arr, result_dtype) if y_arr.dtype != result_dtype else y_arr
 
     out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
     n = _prod(out_shape)
-    out_buf = dev.buffer(out_shape if out_shape else (1,), np.float32)
-    kern = dev.cached_kernel("array/select.slang", entry="where_4d", num_buffers=4, push_bytes=80)
+    out_buf = dev.buffer(_pad_buffer_shape(out_shape), _storage_dtype(result_dtype))
+    kern = dev.cached_kernel("array/typed_select.slang", entry="typed_where_4d", num_buffers=4, push_bytes=80)
     oshp = _pad4(out_shape, pad=1)
     cs = _broadcast_strides(c_arr.shape, out_shape)
     xs = _broadcast_strides(x_arr.shape, out_shape)
     ys = _broadcast_strides(y_arr.shape, out_shape)
-    push = struct.pack("<4I4I4I4I4I", n, 0, 0, 0, *oshp, *cs, *xs, *ys)
+    push = struct.pack("<4I4I4I4I4I", n, _dtype_code(c_arr.dtype), 0, 0, *oshp, *cs, *xs, *ys)
     kern.dispatch([c_arr.buffer, x_arr.buffer, y_arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape)
+    return Array(out_buf, out_shape, dtype=result_dtype)
 
 
 def _slice_array(x: Array, key) -> Array:
@@ -578,16 +861,16 @@ def _slice_array(x: Array, key) -> Array:
     out_shape_t = tuple(out_shape)
     n = _prod(out_shape_t)
     dev = x.device
-    out_buf = dev.buffer(out_shape_t if out_shape_t else (1,), np.float32)
+    out_buf = dev.buffer(out_shape_t if out_shape_t else (1,), _storage_dtype(x.dtype))
     if n > 0:
-        kern = dev.cached_kernel("array/select.slang", entry="slice_4d", num_buffers=4, push_bytes=80)
+        kern = dev.cached_kernel("array/typed_select.slang", entry="typed_slice_4d", num_buffers=4, push_bytes=80)
         oshp4 = _pad4(slice_shape, pad=1)
         istr4 = _pad4(in_strides, pad=0)
         st4 = _pad4(starts, pad=0)
         step4 = _pad4(steps, pad=1)
         push = struct.pack("<4I4I4I4I4I", n, 0, 0, 0, *oshp4, *istr4, *st4, *step4)
         kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape_t)
+    return Array(out_buf, out_shape_t, dtype=x.dtype)
 
 
 def concat(arrays: Sequence[Array], axis: int = 0) -> Array:
@@ -605,10 +888,12 @@ def concat(arrays: Sequence[Array], axis: int = 0) -> Array:
     inner = _prod(first.shape[ax + 1 :])
     dst_axis = builtins.sum(a.shape[ax] for a in arrs)
     out_shape = first.shape[:ax] + (dst_axis,) + first.shape[ax + 1 :]
+    result_dtype = _promote(*[a.dtype for a in arrs])
+    arrs = [_cast(a, result_dtype) if a.dtype != result_dtype else a for a in arrs]
 
     dev = first.device
-    out_buf = dev.buffer(out_shape, np.float32)
-    kern = dev.cached_kernel("array/select.slang", entry="concat_copy", num_buffers=4, push_bytes=80)
+    out_buf = dev.buffer(out_shape, _storage_dtype(result_dtype))
+    kern = dev.cached_kernel("array/typed_select.slang", entry="typed_concat_copy", num_buffers=4, push_bytes=80)
 
     offset = 0
     for a in arrs:
@@ -618,7 +903,7 @@ def concat(arrays: Sequence[Array], axis: int = 0) -> Array:
             push = struct.pack("<4I4I12I", outer, src_axis, dst_axis, inner, offset, 0, 0, 0, *([0] * 12))
             kern.dispatch([a.buffer, a.buffer, a.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         offset += src_axis
-    return Array(out_buf, out_shape)
+    return Array(out_buf, out_shape, dtype=result_dtype)
 
 
 def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
@@ -636,6 +921,8 @@ def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
 array_api = types.SimpleNamespace(
     __array_api_version__=__array_api_version__,
     float32=float32,
+    int32=int32,
+    bool=bool_,
     Array=Array,
     asarray=asarray,
     zeros=zeros,
@@ -668,12 +955,16 @@ array_api = types.SimpleNamespace(
     maximum=maximum,
     minimum=minimum,
     equal=equal,
+    not_equal=not_equal,
     less=less,
     less_equal=less_equal,
     greater=greater,
     greater_equal=greater_equal,
     matmul=matmul,
     sum=sum,
+    prod=prod,
+    all=all,
+    any=any,
     mean=mean,
     max=max,
     min=min,

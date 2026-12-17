@@ -21,6 +21,11 @@ string templates and Python shader ASTs with:
 - **Content-addressed `.spv` disk cache (`python/pahoe/cache.py`):** SHA-256
   hashes source + imported `.slang` modules + entry point + flags + `slangc`
   version so unchanged shaders load in `<0.2 ms` without re-invoking `slangc`.
+- **Typed GPU arrays (`pahoe.Array`):** `float32`, `int32`, and `bool` slots
+  with GPU casts, typed arithmetic and comparisons (returning `bool` masks),
+  `where`/slicing/`concat`/`stack`/transpose, and reductions (`sum`, `prod`,
+  `all`, `any`, `mean`, `argmax` returning `int32`) under the Python Array API
+  2023.12 namespace.
 - **Single-copy deterministic notebooks (`notebooks/`):** fast defaults tuned
   for integrated GPUs (like the Steam Deck) with an optional `FULL_BENCH`
   toggle; per-GPU measurements live in `benchmarks/results/*.json`.
@@ -88,6 +93,6 @@ with pahoe.Device(0) as dev:
 | [notebooks/00_quickstart.ipynb](notebooks/00_quickstart.ipynb) | Offline SHA-256 cached Slang→SPIR-V compilation, generic `interface` activations, tiled matmul, and Steam Deck vs. NumPy benchmarks. |
 | [notebooks/01_live_slang_editor.ipynb](notebooks/01_live_slang_editor.ipynb) | In-process `libslang-compiler.so` compilation, `%%slang` cell magic, Slang reflection inspector, `// @slider(...)` auto-controls, and 4 interactive GPU presets. |
 | [notebooks/02_autodiff_kernels.ipynb](notebooks/02_autodiff_kernels.ipynb) | End-to-end `[Differentiable]` 2D neural field (499-parameter Fourier + SiLU MLP) trained 100% on Vulkan via Slang `bwd_diff()` + GPU Adam (`9.42e-05` finite-difference parity, `350×` MSE drop / `35.2 dB` PSNR in 300 steps). |
-| [notebooks/03_array_and_ml_primitives.ipynb](notebooks/03_array_and_ml_primitives.ipynb) | Thin `pahoe.Array` + Python Array API 2023.12 (`__array_namespace__`) backed by 5 generic Slang modules, subgroup `Softmax`/`RMSNorm`/`LayerNorm`, FlashAttention-style causal `fused_attention`, and a 12-line SwiGLU Transformer block. |
+| [notebooks/03_array_and_ml_primitives.ipynb](notebooks/03_array_and_ml_primitives.ipynb) | Thin `pahoe.Array` + Python Array API 2023.12 (`__array_namespace__`) with `float32`/`int32`/`bool` dtypes and plain-Slang array shaders, subgroup `Softmax`/`RMSNorm`/`LayerNorm`, FlashAttention-style causal `fused_attention`, and a 12-line SwiGLU Transformer block. |
 | [notebooks/04_differentiable_physics.ipynb](notebooks/04_differentiable_physics.ipynb) | Differentiable quantum mechanics: inverse potential control of the complex 2D Time-Dependent Schrödinger Equation ($i\partial_t\psi = (-\frac{1}{2}\nabla^2 + V)\psi$) via Slang `bwd_diff()` across 48 symplectic steps (`8.32e-07` finite-diff parity; sculpts a quantum beam-splitter potential in `0.76 s`). |
 | [notebooks/05_gpu_simulations.ipynb](notebooks/05_gpu_simulations.ipynb) | Real-time GPU simulations in pure Slang: Gray-Scott reaction-diffusion (`interface IReactionLaw`, `31,000 steps/s` / `2.05 GPix/s` at 256×256) and shared-memory tiled N-Body galaxy merger (`4,096` stars, `23.15 GInteractions/s`). |
