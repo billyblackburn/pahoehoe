@@ -10,21 +10,15 @@ app = marimo.App(
 @app.cell
 def _():
     import io
+    import time
 
     import marimo as mo
+    import numpy as np
     import pahoe
-    from pahoe.editor import SHADER_PRESETS, parse_slider_hints, render_shader_rgba
+    from pahoe.editor import SHADER_PRESETS, parse_slider_hints
     from PIL import Image
 
-    return (
-        Image,
-        SHADER_PRESETS,
-        io,
-        mo,
-        pahoe,
-        parse_slider_hints,
-        render_shader_rgba,
-    )
+    return Image, SHADER_PRESETS, io, mo, np, pahoe, parse_slider_hints, time
 
 
 @app.cell
@@ -67,7 +61,20 @@ def _(SHADER_PRESETS, mo, preset_picker):
 
 
 @app.cell
+def _(code_editor, dev):
+    # Compile Slang -> SPIR-V ONCE when source changes (never on slider drag!)
+    try:
+        compiled_kernel = dev.load_slang_source(code_editor.value, entry="render_main", module_name="live_editor")
+        compile_err = None
+    except Exception as exc:
+        compiled_kernel = None
+        compile_err = str(exc)
+    return compile_err, compiled_kernel
+
+
+@app.cell
 def _(code_editor, mo, parse_slider_hints):
+    # Own cell so dragging a slider NEVER re-mounts the slider DOM or drops focus
     hints = parse_slider_hints(code_editor.value)
     slider_dict = {}
     for name, (lo, hi, default) in hints.items():
@@ -81,49 +88,66 @@ def _(code_editor, mo, parse_slider_hints):
             label=name,
         )
     uniform_sliders = mo.ui.dictionary(slider_dict)
-    return slider_dict, uniform_sliders
+    uniform_sliders.hstack(wrap=True, gap=1.5) if slider_dict else mo.md("")
+    return hints, uniform_sliders
 
 
 @app.cell
 def _(
     Image,
-    code_editor,
+    compile_err,
+    compiled_kernel,
     dev,
+    hints,
     io,
     mo,
-    render_shader_rgba,
+    np,
     resolution,
-    slider_dict,
+    time,
     uniform_sliders,
 ):
-    size = int(resolution.value)
-    uniforms = {k: float(v) for k, v in uniform_sliders.value.items()}
-    try:
-        rgba, stats = render_shader_rgba(
-            dev,
-            code_editor.value,
-            width=size,
-            height=size,
-            uniforms=uniforms,
-        )
+    if compile_err is not None or compiled_kernel is None:
+        output = mo.callout(mo.md(f"### Slang Compile Error\n```\n{compile_err}\n```"), kind="danger")
+    else:
+        size = int(resolution.value)
+        refl = compiled_kernel.reflection
+        out_name = refl.buffers[0].name
+        vals = {"width": size, "height": size}
+        for fld in refl.push_fields:
+            if fld.name in vals:
+                continue
+            if fld.name in hints:
+                vals[fld.name] = hints[fld.name][2]
+            else:
+                vals[fld.name] = 1.0 if fld.dtype == "float32" else 0
+        vals.update({k: float(v) for k, v in uniform_sliders.value.items()})
+
+        gx = (size + refl.threadgroup[0] - 1) // max(refl.threadgroup[0], 1)
+        gy = (size + refl.threadgroup[1] - 1) // max(refl.threadgroup[1], 1)
+
+        out_buf = dev.buffer((size, size), np.uint32)
+        try:
+            t0 = time.perf_counter()
+            compiled_kernel(grid=(gx, gy, 1), **{out_name: out_buf, **vals})
+            packed = out_buf.to_numpy()
+            dispatch_ms = (time.perf_counter() - t0) * 1e3
+        finally:
+            out_buf.close()
+
+        rgba = np.ascontiguousarray(packed.view(np.uint8).reshape(size, size, 4))
         img = Image.fromarray(rgba, mode="RGBA")
         buf = io.BytesIO()
         img.save(buf, format="PNG")
+        compile_ms = compiled_kernel.runtime_compile_info.compile_ms if compiled_kernel.runtime_compile_info else 0.0
+        spv_bytes = len(compiled_kernel.runtime_compile_info.spv) if compiled_kernel.runtime_compile_info else 0
         status_md = mo.md(
-            f"**Compile:** `{stats['compile_ms']:.1f} ms` | "
-            f"**Dispatch:** `{stats['dispatch_ms']:.2f} ms` | "
-            f"**SPIR-V:** `{stats['spv_bytes']} B` | "
-            f"**Threadgroup:** `{stats['threadgroup']}` | "
-            f"**Push:** `{stats['push_bytes']} B`"
+            f"**Compile (cached):** `{compile_ms:.1f} ms` | "
+            f"**Dispatch:** `{dispatch_ms:.2f} ms` | "
+            f"**SPIR-V:** `{spv_bytes} B` | "
+            f"**Threadgroup:** `{refl.threadgroup}` | "
+            f"**Push:** `{refl.push_bytes} B`"
         )
-        img_panel = mo.vstack([mo.image(buf.getvalue(), width=size), status_md])
-        if slider_dict:
-            sliders_panel = mo.vstack([mo.md("### Reflected Push-Constant Uniforms"), uniform_sliders.vstack()])
-            output = mo.hstack([img_panel, sliders_panel], align="start", gap=2, wrap=True)
-        else:
-            output = img_panel
-    except Exception as exc:
-        output = mo.callout(mo.md(f"### Slang Compile / Dispatch Error\n```\n{exc}\n```"), kind="danger")
+        output = mo.vstack([mo.image(buf.getvalue(), width=size), status_md])
     output
     return
 
