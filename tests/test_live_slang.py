@@ -91,3 +91,48 @@ def test_live_editor_all_presets_and_slider_hints():
             assert int(rgba[..., :3].max()) > 160, name
             assert info["threadgroup"] == (16, 16, 1), name
             assert "time" in [f[0] for f in info["push_fields"]], name
+
+
+def test_compile_kernel_auto_grid_1d_and_2d():
+    rng = np.random.default_rng(12)
+    with pahoe.Device(0) as dev:
+        saxpy_src = """
+        [[vk::binding(0, 0)]] StructuredBuffer<float> x;
+        [[vk::binding(1, 0)]] StructuredBuffer<float> y;
+        [[vk::binding(2, 0)]] RWStructuredBuffer<float> out;
+        struct P { uint n; float a; };
+        [[vk::push_constant]] ConstantBuffer<P> pc;
+
+        [shader("compute")] [numthreads(256, 1, 1)]
+        void my_saxpy(uint3 tid : SV_DispatchThreadID) {
+            if (tid.x < pc.n) out[tid.x] = pc.a * x[tid.x] + y[tid.x];
+        }
+        """
+        k1 = pahoe.compile_kernel(saxpy_src, device=dev)
+        assert pahoe.compile_kernel(saxpy_src, device=dev) is k1
+
+        x_np = rng.normal(size=1000).astype(np.float32)
+        y_np = rng.normal(size=1000).astype(np.float32)
+        out = pahoe.zeros((1000,), device=dev)
+        k1(x=pahoe.asarray(x_np, device=dev), y=pahoe.asarray(y_np, device=dev), out=out, a=2.5)
+        np.testing.assert_allclose(out.to_numpy(), 2.5 * x_np + y_np, rtol=1e-5, atol=1e-5)
+
+        img_src = """
+        [[vk::binding(0, 0)]] StructuredBuffer<float> src;
+        [[vk::binding(1, 0)]] RWStructuredBuffer<float> dst;
+        struct P { uint width; uint height; float gain; };
+        [[vk::push_constant]] ConstantBuffer<P> pc;
+
+        [shader("compute")] [numthreads(16, 16, 1)]
+        void scale_2d(uint3 tid : SV_DispatchThreadID) {
+            if (tid.x < pc.width && tid.y < pc.height) {
+                uint idx = tid.y * pc.width + tid.x;
+                dst[idx] = src[idx] * pc.gain + 1.0f;
+            }
+        }
+        """
+        k2 = pahoe.compile_kernel(img_src, device=dev)
+        m_np = rng.normal(size=(37, 53)).astype(np.float32)
+        dst = pahoe.zeros((37, 53), device=dev)
+        k2(src=pahoe.asarray(m_np, device=dev), dst=dst, gain=-3.0)
+        np.testing.assert_allclose(dst.to_numpy(), m_np * -3.0 + 1.0, rtol=1e-5, atol=1e-5)

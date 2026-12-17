@@ -1,6 +1,12 @@
 # pahoehoe (`import pahoe`)
 
-**Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, and living notebooks.**
+**Write typed, differentiable GPU kernels in pure Slang and run them on any Vulkan GPU from Python — zero CUDA, zero PyTorch, zero `struct.pack`.**
+
+![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](docs/assets/maxwell_photonics.png)
+
+| Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) | Tiled N-Body Galaxy Merger (`23.15 GInt/s` on Steam Deck) |
+| :---: | :---: |
+| ![Gray-Scott Turing patterns](docs/assets/gray_scott.png) | ![Tiled N-Body galaxy merger](docs/assets/nbody_galaxy.png) |
 
 Named after *pāhoehoe* — smooth, low-viscosity lava — `pahoehoe` replaces GLSL
 string templates and Python shader ASTs with:
@@ -37,7 +43,7 @@ string templates and Python shader ASTs with:
 ```text
 pahoehoe/
 ├── csrc/           # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
-├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, domains/ (Gray-Scott, N-body, quantum TDSE)
+├── shaders/        # Slang modules: core/, ops/, autodiff/, array/, domains/ (Gray-Scott, N-body, Maxwell FDTD)
 ├── python/pahoe/   # Thin Python package (runtime, CLI, array + Array API 2023.12, nn, cache, slang_rt, editor)
 ├── notebooks/      # Curated, single-copy living notebooks (00_quickstart.ipynb .. 05_gpu_simulations.ipynb)
 ├── benchmarks/     # Repeatable benchmark runner + results/<gpu>.json
@@ -71,19 +77,29 @@ transfer path even on unified-memory devices. `pahoe cache-clear` empties the
 SHA-256 SPIR-V cache.
 
 ```python
-import struct
 import numpy as np
 import pahoe
 
-n = 4096
-a = np.random.default_rng(0).normal(size=n).astype(np.float32)
-b = np.random.default_rng(1).normal(size=n).astype(np.float32)
+# 1. Write a real Slang compute kernel in Python — auto-reflected, auto-grid, cached!
+saxpy = pahoe.compile_kernel("""
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] StructuredBuffer<float> y;
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> out;
+struct P { uint n; float a; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
 
-with pahoe.Device(0) as dev:
-    kern = dev.load_slang("ops/axpby_act.slang", entry="axpby_silu", num_buffers=3, push_bytes=12)
-    ba, bb, bout = dev.from_numpy(a), dev.from_numpy(b), dev.buffer((n,), np.float32)
-    kern.dispatch([ba, bb, bout], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, 1.25, -0.75))
-    y = bout.to_numpy()
+[shader("compute")] [numthreads(256, 1, 1)]
+void saxpy(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x < pc.n) out[tid.x] = pc.a * x[tid.x] + y[tid.x];
+}
+""")
+
+x = pahoe.asarray(np.random.default_rng(0).normal(size=4096).astype(np.float32))
+y = pahoe.asarray(np.random.default_rng(1).normal(size=4096).astype(np.float32))
+out = pahoe.zeros(x.shape)
+
+saxpy(x=x, y=y, out=out, a=2.5)        # grid & `n` inferred automatically from `out.shape`
+probs = pahoe.nn.softmax(out.reshape(64, 64))
 ```
 
 ## Notebooks

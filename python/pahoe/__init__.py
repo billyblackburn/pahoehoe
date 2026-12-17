@@ -19,7 +19,7 @@ from .array import (
 )
 from .bench import gpu_slug, save_benchmark_json, time_ms, time_stats_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
-from .runtime import Buffer, Device, DeviceInfo, Kernel, sync_all_devices
+from .runtime import Buffer, Device, DeviceInfo, Kernel, compile_kernel, sync_all_devices
 from .slang_rt import (
     BufferBinding,
     PushField,
@@ -62,6 +62,7 @@ __all__ = [
     "Device",
     "DeviceInfo",
     "Kernel",
+    "compile_kernel",
     "default_device",
     "sync_all_devices",
     # Core Array creation

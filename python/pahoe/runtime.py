@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
+import re
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -207,16 +209,69 @@ class Kernel:
         self.reflection = reflection
         self.runtime_compile_info = runtime_compile_info
 
-    def __call__(self, *, grid: Tuple[int, int, int], **kwargs) -> None:
-        """Reflect-driven dispatch: pass buffers and push-constant fields by Slang name."""
+    def __call__(
+        self,
+        *,
+        grid: Optional[Tuple[int, int, int]] = None,
+        threads: Optional[int | Tuple[int, ...]] = None,
+        **kwargs,
+    ) -> None:
+        """Reflect-driven dispatch: pass buffers/Arrays and push-constant fields by Slang name.
+
+        If ``grid`` is omitted, the dispatch grid is inferred automatically from ``threads``
+        (if given) or from the shape of the first writable buffer using the reflected
+        ``[numthreads(tx, ty, tz)]`` threadgroup size. Missing ``n``, ``width``, or ``height``
+        push-constant fields are also auto-populated from that buffer's shape.
+        """
         if self.reflection is None:
-            raise RuntimeError("Keyword dispatch requires reflection metadata (use dev.load_slang_source).")
-        bufs: list[Buffer] = []
+            raise RuntimeError("Keyword dispatch requires reflection metadata (use compile_kernel / load_slang_source).")
+        bufs: list[object] = []
+        target_buf: object | None = None
         for bb in self.reflection.buffers:
             if bb.name not in kwargs:
                 raise KeyError(f"Missing required buffer argument {bb.name!r} (binding {bb.binding})")
-            bufs.append(kwargs[bb.name])
-        push = self.reflection.pack_push(kwargs)
+            arg = kwargs[bb.name]
+            bufs.append(arg)
+            if bb.writable and target_buf is None:
+                target_buf = arg
+        if target_buf is None and bufs:
+            target_buf = bufs[0]
+
+        tx, ty, tz = self.reflection.threadgroup
+        tx, ty, tz = max(tx, 1), max(ty, 1), max(tz, 1)
+        shape = tuple(getattr(target_buf, "shape", ())) if target_buf is not None else ()
+        total = int(np.prod(shape)) if shape else 0
+
+        if grid is None:
+            if threads is not None:
+                t_seq = (int(threads),) if isinstance(threads, int) else tuple(int(v) for v in threads)
+                nx = t_seq[0] if len(t_seq) >= 1 else 1
+                ny = t_seq[1] if len(t_seq) >= 2 else 1
+                nz = t_seq[2] if len(t_seq) >= 3 else 1
+                grid = ((nx + tx - 1) // tx, (ny + ty - 1) // ty, (nz + tz - 1) // tz)
+            elif shape:
+                if ty > 1 and len(shape) >= 2:
+                    w = int(shape[-1])
+                    h = int(shape[-2])
+                    d = int(np.prod(shape[:-2])) if len(shape) > 2 else 1
+                    grid = ((w + tx - 1) // tx, (h + ty - 1) // ty, (d + tz - 1) // tz)
+                else:
+                    grid = ((total + tx - 1) // tx, 1, 1)
+            else:
+                raise ValueError("Cannot infer dispatch grid without `grid`, `threads`, or a shaped buffer.")
+
+        push_vals = dict(kwargs)
+        if shape:
+            field_names = {f.name for f in self.reflection.push_fields}
+            if "n" in field_names and "n" not in push_vals:
+                push_vals["n"] = total
+            if len(shape) >= 2:
+                if "width" in field_names and "width" not in push_vals:
+                    push_vals["width"] = int(shape[-1])
+                if "height" in field_names and "height" not in push_vals:
+                    push_vals["height"] = int(shape[-2])
+
+        push = self.reflection.pack_push(push_vals)
         self.dispatch(bufs, grid, push=push)
 
     def dispatch(
@@ -446,3 +501,43 @@ class Device:
             self.close()
         except Exception:
             pass
+
+
+_COMPUTE_ENTRY_RE = re.compile(
+    r'\[shader\("compute"\)\][^{]*?\bvoid\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(',
+    re.DOTALL,
+)
+
+
+def compile_kernel(
+    source_code: str,
+    *,
+    entry: Optional[str] = None,
+    device: Optional[Device] = None,
+    search_paths: Optional[Iterable[str | Path]] = None,
+) -> Kernel:
+    """Compile a Slang compute kernel in-process with reflection, caching, and auto-grid dispatch.
+
+    If ``entry`` is omitted, the first ``[shader("compute")]`` entry point in ``source_code``
+    is selected automatically (falling back to ``"main"``). Compiled pipelines are cached on
+    the target ``Device`` by ``(sha256(source_code), entry)``.
+    """
+    from .array import default_device
+
+    dev = device or default_device()
+    if entry is None:
+        m = _COMPUTE_ENTRY_RE.search(source_code)
+        entry = m.group(1) if m else "main"
+
+    src_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()[:24]
+    cache_key = ("__source__", src_hash, entry)
+    kern = dev._kernel_cache.get(cache_key)
+    if kern is None:
+        kern = dev.load_slang_source(
+            source_code,
+            entry=entry,
+            module_name=f"kern_{src_hash[:12]}",
+            search_paths=search_paths,
+        )
+        dev._kernel_cache[cache_key] = kern
+    return kern
