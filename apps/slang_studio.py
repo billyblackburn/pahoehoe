@@ -84,21 +84,26 @@ def _(code_editor, dev):
 
 @app.cell
 def _(code_editor, mo, parse_slider_hints):
-    # Own cell so dragging a slider NEVER re-mounts the slider DOM or drops focus
+    # Own cell with fixed 2-column rows so sliders NEVER reflow/jump when numeric labels change width
     hints = parse_slider_hints(code_editor.value)
     slider_dict = {}
     for name, (lo, hi, default) in hints.items():
-        step = max((hi - lo) / 200.0, 1e-4)
+        raw_step = (hi - lo) / 100.0
+        step = round(raw_step, 2) if raw_step >= 0.01 else round(raw_step, 4)
+        step = max(step, 1e-4)
         slider_dict[name] = mo.ui.slider(
             start=lo,
             stop=hi,
             value=default,
             step=step,
             show_value=True,
+            full_width=True,
             label=name,
         )
     uniform_sliders = mo.ui.dictionary(slider_dict)
-    uniform_sliders.hstack(wrap=True, gap=1.5) if slider_dict else mo.md("")
+    items = list(uniform_sliders.elements.values())
+    rows = [mo.hstack(items[i : i + 2], widths="equal", gap=2) for i in range(0, len(items), 2)]
+    mo.vstack(rows, gap=0.5) if rows else mo.md("")
     return hints, uniform_sliders
 
 
