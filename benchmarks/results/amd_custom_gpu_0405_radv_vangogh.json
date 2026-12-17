@@ -4,10 +4,10 @@
   "slangc_version": "2026.14",
   "axpby_silu_1M": {
     "n": 1048576,
-    "gpu_ms": 0.306,
-    "cpu_ms": 7.696,
-    "speedup": 25.17,
-    "gb_s": 41.2
+    "gpu_ms": 0.297,
+    "cpu_ms": 7.105,
+    "speedup": 23.91,
+    "gb_s": 42.4
   },
   "matmul_512": {
     "shape": [
@@ -15,10 +15,10 @@
       512,
       512
     ],
-    "gpu_ms": 0.937,
-    "cpu_ms": 1.709,
-    "speedup": 1.82,
-    "gflops": 286.5
+    "gpu_ms": 0.585,
+    "cpu_ms": 1.387,
+    "speedup": 2.37,
+    "gflops": 458.6
   },
   "matmul_1024": {
     "shape": [
@@ -26,33 +26,33 @@
       1024,
       1024
     ],
-    "gpu_ms": 4.823,
-    "cpu_ms": 8.996,
-    "speedup": 1.87,
-    "gflops": 445.3
+    "gpu_ms": 3.478,
+    "cpu_ms": 9.29,
+    "speedup": 2.67,
+    "gflops": 617.4
   },
   "silu_mse_bwd_1M": {
     "n": 1048576,
-    "gpu_ms": 0.687,
-    "gb_s": 48.8
+    "gpu_ms": 0.63,
+    "gb_s": 53.3
   },
   "softmax_1024x512": {
     "shape": [
       1024,
       512
     ],
-    "gpu_ms": 0.226,
-    "cpu_ms": 2.269,
-    "speedup": 10.02
+    "gpu_ms": 0.26,
+    "cpu_ms": 2.151,
+    "speedup": 8.27
   },
   "rmsnorm_1024x512": {
     "shape": [
       1024,
       512
     ],
-    "gpu_ms": 0.229,
-    "cpu_ms": 1.08,
-    "speedup": 4.71
+    "gpu_ms": 0.219,
+    "cpu_ms": 0.963,
+    "speedup": 4.4
   },
   "fused_attention_4h_256x64": {
     "shape": [
@@ -62,8 +62,8 @@
       64
     ],
     "causal": true,
-    "gpu_ms": 2.025,
-    "cpu_ms": 7.761,
-    "speedup": 3.83
+    "gpu_ms": 2.054,
+    "cpu_ms": 7.198,
+    "speedup": 3.5
   }
 }

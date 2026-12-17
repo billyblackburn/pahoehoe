@@ -1,4 +1,4 @@
-// array/linalg.slang — Register-blocked 64x64 (4x4 micro-tile) batched GEMM and 4D transpose in Slang.
+// array/linalg.slang — 128-thread 64x64 (8x4 float4-LDS) batched GEMM and 4D transpose in Slang.
 // Strict pahoehoe binding ABI: set 0, bindings 0..2 + 48-byte push constants.
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> A;
@@ -17,17 +17,17 @@ struct LinalgPC {
 [[vk::push_constant]]
 ConstantBuffer<LinalgPC> pc;
 
-// 64x64 output tile per 16x16 workgroup -> each thread computes a 4x4 register micro-tile.
-// +1 LDS stride padding avoids 32-way shared-memory bank conflicts.
+// 64x64 output tile per 16x8 (128-thread) workgroup -> each thread computes an 8x4 register micro-tile.
+// All LDS loads/stores are 128-bit float4 with +1 padding to eliminate bank conflicts.
 static const uint BM = 64u;
 static const uint BN = 64u;
 static const uint BK = 16u;
 
-groupshared float tileA[BK][BM + 1u];
-groupshared float tileB[BK][BN + 1u];
+groupshared float4 tileA[BK][17]; // [k][row_vec4], 16 float4s = 64 rows
+groupshared float4 tileB[BK][17]; // [k][col_vec4], 16 float4s = 64 cols
 
 [shader("compute")]
-[numthreads(16, 16, 1)]
+[numthreads(16, 8, 1)]
 void matmul_batched(
     uint3 gid : SV_GroupID,
     uint3 lid : SV_GroupThreadID
@@ -38,95 +38,117 @@ void matmul_batched(
     uint K = pc.d3;
     if (batch >= pc.d0) return;
 
-    uint tid = lid.y * 16u + lid.x; // 0..255
     uint block_row = gid.y * BM;
     uint block_col = gid.x * BN;
     uint a_base = batch * M * K;
     uint b_base = batch * K * N;
 
-    // Explicit float4 VGPR accumulators (avoids Function-scope array spills at -O0)
+    // 8x4 register accumulator (8 float4 VGPRs = 32 floats per thread)
     float4 c0 = float4(0.0f);
     float4 c1 = float4(0.0f);
     float4 c2 = float4(0.0f);
     float4 c3 = float4(0.0f);
+    float4 c4 = float4(0.0f);
+    float4 c5 = float4(0.0f);
+    float4 c6 = float4(0.0f);
+    float4 c7 = float4(0.0f);
 
-    uint a_local_k = tid & 15u;          // 0..15 (coalesced along K)
-    uint a_local_r0 = tid >> 4u;         // 0..15 (+ 0,16,32,48)
-    uint b_local_c = tid & 63u;          // 0..63 (coalesced along N)
-    uint b_local_k0 = tid >> 6u;         // 0..3  (+ 0,4,8,12)
-
-    uint r_tile = lid.y * 4u;
-    uint c_tile = lid.x * 4u;
+    uint r_base = lid.y * 8u;
+    uint col_base = lid.x * 4u;
+    uint a_vec0 = lid.y * 2u;
+    uint a_vec1 = a_vec0 + 1u;
 
     uint num_tiles = (K + BK - 1u) / BK;
     for (uint t = 0u; t < num_tiles; ++t) {
         uint k_off = t * BK;
 
-        // Cooperative coalesced load of 64x16 A tile (transposed into LDS)
-        [unroll]
-        for (uint s = 0u; s < 4u; ++s) {
-            uint r_loc = a_local_r0 + s * 16u;
-            uint r_glob = block_row + r_loc;
-            uint k_glob = k_off + a_local_k;
-            tileA[a_local_k][r_loc] = (r_glob < M && k_glob < K) ? A[a_base + r_glob * K + k_glob] : 0.0f;
+        // Load 64x16 A tile (lid.x = k_loc, lid.y*8 + 0..7 = rows) -> 2 float4 LDS writes
+        uint k_a = k_off + lid.x;
+        uint rg0 = block_row + r_base;
+        if (k_a < K && rg0 + 7u < M) {
+            uint p = a_base + rg0 * K + k_a;
+            tileA[lid.x][a_vec0] = float4(A[p], A[p + K], A[p + 2u * K], A[p + 3u * K]);
+            tileA[lid.x][a_vec1] = float4(A[p + 4u * K], A[p + 5u * K], A[p + 6u * K], A[p + 7u * K]);
+        } else {
+            tileA[lid.x][a_vec0] = float4(
+                (k_a < K && rg0 + 0u < M) ? A[a_base + (rg0 + 0u) * K + k_a] : 0.0f,
+                (k_a < K && rg0 + 1u < M) ? A[a_base + (rg0 + 1u) * K + k_a] : 0.0f,
+                (k_a < K && rg0 + 2u < M) ? A[a_base + (rg0 + 2u) * K + k_a] : 0.0f,
+                (k_a < K && rg0 + 3u < M) ? A[a_base + (rg0 + 3u) * K + k_a] : 0.0f
+            );
+            tileA[lid.x][a_vec1] = float4(
+                (k_a < K && rg0 + 4u < M) ? A[a_base + (rg0 + 4u) * K + k_a] : 0.0f,
+                (k_a < K && rg0 + 5u < M) ? A[a_base + (rg0 + 5u) * K + k_a] : 0.0f,
+                (k_a < K && rg0 + 6u < M) ? A[a_base + (rg0 + 6u) * K + k_a] : 0.0f,
+                (k_a < K && rg0 + 7u < M) ? A[a_base + (rg0 + 7u) * K + k_a] : 0.0f
+            );
         }
 
-        // Cooperative coalesced load of 16x64 B tile
+        // Load 16x64 B tile (lid.y + {0,8} = k_loc, lid.x*4 + 0..3 = cols) -> 2 float4 LDS writes
+        uint cg0 = block_col + col_base;
         [unroll]
-        for (uint s = 0u; s < 4u; ++s) {
-            uint k_loc = b_local_k0 + s * 4u;
-            uint k_glob = k_off + k_loc;
-            uint c_glob = block_col + b_local_c;
-            tileB[k_loc][b_local_c] = (k_glob < K && c_glob < N) ? B[b_base + k_glob * N + c_glob] : 0.0f;
+        for (uint s = 0u; s < 2u; ++s) {
+            uint k_loc = lid.y + s * 8u;
+            uint k_b = k_off + k_loc;
+            if (k_b < K && cg0 + 3u < N) {
+                uint p = b_base + k_b * N + cg0;
+                tileB[k_loc][lid.x] = float4(B[p], B[p + 1u], B[p + 2u], B[p + 3u]);
+            } else {
+                tileB[k_loc][lid.x] = float4(
+                    (k_b < K && cg0 + 0u < N) ? B[b_base + k_b * N + cg0 + 0u] : 0.0f,
+                    (k_b < K && cg0 + 1u < N) ? B[b_base + k_b * N + cg0 + 1u] : 0.0f,
+                    (k_b < K && cg0 + 2u < N) ? B[b_base + k_b * N + cg0 + 2u] : 0.0f,
+                    (k_b < K && cg0 + 3u < N) ? B[b_base + k_b * N + cg0 + 3u] : 0.0f
+                );
+            }
         }
 
         GroupMemoryBarrierWithGroupSync();
 
-        // 4x4 outer-product FMA in explicit float4 VGPRs
+        // 3 float4 LDS reads -> 32 FMAs per k step
         [unroll]
         for (uint k = 0u; k < BK; ++k) {
-            float4 b_vec = float4(
-                tileB[k][c_tile + 0u],
-                tileB[k][c_tile + 1u],
-                tileB[k][c_tile + 2u],
-                tileB[k][c_tile + 3u]
-            );
-            c0 = fma(float4(tileA[k][r_tile + 0u]), b_vec, c0);
-            c1 = fma(float4(tileA[k][r_tile + 1u]), b_vec, c1);
-            c2 = fma(float4(tileA[k][r_tile + 2u]), b_vec, c2);
-            c3 = fma(float4(tileA[k][r_tile + 3u]), b_vec, c3);
+            float4 a0 = tileA[k][a_vec0];
+            float4 a1 = tileA[k][a_vec1];
+            float4 b0 = tileB[k][lid.x];
+            c0 = fma(float4(a0.x), b0, c0);
+            c1 = fma(float4(a0.y), b0, c1);
+            c2 = fma(float4(a0.z), b0, c2);
+            c3 = fma(float4(a0.w), b0, c3);
+            c4 = fma(float4(a1.x), b0, c4);
+            c5 = fma(float4(a1.y), b0, c5);
+            c6 = fma(float4(a1.z), b0, c6);
+            c7 = fma(float4(a1.w), b0, c7);
         }
 
         GroupMemoryBarrierWithGroupSync();
     }
 
     uint c_base = batch * M * N;
-    uint r0 = block_row + r_tile;
-    uint col0 = block_col + c_tile;
+    uint r0 = block_row + r_base;
+    uint col0 = block_col + col_base;
 
-    if (r0 + 0u < M) {
-        if (col0 + 0u < N) C[c_base + (r0 + 0u) * N + col0 + 0u] = c0.x;
-        if (col0 + 1u < N) C[c_base + (r0 + 0u) * N + col0 + 1u] = c0.y;
-        if (col0 + 2u < N) C[c_base + (r0 + 0u) * N + col0 + 2u] = c0.z;
-        if (col0 + 3u < N) C[c_base + (r0 + 0u) * N + col0 + 3u] = c0.w;
-    }
-    if (r0 + 1u < M) {
-        if (col0 + 0u < N) C[c_base + (r0 + 1u) * N + col0 + 0u] = c1.x;
-        if (col0 + 1u < N) C[c_base + (r0 + 1u) * N + col0 + 1u] = c1.y;
-        if (col0 + 2u < N) C[c_base + (r0 + 1u) * N + col0 + 2u] = c1.z;
-        if (col0 + 3u < N) C[c_base + (r0 + 1u) * N + col0 + 3u] = c1.w;
-    }
-    if (r0 + 2u < M) {
-        if (col0 + 0u < N) C[c_base + (r0 + 2u) * N + col0 + 0u] = c2.x;
-        if (col0 + 1u < N) C[c_base + (r0 + 2u) * N + col0 + 1u] = c2.y;
-        if (col0 + 2u < N) C[c_base + (r0 + 2u) * N + col0 + 2u] = c2.z;
-        if (col0 + 3u < N) C[c_base + (r0 + 2u) * N + col0 + 3u] = c2.w;
-    }
-    if (r0 + 3u < M) {
-        if (col0 + 0u < N) C[c_base + (r0 + 3u) * N + col0 + 0u] = c3.x;
-        if (col0 + 1u < N) C[c_base + (r0 + 3u) * N + col0 + 1u] = c3.y;
-        if (col0 + 2u < N) C[c_base + (r0 + 3u) * N + col0 + 2u] = c3.z;
-        if (col0 + 3u < N) C[c_base + (r0 + 3u) * N + col0 + 3u] = c3.w;
+    float4 rows[8] = { c0, c1, c2, c3, c4, c5, c6, c7 };
+    if (r0 + 7u < M && col0 + 3u < N) {
+        [unroll]
+        for (uint i = 0u; i < 8u; ++i) {
+            uint p = c_base + (r0 + i) * N + col0;
+            C[p + 0u] = rows[i].x;
+            C[p + 1u] = rows[i].y;
+            C[p + 2u] = rows[i].z;
+            C[p + 3u] = rows[i].w;
+        }
+    } else {
+        [unroll]
+        for (uint i = 0u; i < 8u; ++i) {
+            uint row = r0 + i;
+            if (row < M) {
+                if (col0 + 0u < N) C[c_base + row * N + col0 + 0u] = rows[i].x;
+                if (col0 + 1u < N) C[c_base + row * N + col0 + 1u] = rows[i].y;
+                if (col0 + 2u < N) C[c_base + row * N + col0 + 2u] = rows[i].z;
+                if (col0 + 3u < N) C[c_base + row * N + col0 + 3u] = rows[i].w;
+            }
+        }
     }
 }
 
