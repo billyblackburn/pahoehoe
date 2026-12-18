@@ -36,7 +36,13 @@ def _(mo, pahoe):
 
         **Device:** `{info.name}` (`Vulkan {info.api_version}`, `{info.driver_name}`, `float64={info.has_float64}`, `int64={info.has_int64}`)
 
-        Reactive marimo app backed by **Arrow C Data Interface + Vulkan/Slang GPU** (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`, Polars, and DuckDB).
+        Reactive marimo app over the public WRI Global Power Plant CSV (cached once to `~/.cache/pahoehoe/datasets/`) using **Arrow C Data Interface + Vulkan/Slang GPU** (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`, Polars, and DuckDB).
+
+        **Key findings at a glance:**
+        - **Missingness & negatives:** `commissioning_year` is 50.1% null and `generation_gwh_2017` is 72.8% null (with real `-934.9 GWh` pumped-storage/net-consumer lows); `estimated_generation_gwh_2017` is 5.1% null.
+        - **Count ≠ capacity:** Solar leads in plant count (10,665), while Coal (1,965.5 GW) and Gas (1,493.1 GW) dominate installed GW and Nuclear has the largest average plant (2,091.9 MW).
+        - **Era drift (`<2000` vs `>=2010`):** `capacity_mw` (PSI 0.422), `longitude` (0.433), and `latitude` (0.201) shift sharply as smaller distributed renewables replace large centralized legacy plants.
+        - **Slang GPU audit bug catch:** 16 US `Other`-fuel plants all hit `CF ≈ 2.251` (>225% of 24/7 max) — an upstream WRI 2017 estimator ratio bug, not random noise.
         """
     )
     return (dev,)
