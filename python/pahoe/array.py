@@ -7,7 +7,7 @@ import builtins
 import math
 import struct
 import types
-from typing import Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -260,6 +260,35 @@ class Array:
         if api_version is not None and api_version not in ("2022.12", "2023.12"):
             raise ValueError(f"Unsupported Array API version: {api_version!r}")
         return array_api
+
+    def __dlpack_device__(self) -> Tuple[int, int]:
+        """Return DLPack `(device_type, device_id)` tuple (`kDLCPU = 1`, `0`)."""
+        return (1, 0)
+
+    def __dlpack__(
+        self,
+        *,
+        stream: Optional[int] = None,
+        max_version: Optional[Tuple[int, int]] = None,
+        dl_device: Optional[Tuple[int, int]] = None,
+        copy: Optional[bool] = None,
+    ):
+        """Export a DLPack capsule (CPU-staged) for zero-boilerplate handoff to NumPy/PyTorch/JAX."""
+        if dl_device is not None and tuple(dl_device) != (1, 0):
+            raise BufferError(
+                f"pahoe.Array.__dlpack__ exports to CPU dl_device=(1, 0); got unsupported dl_device={dl_device!r}"
+            )
+        arr = np.ascontiguousarray(self.to_numpy())
+        kwargs: Dict[str, Any] = {}
+        if stream is not None:
+            kwargs["stream"] = stream
+        if max_version is not None:
+            kwargs["max_version"] = max_version
+        if dl_device is not None:
+            kwargs["dl_device"] = dl_device
+        if copy is not None:
+            kwargs["copy"] = copy
+        return arr.__dlpack__(**kwargs)
 
     def __len__(self) -> int:
         if self.ndim == 0:
@@ -914,6 +943,78 @@ def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
     return concat([expand_dims(a, axis) for a in arrs], axis=axis)
 
 
+def from_dlpack(x: Any, *, device: Optional[Device] = None) -> Array:
+    """Import any object implementing the Python DLPack protocol (`__dlpack__`) into a GPU `pahoe.Array`."""
+    if isinstance(x, Array):
+        if device is None or x.device is device:
+            return x
+        return asarray(x.to_numpy(), dtype=x.dtype, device=device)
+    arr = np.from_dlpack(x)
+    return asarray(arr, device=device)
+
+
+def astype(x: Array, dtype: object, *, copy: bool = True) -> Array:
+    """Array API 2023.12 free-function `astype(x, dtype)`."""
+    target = _normalize_dtype(dtype)
+    if not copy and x.dtype == target:
+        return x
+    return x.astype(target)
+
+
+def isdtype(dtype: object, kind: Any) -> builtins.bool:
+    """Array API 2023.12 `isdtype(dtype, kind)` used by scikit-learn & scipy array_api_dispatch."""
+    dt = _normalize_dtype(dtype)
+    if isinstance(kind, tuple):
+        return builtins.any(isdtype(dt, k) for k in kind)
+    if isinstance(kind, str):
+        if kind == "bool":
+            return dt == bool_
+        if kind in ("signed integer", "integral"):
+            return dt == int32
+        if kind == "unsigned integer":
+            return False
+        if kind == "real floating":
+            return dt == float32
+        if kind == "complex floating":
+            return False
+        if kind == "numeric":
+            return dt in (int32, float32)
+        raise ValueError(f"Unknown dtype kind {kind!r}")
+    return dt == _normalize_dtype(kind)
+
+
+def result_type(*arrays_and_dtypes: object) -> np.dtype:
+    """Array API 2023.12 `result_type(*arrays_and_dtypes)`."""
+    dts = [x.dtype if isinstance(x, Array) else _normalize_dtype(x) for x in arrays_and_dtypes]
+    return _promote(*dts)
+
+
+def finfo(type_: object) -> np.finfo:
+    dt = type_.dtype if isinstance(type_, Array) else _normalize_dtype(type_)
+    if dt != float32:
+        raise ValueError(f"finfo requires a floating-point dtype, got {dt}")
+    return np.finfo(np.float32)
+
+
+def iinfo(type_: object) -> np.iinfo:
+    dt = type_.dtype if isinstance(type_, Array) else _normalize_dtype(type_)
+    if dt != int32:
+        raise ValueError(f"iinfo requires an integer dtype, got {dt}")
+    return np.iinfo(np.int32)
+
+
+def zeros_like(x: Array, *, dtype: object = None, device: Optional[Device] = None) -> Array:
+    return zeros(x.shape, dtype=x.dtype if dtype is None else dtype, device=device or x.device)
+
+
+def ones_like(x: Array, *, dtype: object = None, device: Optional[Device] = None) -> Array:
+    return ones(x.shape, dtype=x.dtype if dtype is None else dtype, device=device or x.device)
+
+
+def full_like(x: Array, fill_value: object, *, dtype: object = None, device: Optional[Device] = None) -> Array:
+    return full(x.shape, fill_value, dtype=x.dtype if dtype is None else dtype, device=device or x.device)
+
+
 # ---------------------------------------------------------------------------
 # Python Array API 2023.12 namespace object
 # ---------------------------------------------------------------------------
@@ -925,9 +1026,18 @@ array_api = types.SimpleNamespace(
     bool=bool_,
     Array=Array,
     asarray=asarray,
+    astype=astype,
+    from_dlpack=from_dlpack,
+    isdtype=isdtype,
+    result_type=result_type,
+    finfo=finfo,
+    iinfo=iinfo,
     zeros=zeros,
     ones=ones,
     full=full,
+    zeros_like=zeros_like,
+    ones_like=ones_like,
+    full_like=full_like,
     arange=arange,
     linspace=linspace,
     reshape=reshape,

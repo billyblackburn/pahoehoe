@@ -102,6 +102,49 @@ class InferenceResult:
             "summary": {k: v.to_dict() for k, v in self.summary.items()},
         }
 
+    def to_posterior_dict(self) -> Dict[str, np.ndarray]:
+        """Return `{param_name: array(n_chains, n_draws)}` in ArviZ/xarray posterior layout.
+
+        Parameter names are normalized to clean identifiers (e.g. `"slope (w)"` -> `"slope"`).
+        """
+        out: Dict[str, np.ndarray] = {}
+        for idx, raw_name in enumerate(self.param_names):
+            key = raw_name.split(" (", 1)[0].strip().replace(" ", "_")
+            out[key] = np.ascontiguousarray(self.draws[:, :, idx])
+        return out
+
+    def to_arviz(self, *, observed_data: Optional[Dict[str, Any]] = None) -> Any:
+        """Convert posterior draws to an `arviz.InferenceData` object.
+
+        Plugs `pahoe.mcmc` directly into the PyMC / Stan / NumPyro ArviZ ecosystem
+        (`az.summary`, `az.plot_trace`, `az.plot_posterior`, `az.ess`, `az.rhat`).
+        Requires optional dependency `arviz` (`pip install arviz`).
+        """
+        try:
+            import arviz as az
+        except ImportError as exc:
+            raise ImportError(
+                "to_arviz() requires optional dependency 'arviz'. Install with: pip install arviz"
+            ) from exc
+
+        kwargs: Dict[str, Any] = {"posterior": self.to_posterior_dict()}
+        if observed_data is not None:
+            kwargs["observed_data"] = {k: np.asarray(v) for k, v in observed_data.items()}
+        idata = az.from_dict(**kwargs)
+        if hasattr(idata, "posterior") and hasattr(idata.posterior, "attrs"):
+            idata.posterior.attrs.update(
+                {
+                    "pahoe_model": self.model,
+                    "pahoe_device": self.device_name,
+                    "n_warmup": int(self.n_warmup),
+                    "step_size": float(self.step_size),
+                    "n_leapfrog": int(self.n_leapfrog),
+                    "accept_rate": float(self.accept_rate),
+                    "draws_per_sec": float(self.draws_per_sec),
+                }
+            )
+        return idata
+
     def to_markdown(self) -> str:
         lines = [
             f"### HMC Posterior Summary (`{self.model}`)",

@@ -49,6 +49,7 @@ def test_hmc_linear_regression_recovers_true_posterior(device):
     md = res.to_markdown()
     assert "HMC Posterior Summary" in md
     assert res.to_dict()["total_draws"] == 128 * 200
+    assert set(res.to_posterior_dict().keys()) == {"slope", "intercept", "log_sigma"}
 
 
 def test_hmc_logistic_and_banana_posterior(device):
@@ -88,3 +89,58 @@ def test_hmc_logistic_and_banana_posterior(device):
     assert abs(res_ban.summary["x1"].mean - 0.625) < 0.25
     assert res_ban.summary["x0"].r_hat < 1.05
     assert res_ban.summary["x1"].r_hat < 1.05
+
+
+def test_hmc_arviz_export_contract(device, monkeypatch):
+    """Verify ArviZ posterior dict layout, optional-dep error, and az.from_dict() handoff."""
+    import sys
+    import types
+
+    import pytest
+
+    res = mcmc.sample_hmc(
+        "banana",
+        n_chains=32,
+        n_warmup=50,
+        n_draws=40,
+        step_size=0.07,
+        n_leapfrog=8,
+        seed=1,
+        device=device,
+    )
+    post = res.to_posterior_dict()
+    assert set(post.keys()) == {"x0", "x1"}
+    assert post["x0"].shape == (32, 40)
+    assert post["x1"].shape == (32, 40)
+
+    # Simulate arviz installed via a lightweight stub to verify exact from_dict() contract
+    captured: dict = {}
+
+    class _FakePosterior:
+        def __init__(self):
+            self.attrs = {}
+
+    class _FakeInferenceData:
+        def __init__(self):
+            self.posterior = _FakePosterior()
+
+    fake_az = types.ModuleType("arviz")
+
+    def _from_dict(**kwargs):
+        captured.update(kwargs)
+        return _FakeInferenceData()
+
+    fake_az.from_dict = _from_dict
+    monkeypatch.setitem(sys.modules, "arviz", fake_az)
+
+    idata = res.to_arviz(observed_data={"y": [1.0, 2.0]})
+    assert set(captured["posterior"].keys()) == {"x0", "x1"}
+    assert captured["posterior"]["x0"].shape == (32, 40)
+    assert np.allclose(captured["observed_data"]["y"], [1.0, 2.0])
+    assert idata.posterior.attrs["pahoe_model"] == "banana"
+    assert idata.posterior.attrs["n_warmup"] == 50
+
+    # Simulate arviz missing -> clear actionable ImportError
+    monkeypatch.setitem(sys.modules, "arviz", None)
+    with pytest.raises(ImportError, match="pip install arviz"):
+        res.to_arviz()

@@ -6,6 +6,7 @@ with validity bitmaps, offset layouts, nested/encoded types, verbatim extension 
 """
 
 from .column import Column
+from .interop import polars_batch_fn, polars_expr, register_duckdb_udf
 from .ops import (
     add,
     byte_lengths,
@@ -71,6 +72,10 @@ __all__ = [
     "Column",
     "from_arrow",
     "from_numpy",
+    # Engine adapters (DuckDB Arrow UDF & Polars LazyFrame)
+    "register_duckdb_udf",
+    "polars_batch_fn",
+    "polars_expr",
     # Types
     "bool_",
     "int8",
