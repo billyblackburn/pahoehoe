@@ -1,69 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 632" width="560" height="632" role="img" aria-label="pahoehoe architecture diagram">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 830" width="680" height="830" role="img" aria-label="pahoehoe architecture diagram">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="8" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 1 1 L 5 9 L 9 1 Z" fill="#8b9bb4"/>
+    <marker id="arrow-neutral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#8b949e"/>
     </marker>
-    <marker id="arrow-lava" viewBox="0 0 10 10" refX="5" refY="8" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 1 1 L 5 9 L 9 1 Z" fill="#ff7a3d"/>
+    <marker id="arrow-core" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#f97316"/>
     </marker>
-    <style>
-      .title { font: 600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #f3f6fc; }
-      .sub { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #b8c4d9; }
-      .badge { font: 700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #ff8c52; letter-spacing: 0.04em; }
-    </style>
   </defs>
 
   <!-- 1. Frontends -->
-  <rect x="24" y="12" width="512" height="54" rx="10" fill="#1e2433" stroke="#3c4861" stroke-width="1.5"/>
-  <text x="280" y="36" text-anchor="middle" class="title">Polars · DuckDB · PyArrow · GeoArrow · NumPy</text>
-  <text x="280" y="54" text-anchor="middle" class="sub">Existing data, SQL, geospatial &amp; array frontends</text>
+  <rect x="50" y="20" width="580" height="66" rx="10" fill="#334155" stroke="#64748b" stroke-width="1.5"/>
+  <text x="340" y="47" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#f8fafc">Frontends</text>
+  <text x="340" y="68" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#e2e8f0">Polars · DuckDB · PyArrow · GeoArrow · NumPy</text>
 
-  <line x1="280" y1="66" x2="280" y2="90" stroke="#8b9bb4" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="340" y1="86" x2="340" y2="114" stroke="#8b949e" stroke-width="2" marker-end="url(#arrow-neutral)"/>
 
-  <!-- 2. Zero-Copy Contracts -->
-  <rect x="24" y="94" width="512" height="46" rx="10" fill="#232b3e" stroke="#4c5c7a" stroke-width="1.5"/>
-  <text x="280" y="122" text-anchor="middle" class="title">Arrow C Data Interface  &amp;  Python Array API 2023.12</text>
+  <!-- 2. Zero-Copy Boundary -->
+  <rect x="50" y="118" width="580" height="66" rx="10" fill="#0f766e" stroke="#14b8a6" stroke-width="1.5"/>
+  <text x="340" y="145" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#f0fdfa">Zero-Copy Boundary</text>
+  <text x="340" y="166" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#ccfbf1">Arrow C Data Interface &amp; Python Array API 2023.12</text>
 
-  <line x1="280" y1="140" x2="280" y2="164" stroke="#ff7a3d" stroke-width="1.8" marker-end="url(#arrow-lava)"/>
+  <line x1="340" y1="184" x2="340" y2="216" stroke="#8b949e" stroke-width="2" marker-end="url(#arrow-neutral)"/>
 
-  <!-- 3. pahoehoe Core Group -->
-  <rect x="16" y="168" width="528" height="236" rx="14" fill="#171b26" fill-opacity="0.92" stroke="#ff7a3d" stroke-width="2"/>
-  <text x="34" y="191" class="badge">PAHOEHOE</text>
+  <!-- 3. pahoehoe Core Subgraph -->
+  <rect x="34" y="220" width="612" height="296" rx="14" fill="none" stroke="#f97316" stroke-width="2" stroke-dasharray="6 5"/>
 
-  <!-- 3a. eda & features -->
-  <rect x="34" y="202" width="492" height="52" rx="9" fill="#23293a" stroke="#47536e" stroke-width="1.3"/>
-  <text x="280" y="224" text-anchor="middle" class="title">pahoe.eda  &amp;  pahoe.features</text>
-  <text x="280" y="242" text-anchor="middle" class="sub">GPU Profiles, Drift Compare &amp; Leakage-Safe Pipelines</text>
+  <!-- Subgraph Badge (theme-safe pill) -->
+  <rect x="56" y="207" width="104" height="26" rx="13" fill="#7c2d12" stroke="#f97316" stroke-width="1.5"/>
+  <text x="108" y="225" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="13" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoehoe</text>
 
-  <line x1="280" y1="254" x2="280" y2="269" stroke="#ff7a3d" stroke-width="1.5" marker-end="url(#arrow-lava)"/>
+  <!-- 3a. pahoe.eda & pahoe.features -->
+  <rect x="62" y="248" width="556" height="66" rx="10" fill="#9a3412" stroke="#f97316" stroke-width="1.5"/>
+  <text x="340" y="275" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoe.eda &amp; pahoe.features</text>
+  <text x="340" y="296" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#ffedd5">Profiles, Drift &amp; Leakage-Safe Pipelines</text>
 
-  <!-- 3b. arrow -->
-  <rect x="34" y="272" width="492" height="52" rx="9" fill="#23293a" stroke="#47536e" stroke-width="1.3"/>
-  <text x="280" y="294" text-anchor="middle" class="title">pahoe.arrow</text>
-  <text x="280" y="312" text-anchor="middle" class="sub">GPU Columns, Validity Bitmaps, Kleene Logic &amp; Offsets</text>
+  <line x1="340" y1="314" x2="340" y2="336" stroke="#f97316" stroke-width="2" marker-end="url(#arrow-core)"/>
 
-  <line x1="280" y1="324" x2="280" y2="339" stroke="#ff7a3d" stroke-width="1.5" marker-end="url(#arrow-lava)"/>
+  <!-- 3b. pahoe.arrow -->
+  <rect x="62" y="340" width="556" height="66" rx="10" fill="#9a3412" stroke="#f97316" stroke-width="1.5"/>
+  <text x="340" y="367" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoe.arrow</text>
+  <text x="340" y="388" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#ffedd5">GPU Columns, Validity Bitmaps, Kleene &amp; Offsets</text>
 
-  <!-- 3c. Array, nn, mini_llama -->
-  <rect x="34" y="342" width="492" height="52" rx="9" fill="#23293a" stroke="#47536e" stroke-width="1.3"/>
-  <text x="280" y="364" text-anchor="middle" class="title">pahoe.Array · pahoe.nn · pahoe.mini_llama</text>
-  <text x="280" y="382" text-anchor="middle" class="sub">Tensors, 632 GF/s GEMM, Attention, bwd_diff &amp; Live Slang</text>
+  <line x1="340" y1="406" x2="340" y2="428" stroke="#f97316" stroke-width="2" marker-end="url(#arrow-core)"/>
 
-  <line x1="280" y1="404" x2="280" y2="428" stroke="#8b9bb4" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <!-- 3c. pahoe.Array & nn -->
+  <rect x="62" y="432" width="556" height="66" rx="10" fill="#9a3412" stroke="#f97316" stroke-width="1.5"/>
+  <text x="340" y="459" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoe.Array &amp; nn</text>
+  <text x="340" y="480" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#ffedd5">Tensors, GEMM, Attention &amp; Live Slang</text>
 
-  <!-- 4. Slang Compiler -->
-  <rect x="24" y="432" width="512" height="46" rx="10" fill="#1e2433" stroke="#3c4861" stroke-width="1.5"/>
-  <text x="280" y="460" text-anchor="middle" class="title">Slang Compiler + Reflection + SHA-256 SPIR-V Cache</text>
+  <line x1="340" y1="516" x2="340" y2="544" stroke="#8b949e" stroke-width="2" marker-end="url(#arrow-neutral)"/>
 
-  <line x1="280" y1="478" x2="280" y2="500" stroke="#8b9bb4" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <!-- 4. Shader Pipeline -->
+  <rect x="50" y="548" width="580" height="66" rx="10" fill="#6d28d9" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="340" y="575" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#f5f3ff">Shader Pipeline</text>
+  <text x="340" y="596" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#ede9fe">Slang Compiler + Reflection + SHA-256 SPIR-V Cache</text>
+
+  <line x1="340" y1="614" x2="340" y2="642" stroke="#8b949e" stroke-width="2" marker-end="url(#arrow-neutral)"/>
 
   <!-- 5. Slim C11 Vulkan Runtime -->
-  <rect x="24" y="504" width="512" height="46" rx="10" fill="#1e2433" stroke="#3c4861" stroke-width="1.5"/>
-  <text x="280" y="532" text-anchor="middle" class="title">Slim C11 Vulkan Runtime (libpahoe.so) — Zero CUDA</text>
+  <rect x="50" y="646" width="580" height="66" rx="10" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="340" y="673" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#eff6ff">Slim C11 Vulkan Runtime</text>
+  <text x="340" y="694" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#dbeafe">libpahoe.so — Zero CUDA</text>
 
-  <line x1="280" y1="550" x2="280" y2="572" stroke="#8b9bb4" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="340" y1="712" x2="340" y2="740" stroke="#8b949e" stroke-width="2" marker-end="url(#arrow-neutral)"/>
 
-  <!-- 6. Hardware -->
-  <rect x="24" y="576" width="512" height="44" rx="10" fill="#1b2a29" stroke="#36665f" stroke-width="1.5"/>
-  <text x="280" y="603" text-anchor="middle" class="title">AMD / Steam Deck · NVIDIA · Intel · CPU Lavapipe</text>
+  <!-- 6. Hardware Targets -->
+  <rect x="50" y="744" width="580" height="66" rx="10" fill="#1f2937" stroke="#6b7280" stroke-width="1.5"/>
+  <text x="340" y="771" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" text-anchor="middle" fill="#f9fafb">Hardware Targets</text>
+  <text x="340" y="792" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" text-anchor="middle" fill="#e5e7eb">AMD / Steam Deck · NVIDIA · Intel · CPU Lavapipe</text>
 </svg>
