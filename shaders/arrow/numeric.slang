@@ -111,10 +111,11 @@ void binary_i32(uint3 tid : SV_DispatchThreadID) {
     else if (pc.op == 2u) bi32_out[i] = x * y;
     else if (y == 0) bi32_out[i] = 0;
     else {
-        // Mathematical floor division toward -inf (matches Polars/Python //)
+        // Mathematical floor division toward -inf (matches Polars/Python //).
+        // Use r = x - q * y instead of % to avoid SPIR-V OpSMod vs OpSRem driver divergence.
         int q = x / y;
-        int r = x % y;
-        if (r != 0 && ((r < 0) != (y < 0))) q -= 1;
+        int r = x - q * y;
+        if (r != 0 && ((x < 0) != (y < 0))) q -= 1;
         bi32_out[i] = q;
     }
 }
@@ -142,8 +143,8 @@ void binary_i64(uint3 tid : SV_DispatchThreadID) {
     else if (y == int64_t(0)) bi64_out[i] = int64_t(0);
     else {
         int64_t q = x / y;
-        int64_t r = x % y;
-        if (r != int64_t(0) && ((r < int64_t(0)) != (y < int64_t(0)))) q -= int64_t(1);
+        int64_t r = x - q * y;
+        if (r != int64_t(0) && ((x < int64_t(0)) != (y < int64_t(0)))) q -= int64_t(1);
         bi64_out[i] = q;
     }
 }
