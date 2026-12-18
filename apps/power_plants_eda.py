@@ -430,6 +430,10 @@ def _(active_df, duckdb, mo):
             "Solar has the most plants but far less total GW because the average solar plant is small; "
             "fewer, large coal/gas/nuclear plants dominate capacity — explaining the `capacity_mw` era drift above."
         )
+    if not mo.running_in_notebook():
+        print(f"power_plants_eda.py OK ({len(active_df):,} plants, {len(fuel_summary)} fuel types)")
+        print(fuel_summary.head(5))
+        print("Launch interactive app: pixi run app-eda  (or: marimo run apps/power_plants_eda.py)")
     mo.vstack(
         [
             mo.md("## 5. DuckDB SQL Fuel Mix (on the same Arrow table)"),
@@ -437,10 +441,6 @@ def _(active_df, duckdb, mo):
             mo.md(fuel_note),
         ]
     )
-    if not mo.running_in_notebook():
-        print(f"power_plants_eda.py OK ({len(active_df):,} plants, {len(fuel_summary)} fuel types)")
-        print(fuel_summary.head(5))
-        print("Launch interactive app: pixi run app-eda  (or: marimo run apps/power_plants_eda.py)")
     return
 
 
