@@ -21,6 +21,7 @@ from .array import (
 from .bench import gpu_slug, save_benchmark_json, time_ms, time_stats_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
 from .runtime import Buffer, Device, DeviceInfo, Kernel, compile_kernel, sync_all_devices
+from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
 from .slang_rt import (
     BufferBinding,
     PushField,
@@ -29,6 +30,7 @@ from .slang_rt import (
     compile_source_inprocess,
     is_inprocess_slang_available,
 )
+from .torch_bridge import torch_slang_op
 
 try:
     __version__ = _pkg_version("pahoehoe")
@@ -71,7 +73,11 @@ __all__ = [
     "Kernel",
     "compile_kernel",
     "default_device",
+    "load_safetensors",
+    "read_safetensors_metadata",
+    "save_safetensors",
     "sync_all_devices",
+    "torch_slang_op",
     # Core Array creation
     "Array",
     "arange",

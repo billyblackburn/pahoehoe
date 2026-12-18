@@ -6,6 +6,7 @@ with validity bitmaps, offset layouts, nested/encoded types, verbatim extension 
 """
 
 from .column import Column
+from .geo import points_from_lon_lat, to_geoparquet, to_lonboard_layer
 from .interop import polars_batch_fn, polars_expr, register_duckdb_udf
 from .ops import (
     add,
@@ -72,10 +73,13 @@ __all__ = [
     "Column",
     "from_arrow",
     "from_numpy",
-    # Engine adapters (DuckDB Arrow UDF & Polars LazyFrame)
+    # Engine adapters (DuckDB Arrow UDF, Polars LazyFrame, GeoArrow/GeoParquet/Lonboard)
     "register_duckdb_udf",
     "polars_batch_fn",
     "polars_expr",
+    "points_from_lon_lat",
+    "to_geoparquet",
+    "to_lonboard_layer",
     # Types
     "bool_",
     "int8",

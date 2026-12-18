@@ -246,3 +246,196 @@ def test_feature_pipeline_sklearn_estimator_protocol(device):
     pipe.set_params(output_type="polars")
     out_pl = pipe.transform(test, device=device)
     assert isinstance(out_pl, pl.DataFrame)
+
+
+_TORCH_SLANG_SILU = """
+struct Params { uint n; };
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0, 0)]] StructuredBuffer<float> x_buf;
+[[vk::binding(1, 0)]] StructuredBuffer<float> dy_buf;
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> out_buf;
+
+[Differentiable]
+float silu(float v) { return v / (1.0f + exp(-v)); }
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void fwd(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < p.n) out_buf[i] = silu(x_buf[i]);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void bwd(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= p.n) return;
+    DifferentialPair<float> dp = diffPair(x_buf[i]);
+    bwd_diff(silu)(dp, dy_buf[i]);
+    out_buf[i] = dp.d;
+}
+"""
+
+
+def test_torch_slang_op_autograd_bridge_with_bwd_diff(device, monkeypatch):
+    """Verify pahoe.torch_slang_op wraps a [Differentiable] Slang shader via DLPack + autograd.Function."""
+    import sys
+    import types
+
+    k_fwd = pahoe.compile_kernel(_TORCH_SLANG_SILU, entry="fwd", device=device)
+    k_bwd = pahoe.compile_kernel(_TORCH_SLANG_SILU, entry="bwd", device=device)
+
+    def fwd_fn(x: pahoe.Array) -> pahoe.Array:
+        out = pahoe.zeros(x.shape, dtype=np.float32, device=device)
+        k_fwd(x_buf=x.buffer, dy_buf=x.buffer, out_buf=out.buffer, n=x.size)
+        return out
+
+    def bwd_fn(grad_out: pahoe.Array, x: pahoe.Array) -> pahoe.Array:
+        dx = pahoe.zeros(x.shape, dtype=np.float32, device=device)
+        k_bwd(x_buf=x.buffer, dy_buf=grad_out.buffer, out_buf=dx.buffer, n=x.size)
+        return dx
+
+    # Missing torch -> actionable ImportError
+    monkeypatch.setitem(sys.modules, "torch", None)
+    with pytest.raises(ImportError, match="pip install torch"):
+        pahoe.torch_slang_op(fwd_fn, bwd_fn, device=device)
+
+    # Lightweight torch + autograd.Function stub exercising real DLPack + Slang bwd_diff()
+    class _FakeTensor:
+        def __init__(self, arr: np.ndarray, *, grad_fn=None):
+            self._arr = np.ascontiguousarray(arr, dtype=np.float32)
+            self.device = "cpu"
+            self.dtype = np.float32
+            self.grad = None
+            self._grad_fn = grad_fn
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def contiguous(self):
+            return self
+
+        def to(self, *, device=None, dtype=None):
+            return _FakeTensor(self._arr.astype(dtype or self.dtype))
+
+        def __dlpack__(self, **kwargs):
+            return self._arr.__dlpack__(**kwargs)
+
+        def __dlpack_device__(self):
+            return self._arr.__dlpack_device__()
+
+    class _FakeCtx:
+        pass
+
+    class _FakeAutogradFunction:
+        @classmethod
+        def apply(cls, *args):
+            ctx = _FakeCtx()
+            out = cls.forward(ctx, *args)
+            out._grad_fn = (cls, ctx, args)
+            return out
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.autograd = types.SimpleNamespace(Function=_FakeAutogradFunction)
+    fake_torch.from_dlpack = lambda obj: _FakeTensor(np.from_dlpack(obj))
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    slang_silu = pahoe.torch_slang_op(fwd_fn, bwd_fn, device=device, name="SlangSiLU")
+    x_np = np.array([-2.0, -0.5, 0.0, 0.75, 2.5], dtype=np.float32)
+    dy_np = np.array([1.0, -0.5, 2.0, 0.25, -1.0], dtype=np.float32)
+    x_t = _FakeTensor(x_np)
+    y_t = slang_silu(x_t)
+
+    # Verify forward parity
+    sig = 1.0 / (1.0 + np.exp(-x_np))
+    ref_y = x_np * sig
+    np.testing.assert_allclose(y_t._arr, ref_y, rtol=1e-5, atol=1e-5)
+
+    # Verify backward parity via Slang bwd_diff()
+    fn_cls, ctx, _ = y_t._grad_fn
+    (dx_t,) = fn_cls.backward(ctx, _FakeTensor(dy_np))
+    ref_dx = dy_np * (sig * (1.0 + x_np * (1.0 - sig)))
+    np.testing.assert_allclose(dx_t._arr, ref_dx, rtol=1e-5, atol=1e-5)
+
+
+def test_geoarrow_geoparquet_and_lonboard_contract(device, tmp_path, monkeypatch):
+    """Verify GeoArrow point construction, GeoParquet 1.1.0 round-trip, and Lonboard handoff."""
+    import json
+    import sys
+    import types
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    lon = pl.Series("longitude", [-155.09, -122.33, None, 139.69])
+    lat = pl.Series("latitude", [19.72, 47.61, 35.0, 35.68])
+    geom = pa_gpu.points_from_lon_lat(lon, lat, crs="EPSG:4326", device=device)
+
+    assert geom.field.extension_name == "geoarrow.point"
+    assert "4326" in (geom.field.extension_metadata or "")
+    assert geom.null_count == 1
+
+    # Export GeoParquet 1.1.0 with geo schema metadata
+    tbl = pa.table({"city": ["Hilo", "Seattle", "NullIsland", "Tokyo"], "geometry": geom})
+    pq_path = pa_gpu.to_geoparquet(
+        tbl,
+        tmp_path / "cities.parquet",
+        geometry_col="geometry",
+        bbox=[-155.09, 19.72, 139.69, 47.61],
+    )
+    meta = pq.read_schema(pq_path).metadata
+    assert b"geo" in meta
+    geo_json = json.loads(meta[b"geo"].decode("utf-8"))
+    assert geo_json["version"] == "1.1.0"
+    assert geo_json["primary_column"] == "geometry"
+    assert geo_json["columns"]["geometry"]["bbox"] == [-155.09, 19.72, 139.69, 47.61]
+
+    # Lonboard optional-dep contract
+    captured: dict = {}
+    fake_lb = types.ModuleType("lonboard")
+
+    class _FakeLayer:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    fake_lb.ScatterplotLayer = _FakeLayer
+    monkeypatch.setitem(sys.modules, "lonboard", fake_lb)
+    pa_gpu.to_lonboard_layer(tbl, radius_min_pixels=2.5)
+    assert captured["table"].num_rows == 4
+    assert captured["radius_min_pixels"] == 2.5
+
+    monkeypatch.setitem(sys.modules, "lonboard", None)
+    with pytest.raises(ImportError, match="pip install lonboard"):
+        pa_gpu.to_lonboard_layer(tbl)
+
+
+def test_safetensors_roundtrip_gpu_arrays_and_metadata(device, tmp_path):
+    """Zero-dependency safetensors save/load round-trips float32, int32, bool GPU Arrays + metadata."""
+    weights = {
+        "w_q": pahoe.asarray(np.array([[1.25, -0.5], [0.75, 2.0]], dtype=np.float32), device=device),
+        "token_ids": pahoe.asarray(np.array([10, 20, 30, 42], dtype=np.int32), device=device),
+        "mask": pahoe.asarray(np.array([True, False, True], dtype=np.bool_), device=device),
+    }
+    st_path = pahoe.save_safetensors(
+        weights,
+        tmp_path / "model.safetensors",
+        metadata={"format": "pt", "source": "pahoehoe"},
+    )
+
+    meta = pahoe.read_safetensors_metadata(st_path)
+    assert meta["__metadata__"] == {"format": "pt", "source": "pahoehoe"}
+    assert meta["w_q"]["dtype"] == "F32"
+    assert meta["w_q"]["shape"] == [2, 2]
+    assert meta["token_ids"]["dtype"] == "I32"
+    assert meta["mask"]["dtype"] == "BOOL"
+
+    loaded = pahoe.load_safetensors(st_path, device=device)
+    assert set(loaded.keys()) == {"w_q", "token_ids", "mask"}
+    for k, orig in weights.items():
+        assert isinstance(loaded[k], pahoe.Array)
+        assert loaded[k].dtype == orig.dtype
+        assert loaded[k].shape == orig.shape
+        np.testing.assert_array_equal(loaded[k].to_numpy(), orig.to_numpy())
