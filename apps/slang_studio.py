@@ -166,6 +166,12 @@ def _(
             f"**Push:** `{refl.push_bytes} B`"
         )
         output = mo.vstack([img_html, status_md])
+        if not mo.running_in_notebook():
+            print(
+                f"slang_studio.py OK ({size}x{size}) | compile={compile_ms:.1f}ms, "
+                f"dispatch={dispatch_ms:.2f}ms, spv={spv_bytes}B"
+            )
+            print("Launch interactive app: pixi run app-slang  (or: marimo run apps/slang_studio.py)")
     output
     return
 

@@ -431,15 +431,10 @@ def _(active_df, duckdb, mo):
             mo.md(fuel_note),
         ]
     )
-
-
-@app.cell
-def _():
-    return
-
-
-@app.cell
-def _():
+    if not mo.running_in_notebook():
+        print(f"power_plants_eda.py OK ({len(active_df):,} plants, {len(fuel_summary)} fuel types)")
+        print(fuel_summary.head(5))
+        print("Launch interactive app: pixi run app-eda  (or: marimo run apps/power_plants_eda.py)")
     return
 
 

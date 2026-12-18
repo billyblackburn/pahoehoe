@@ -212,6 +212,9 @@ def _(gen_seed, max_tokens, mo, model, prompt_box, temperature, top_k):
         seed=int(gen_seed.value),
     )
     mo.callout(mo.md(f"```text\n{generated}\n```"), kind="neutral")
+    if not mo.running_in_notebook():
+        print(f"Mini-Llama ({model.num_parameters:,} params, step={model.step_num}) | sample:\n{generated}")
+        print("\nLaunch interactive app: pixi run app-llama  (or: marimo run apps/mini_llama.py)")
     return
 
 
