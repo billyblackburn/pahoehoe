@@ -157,8 +157,11 @@ Runnable plain-Python examples live in [`examples/`](examples/) and are executed
 | [`examples/quickstart.py`](examples/quickstart.py) | SHA-256 cached Slang→SPIR-V compilation, generic activation interfaces, tiled GEMM, and `[Differentiable]` `bwd_diff` parity. |
 | [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py) | Inverse design of a 2D Maxwell FDTD silicon-photonics beam splitter using Slang `bwd_diff`. |
 | [`examples/eda_power_plants.py`](examples/eda_power_plants.py) | Real-world WRI Global Power Plant dataset on Vulkan: Arrow/GeoArrow GPU EDA, era-drift comparison, and a custom Slang capacity-factor audit kernel. |
+| [`examples/mini_llama.py`](examples/mini_llama.py) | Zero-PyTorch 231K-param Mini-Llama (RMSNorm, RoPE, causal attention, `[Differentiable]` SwiGLU, GPU AdamW) trained and sampled on Vulkan. |
 
-Interactive reactive apps live in [`apps/`](apps/) powered by [**marimo**](https://marimo.io) (pure `.py` files, mobile-friendly App Preview, zero Jupyter JSON noise):
+Interactive reactive apps live in [`apps/`](apps/) powered by [**marimo**](https://marimo.io):
+
+> **Note:** Every file in `apps/` is **just plain, git-diffable, `ruff`-linted Python (`.py`)** — no Jupyter `.ipynb` JSON blobs, no hidden cell state, and no frontend build step. You can read them directly on GitHub, run them headless as ordinary scripts (`python apps/mini_llama.py`), edit them interactively (`marimo edit apps/mini_llama.py`), or serve them as a clean desktop/mobile web app (`marimo run apps/mini_llama.py`).
 
 | App | Launch command | What it covers |
 | --- | --- | --- |
