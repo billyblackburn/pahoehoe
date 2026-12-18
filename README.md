@@ -14,26 +14,9 @@
 
 `pahoehoe` is a **portable Vulkan + Slang GPU kernel layer** — not a new DataFrame or ML framework. It plugs underneath your existing tools via zero-copy **Arrow** and **Array API** contracts:
 
-```mermaid
-flowchart TD
-    FE["Polars · DuckDB · PyArrow · GeoArrow · NumPy"]
-    ABI["Arrow C Data Interface & Python Array API 2023.12"]
-    subgraph PAHOE["pahoehoe"]
-        direction TB
-        EDA["pahoe.eda & pahoe.features — Profiles, Drift & Leakage-Safe Pipelines"]
-        COL["pahoe.arrow — GPU Columns, Validity Bitmaps, Kleene & Offsets"]
-        ARR["pahoe.Array & nn — Tensors, GEMM, Attention & Live Slang"]
-    end
-    SLANG["Slang Compiler + Reflection + SHA-256 SPIR-V Cache"]
-    VK["Slim C11 Vulkan Runtime (libpahoe.so) — Zero CUDA"]
-    HW["AMD / Steam Deck · NVIDIA · Intel · CPU Lavapipe"]
-
-    FE --> ABI
-    ABI --> PAHOE
-    PAHOE --> SLANG
-    SLANG --> VK
-    VK --> HW
-```
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="pahoehoe architecture" width="540" />
+</p>
 
 Named after *pāhoehoe* — smooth, low-viscosity lava — `pahoehoe` replaces GLSL
 string templates and Python shader ASTs with:
