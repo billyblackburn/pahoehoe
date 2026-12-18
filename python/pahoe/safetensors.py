@@ -82,10 +82,15 @@ def save_safetensors(
     return out_path
 
 
+_MAX_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB safety cap per safetensors spec
+
+
 def _parse_header(raw_file: bytes) -> Tuple[Dict[str, Any], int]:
     if len(raw_file) < 8:
         raise ValueError("Invalid safetensors file: shorter than 8-byte header length prefix")
     (header_len,) = struct.unpack_from("<Q", raw_file, 0)
+    if header_len > _MAX_HEADER_BYTES:
+        raise ValueError(f"Invalid safetensors header length {header_len} exceeds 100 MiB safety limit")
     data_start = 8 + header_len
     if data_start > len(raw_file):
         raise ValueError(

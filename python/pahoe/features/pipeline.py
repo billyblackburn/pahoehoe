@@ -187,6 +187,7 @@ class FeaturePipeline:
         self._require_fitted()
         assert self.receipt is not None
         return _sanitize_json({
+            "output_type": self.output_type,
             "receipt": self.receipt.to_dict(),
             "steps": [s.state_dict() for s in self.steps],
         })
@@ -202,7 +203,7 @@ class FeaturePipeline:
             if kind not in TRANSFORMER_REGISTRY:
                 raise ValueError(f"Unknown Transformer kind {kind!r}; known: {sorted(TRANSFORMER_REGISTRY)}")
             steps.append(TRANSFORMER_REGISTRY[kind].from_state_dict(s_state))
-        pipe = cls(steps)
+        pipe = cls(steps, output_type=state.get("output_type", "pyarrow"))
         r = state["receipt"]
         pipe.receipt = FitReceipt(
             pahoehoe_version=r["pahoehoe_version"],

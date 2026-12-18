@@ -1,41 +1,49 @@
 # AGENTS.md — Operating Guide for `pahoehoe`
 
 This file is the canonical map of the `pahoehoe` repository for coding agents and human contributors.
+**Design philosophy:** 1 required dependency (`numpy`), maximum protocol-level pluggability (Arrow C Data Interface, Array API 2023.12, DLPack, `.safetensors`, and lazy optional adapters for DuckDB, Polars, PyTorch, scikit-learn, ArviZ, GeoParquet/Lonboard, and marimo).
 
 ## Verified Commands
 
 ```bash
-pixi install                # Install standalone toolchain (Slang 2026.14, Vulkan headers, Lavapipe, VVL, ruff, auditwheel)
-pixi run build              # Compile csrc/ -> build/libpahoe.so + build/libpahoe_slang.so
-pixi run install-editable   # Editable pip install (scikit-build-core, py3 wheel tag)
-pixi run lint               # ruff check python/ tests/ benchmarks/ examples/
-pixi run test-vvl           # Full pytest suite on local GPU + PAHOE_VALIDATION=1
-pixi run test-lavapipe      # Full pytest suite on Mesa Lavapipe + PAHOE_VALIDATION=1 + PAHOE_REQUIRE_VULKAN=1
+pixi install                 # Install standalone toolchain (Slang 2026.14, Vulkan headers, Lavapipe, VVL, ruff, auditwheel)
+pixi run build               # Compile csrc/ -> build/libpahoe.so + build/libpahoe_slang.so
+pixi run install-editable    # Editable pip install (scikit-build-core, py3 wheel tag)
+pixi run lint                # ruff check python/ tests/ benchmarks/ examples/
+pixi run marimo check apps/*.py  # Static DAG check of all reactive marimo apps
+pixi run test-vvl            # Full pytest suite on local GPU + PAHOE_VALIDATION=1
+pixi run test-lavapipe       # Full pytest suite on Mesa Lavapipe + PAHOE_VALIDATION=1 + PAHOE_REQUIRE_VULKAN=1
 pixi run pahoe doctor --json # Full end-to-end compile -> dispatch -> download health check
-pixi run wheel-repaired     # Build self-contained manylinux wheel via auditwheel (--exclude libvulkan.so.1)
-pixi run bench              # Run benchmarks and write benchmarks/results/<gpu>.json
+pixi run wheel-repaired      # Build self-contained manylinux wheel via auditwheel (--exclude libvulkan.so.1)
+pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>.json
 ```
 
 ## Repo Map
 
-- `csrc/` — Slim C11 Vulkan 1.2+ compute runtime (`pahoe_runtime.{h,c}`, `pahoe_bindings.h`) + C++17 in-process Slang compiler & reflection bridge (`pahoe_slang.{h,cpp}`).
+- `csrc/` — Slim C11 Vulkan 1.2+ compute runtime (`pahoe_runtime.{h,c}`, `pahoe_bindings.h`) with native `shaderFloat64`/`shaderInt64` + C++17 in-process Slang compiler & reflection bridge (`pahoe_slang.{h,cpp}`).
 - `shaders/` — Pure Slang compute modules (zero GLSL, zero Python shader ASTs):
   - `core/` — Reusable interfaces (`activations.slang`).
   - `array/` — Typed `pahoe.Array` & `pahoe.nn` kernels (`unary`, `binary`, `reduce`, `linalg`, `select`, `ml`, `typed_*`).
+  - `arrow/` — Arrow columnar validity/Kleene, 64-bit numeric, offset/hash, Welford/histogram EDA, and feature transform kernels (`validity`, `numeric`, `offsets`, `profile`, `features`).
+  - `nn/` — Pure Slang `mini_llama.slang` and parallel-chain `[Differentiable]` Bayesian HMC (`hmc.slang`).
   - `autodiff/` — `[Differentiable]` / `bwd_diff` neural field + GPU Adam kernels.
   - `domains/` — Physics & simulation kernels (`maxwell_fdtd_*`, `gray_scott`, `nbody`).
-- `python/pahoe/` — Thin Python package: `runtime.py`, `array.py`, `nn.py`, `cache.py`, `slang_rt.py`, `testing.py`, `bench.py`, `editor.py` (lazy), `magic.py`, `__main__.py`.
+- `python/pahoe/` — Thin Python package (only `numpy` required; everything else is lazy/optional):
+  - Core: `runtime.py`, `array.py` (Array API 2023.12 + DLPack), `nn.py`, `cache.py`, `slang_rt.py`, `testing.py`, `bench.py`, `__main__.py`.
+  - Pluggable interop: `safetensors.py` (zero-dep), `torch_bridge.py` (`torch_slang_op`), `arrow/interop.py` (`register_duckdb_udf`, `polars_expr`, `polars_batch_fn`), `arrow/geo.py` (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
+  - Higher-level modules: `arrow/`, `eda/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc` + `to_arviz()`), `mini_llama.py`, `editor.py` (lazy).
+- `apps/` — Reactive **marimo** Python apps (`slang_studio.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`) — runnable as both web apps (`marimo run`) and plain Python scripts (`python apps/<name>.py`).
 - `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`).
-- `tests/` — Fast pytest suite (~6 s) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
+- `tests/` — Fast pytest suite (~10 s, 64+ tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
 - `repros/` — Minimal standalone `.slang` reproducers for upstream `shader-slang/slang` issues.
 
 ## Hard Invariants (Do Not Break)
 
 1. **Strict Binding ABI:** Every kernel uses **descriptor set 0**, **contiguous SSBO bindings `0..N-1`** (`1 <= N <= 8`), and **push constants ≤ 128 bytes**. `load_slang_source` enforces this loudly.
 2. **Slang SPIR-V Flags:** Always emit SPIR-V directly with entry-point names preserved (`-emit-spirv-directly -fvk-use-entrypoint-name -O0`), because `spirv-opt` is not bundled and custom entry names require `VulkanUseEntryPointName`.
-3. **Wave-Size Portability:** Subgroup reductions (`WaveActiveSum`, `WaveActiveMax`, `WaveActiveMin`) **must** loop `for (uint k = lane; k < num_waves; k += wave_size)` and separate `smem_out` with a trailing barrier so they pass on both wave64/wave32 GPUs and Mesa Lavapipe (wave8).
-4. **Fail Loudly:** Unknown kwargs, missing push-constant fields, closed buffers, cross-device buffers, and missing entry points must raise clear errors (never silently zero or drop).
-5. **Headless Cleanliness:** Never eagerly import `PIL`, `ipywidgets`, or `IPython` at top-level `import pahoe`.
+3. **Wave-Size Portability:** Subgroup reductions (`WaveActiveSum`, `WaveActiveMax`, `WaveActiveMin`) **must** loop `for (uint k = lane; k < num_waves; k += wave_size)` (and guard `WaveGetLaneCount()` when using 32/64-lane fast paths) so they pass on NVIDIA warp32 (Blackwell), AMD wave64/wave32 (RDNA2), and Mesa Lavapipe (wave8).
+4. **Fail Loudly:** Unknown kwargs, missing push-constant fields, closed buffers, cross-device buffers, missing geometry/input columns, and missing entry points must raise clear errors (never silently zero or drop).
+5. **Minimal Dependency Footprint:** Never add required dependencies beyond `numpy`. Never eagerly import `PIL`, `marimo`, `torch`, `arviz`, `lonboard`, `polars`, `duckdb`, or `pyarrow` at top-level `import pahoe`.
 
 ## Recipe: Add a New Slang Kernel + Test
 

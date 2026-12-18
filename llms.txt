@@ -1,7 +1,7 @@
 # pahoehoe (`import pahoe`) — Concise API & Recipe Reference
 
-> Slang-first Vulkan compute runtime for Python. Zero CUDA, zero PyTorch, zero `struct.pack`.
-> Runs on AMD/Steam Deck, Intel, NVIDIA, and headless CPU Mesa Lavapipe.
+> Pluggable Slang-first Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
+> Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
 
 ## Install & Health Check
 ```bash
@@ -36,22 +36,41 @@ saxpy(x=x, y=y, out=out, a=3.0)
 pahoe.testing.assert_allclose(out, np.full(4096, 5.0, np.float32))
 ```
 
-## Recipe 2: Typed GPU Arrays (`float32`, `int32`, `bool`) & `pahoe.nn`
+## Recipe 2: Plug Inline Into DuckDB SQL, Polars LazyFrames, PyTorch, & ArviZ
 ```python
 import pahoe
+from pahoe import arrow as pa_gpu
 
-x = pahoe.asarray([[1.0, 2.0, 3.0, 4.0]])
-probs = pahoe.nn.softmax(x)                      # subgroup WaveActiveMax/WaveActiveSum
-idx = probs.argmax(axis=-1)                      # int32 pahoe.Array
-mask = probs > 0.2                               # bool pahoe.Array
-attn = pahoe.nn.fused_attention(q, k, v, causal=True)  # online-softmax, zero NxM VRAM
+# 1. DuckDB SQL inline GPU Arrow UDF (preserves NULLs via GPU validity bitmaps)
+pa_gpu.register_duckdb_udf(con, "gpu_div", lambda a, b: pa_gpu.div(a, b), ["DOUBLE", "DOUBLE"], "DOUBLE")
+
+# 2. Polars LazyFrame inline GPU expression
+lf.with_columns(pa_gpu.polars_expr(gpu_fn, "a", "b", return_dtype=pl.Float64).alias("out"))
+
+# 3. Drop-in PyTorch autograd.Function backed by Slang bwd_diff() via DLPack
+slang_op = pahoe.torch_slang_op(fwd_fn, bwd_fn)
+
+# 4. Parallel-chain GPU Bayesian HMC -> ArviZ InferenceData
+res = pahoe.mcmc.sample_hmc("linear_regression", x=x, y=y, n_chains=256, n_draws=160)
+idata = res.to_arviz()
+
+# 5. Zero-dependency .safetensors & DLPack tensor handoff
+pahoe.save_safetensors({"w": w_gpu}, "weights.safetensors")
+w_gpu = pahoe.load_safetensors("weights.safetensors")["w"]
+w_np = np.from_dlpack(w_gpu)
 ```
 
 ## Core API Surface
 - `pahoe.Device(index=0)` — `.info()`, `.sync()`, `.trim_pool()`, `.buffer(shape, dtype)`, `.from_numpy(arr)`, `.load_slang(...)`, `.load_slang_source(...)`, `Device.count()`
-- `pahoe.compile_kernel(source, entry=None, device=None)` — cached in-process Slang compile + auto-grid `Kernel`
-- `Kernel.describe()` — reflected signature (`buffers`, `push_fields`, `[numthreads(...)]`)
-- `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`), `float32`/`int32`/`bool`, `+ - * / ** @`, 4D broadcast, `where`, slicing, `concat`, `stack`, `permute_dims`, `sum`/`prod`/`mean`/`max`/`min`/`var`/`std`/`all`/`any`/`argmax`
-- `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention`
+- `pahoe.compile_kernel(source, entry=None, device=None)` — cached in-process Slang compile + auto-grid `Kernel` + `.describe()`
+- `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`, `isdtype`, `astype`, `result_type`, `finfo`, `iinfo`) + DLPack (`__dlpack__`, `pahoe.from_dlpack`), `float32`/`int32`/`bool`
+- `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention` (tiled online-softmax, zero NxM VRAM)
+- `pahoe.arrow` — Zero-copy Arrow C Data Interface GPU `Column`, Kleene 3-valued logic, `register_duckdb_udf`, `polars_expr`, `polars_batch_fn`, `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`
+- `pahoe.eda` — `profile(df)` (GPU Welford stats, histograms, GeoArrow bbox/CRS, SHA-256 receipts) & `compare(base, cur)` (PSI/drift)
+- `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
+- `pahoe.mcmc` — `sample_hmc(...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
+- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW)
+- `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors`, `read_safetensors_metadata`
+- `pahoe.torch_slang_op` — Optional `torch.autograd.Function` wrapper over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
-- `pahoe.live_editor()` — interactive Jupyter Slang widget (`%%slang`, `// @slider(min, max, default)`)
+- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`)

@@ -169,6 +169,10 @@ def to_lonboard_layer(
 
     if hasattr(table, "to_arrow"):
         table = table.to_arrow()
+    if hasattr(table, "column_names") and geometry_col not in table.column_names:
+        raise KeyError(
+            f"Geometry column {geometry_col!r} not found in table columns {table.column_names}"
+        )
     kwargs: Dict[str, Any] = {
         "table": table,
         "radius_min_pixels": radius_min_pixels,

@@ -22,8 +22,10 @@ jobs:
           pixi-version: latest
           cache: true
 
-      - name: Lint Python sources with ruff
-        run: pixi run lint
+      - name: Lint Python sources and check marimo apps
+        run: |
+          pixi run lint
+          pixi run marimo check apps/*.py
 
       - name: Build C/C++ runtime and install editable
         run: |
@@ -79,6 +81,9 @@ jobs:
           out = pahoe.zeros((4,))
           k(a=x.reshape(4), b=out, s=3.0)
           np.testing.assert_allclose(out.to_numpy(), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
+          np.testing.assert_allclose(np.from_dlpack(out), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
+          st = pahoe.save_safetensors({"out": out}, "smoke.safetensors")
+          np.testing.assert_allclose(pahoe.load_safetensors(st)["out"].to_numpy(), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
           print("Zero-pixi clean-venv wheel smoke test PASSED!")
           '
           rm -rf "$TMPV"
