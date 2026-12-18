@@ -1,0 +1,650 @@
+"""Zero-PyTorch Mini-Llama (RMSNorm + RoPE + Causal Attention + SwiGLU + AdamW) on Vulkan.
+
+Every forward pass, backward pass, and AdamW update runs on Vulkan via Slang
+(`shaders/nn/mini_llama.slang` + `pahoe.Array` tiled GEMM). Zero CUDA, zero PyTorch.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .array import Array, asarray, default_device, permute_dims, zeros
+from .cache import shader_path
+from .runtime import Device
+
+_LLAMA_SHADER = "nn/mini_llama.slang"
+
+
+def _grid1d(n: int, block: int = 256) -> Tuple[int, int, int]:
+    return (max(1, (n + block - 1) // block), 1, 1)
+
+
+def _push(
+    p0: int = 0,
+    p1: int = 0,
+    p2: int = 0,
+    p3: int = 0,
+    f0: float = 0.0,
+    f1: float = 0.0,
+    f2: float = 0.0,
+    f3: float = 0.0,
+) -> bytes:
+    return struct.pack("<IIIIffff", int(p0), int(p1), int(p2), int(p3), float(f0), float(f1), float(f2), float(f3))
+
+
+# ---------------------------------------------------------------------------
+# Built-in compact corpora (recognizable structure, fast convergence on Deck)
+# ---------------------------------------------------------------------------
+
+BUILTIN_CORPORA: Dict[str, str] = {
+    "Shakespeare Sonnets": (
+        "From fairest creatures we desire increase,\n"
+        "That thereby beauty's rose might never die,\n"
+        "But as the riper should by time decease,\n"
+        "His tender heir might bear his memory:\n"
+        "But thou, contracted to thine own bright eyes,\n"
+        "Feed'st thy light's flame with self-substantial fuel,\n"
+        "Making a famine where abundance lies,\n"
+        "Thyself thy foe, to thy sweet self too cruel.\n\n"
+        "Shall I compare thee to a summer's day?\n"
+        "Thou art more lovely and more temperate:\n"
+        "Rough winds do shake the darling buds of May,\n"
+        "And summer's lease hath all too short a date:\n"
+        "Sometime too hot the eye of heaven shines,\n"
+        "And often is his gold complexion dimm'd;\n"
+        "And every fair from fair sometime declines,\n"
+        "By chance, or nature's changing course untrimm'd;\n"
+        "But thy eternal summer shall not fade,\n"
+        "Nor lose possession of that fair thou ow'st,\n"
+        "Nor shall Death brag thou wander'st in his shade,\n"
+        "When in eternal lines to time thou grow'st:\n"
+        "So long as men can breathe, or eyes can see,\n"
+        "So long lives this, and this gives life to thee.\n\n"
+        "When in disgrace with fortune and men's eyes,\n"
+        "I all alone beweep my outcast state,\n"
+        "And trouble deaf heaven with my bootless cries,\n"
+        "And look upon myself, and curse my fate,\n"
+        "Wishing me like to one more rich in hope,\n"
+        "Featur'd like him, like him with friends possess'd,\n"
+        "Desiring this man's art, and that man's scope,\n"
+        "With what I most enjoy contented least;\n"
+        "Yet in these thoughts myself almost despising,\n"
+        "Haply I think on thee, and then my state,\n"
+        "Like to the lark at break of day arising\n"
+        "From sullen earth, sings hymns at heaven's gate;\n"
+        "For thy sweet love remember'd such wealth brings\n"
+        "That then I scorn to change my state with kings.\n\n"
+        "Let me not to the marriage of true minds\n"
+        "Admit impediments. Love is not love\n"
+        "Which alters when it alteration finds,\n"
+        "Or bends with the remover to remove:\n"
+        "O, no! it is an ever-fixed mark,\n"
+        "That looks on tempests and is never shaken;\n"
+        "It is the star to every wandering bark,\n"
+        "Whose worth's unknown, although his height be taken.\n"
+        "Love's not Time's fool, though rosy lips and cheeks\n"
+        "Within his bending sickle's compass come;\n"
+        "Love alters not with his brief hours and weeks,\n"
+        "But bears it out even to the edge of doom.\n"
+        "If this be error and upon me prov'd,\n"
+        "I never writ, nor no man ever lov'd.\n\n"
+    )
+    * 4,
+    "Volcano & Vulkan Lore": (
+        "Pahoehoe is smooth, ropy basaltic lava that flows swiftly across volcanic plains.\n"
+        "When magma rises beneath Kilauea, low viscosity lets glowing rivers weave gentle coils.\n"
+        "In Vulkan compute, clean Slang kernels flow like pahoehoe across every GPU vendor.\n"
+        "Typed buffers, rotary embeddings, and differentiable SwiGLU layers train without CUDA.\n"
+        "Each threadgroup reduces rows in shared memory, portable across wave64 and wave8.\n"
+        "Arrow columns carry validity bitmaps and extension metadata without silent casts.\n"
+        "Reactive marimo apps turn GPU shaders and data pipelines into live notebooks.\n"
+        "From steam vents on the Big Island to SPIR-V pipelines on the Steam Deck, smooth flow wins.\n\n"
+    )
+    * 10,
+    "Slang & Python Code": (
+        "def rmsnorm(x, gamma, eps=1e-5):\n"
+        "    inv = rsqrt(mean(x * x) + eps)\n"
+        "    return x * inv * gamma\n\n"
+        "[Differentiable]\n"
+        "float swiglu(float g, float u) {\n"
+        "    float s = 1.0f / (1.0f + exp(-g));\n"
+        "    return (g * s) * u;\n"
+        "}\n\n"
+        "def attention(q, k, v):\n"
+        "    scores = matmul(q, k.T) * inv_sqrt_d\n"
+        "    probs = causal_softmax(scores)\n"
+        "    return matmul(probs, v)\n\n"
+    )
+    * 12,
+}
+
+
+# ---------------------------------------------------------------------------
+# Tokenizer & Config
+# ---------------------------------------------------------------------------
+
+class CharTokenizer:
+    """Deterministic character-level tokenizer."""
+
+    def __init__(self, chars: List[str]):
+        self.itos: List[str] = list(chars)
+        self.stoi: Dict[str, int] = {ch: i for i, ch in enumerate(self.itos)}
+
+    @classmethod
+    def from_text(cls, text: str) -> "CharTokenizer":
+        chars = sorted(set(text))
+        if not chars:
+            raise ValueError("Cannot build tokenizer from empty text")
+        return cls(chars)
+
+    @property
+    def vocab_size(self) -> int:
+        return len(self.itos)
+
+    def encode(self, text: str) -> np.ndarray:
+        return np.array([self.stoi[ch] for ch in text if ch in self.stoi], dtype=np.int32)
+
+    def decode(self, ids: Any) -> str:
+        return "".join(self.itos[int(i)] for i in ids if 0 <= int(i) < len(self.itos))
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"chars": self.itos}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "CharTokenizer":
+        return cls(d["chars"])
+
+
+@dataclass
+class MiniLlamaConfig:
+    vocab_size: int
+    d_model: int = 96
+    n_heads: int = 4
+    n_layers: int = 2
+    d_ff: int = 256
+    seq_len: int = 64
+    rope_base: float = 10000.0
+    rms_eps: float = 1e-5
+
+    def __post_init__(self) -> None:
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})")
+        if (self.d_model // self.n_heads) % 2 != 0:
+            raise ValueError("head_dim (d_model // n_heads) must be even for RoPE")
+
+    @property
+    def head_dim(self) -> int:
+        return self.d_model // self.n_heads
+
+
+@dataclass
+class TrainResult:
+    losses: List[float]
+    elapsed_s: float
+    tokens_per_sec: float
+    step_count: int
+
+    @property
+    def final_loss(self) -> float:
+        return self.losses[-1] if self.losses else float("nan")
+
+
+# ---------------------------------------------------------------------------
+# Mini-Llama GPU Model
+# ---------------------------------------------------------------------------
+
+class MiniLlama:
+    """Trainable Llama-style Transformer running 100% on Vulkan via Slang."""
+
+    def __init__(
+        self,
+        config: MiniLlamaConfig,
+        tokenizer: CharTokenizer,
+        *,
+        seed: int = 42,
+        device: Optional[Device] = None,
+    ):
+        self.config = config
+        self.tokenizer = tokenizer
+        self.device = device or default_device()
+        self.step_num = 0
+        self.loss_history: List[float] = []
+
+        rng = np.random.default_rng(int(seed))
+        D = config.d_model
+        F = config.d_ff
+        V = config.vocab_size
+        scale = 0.06
+        proj_scale = scale / math.sqrt(2.0 * config.n_layers)
+
+        def _p(shape: Tuple[int, ...], s: float = scale) -> Array:
+            return asarray(rng.normal(0.0, s, size=shape).astype(np.float32), device=self.device)
+
+        def _ones(shape: Tuple[int, ...]) -> Array:
+            return asarray(np.ones(shape, dtype=np.float32), device=self.device)
+
+        self.params: Dict[str, Array] = {
+            "tok_emb": _p((V, D), 0.08),
+            "rms_f": _ones((D,)),
+            "lm_head": _p((D, V), scale),
+        }
+        for i in range(config.n_layers):
+            self.params[f"l{i}.rms1"] = _ones((D,))
+            self.params[f"l{i}.wq"] = _p((D, D), scale)
+            self.params[f"l{i}.wk"] = _p((D, D), scale)
+            self.params[f"l{i}.wv"] = _p((D, D), scale)
+            self.params[f"l{i}.wo"] = _p((D, D), proj_scale)
+            self.params[f"l{i}.rms2"] = _ones((D,))
+            self.params[f"l{i}.w_gate"] = _p((D, F), scale)
+            self.params[f"l{i}.w_up"] = _p((D, F), scale)
+            self.params[f"l{i}.w_down"] = _p((F, D), proj_scale)
+
+        self.opt_m: Dict[str, Array] = {k: zeros(v.shape, device=self.device) for k, v in self.params.items()}
+        self.opt_v: Dict[str, Array] = {k: zeros(v.shape, device=self.device) for k, v in self.params.items()}
+        self._grads: Dict[str, Array] = {}
+
+    @property
+    def num_parameters(self) -> int:
+        return sum(p.size for p in self.params.values())
+
+    # ---- Low-level Slang kernel helpers ----
+
+    def _k(self, entry: str, num_buffers: int) -> Any:
+        return self.device.cached_kernel(
+            shader_path(_LLAMA_SHADER), entry=entry, num_buffers=num_buffers, push_bytes=32
+        )
+
+    def _embed_fwd(self, tok_buf: Array, emb_w: Array, n_tok: int, D: int) -> Array:
+        out = zeros((n_tok, D), device=self.device)
+        self._k("embed_fwd", 3).dispatch([tok_buf.buffer, emb_w.buffer, out.buffer], _grid1d(n_tok * D), push=_push(n_tok, D))
+        return out
+
+    def _embed_bwd(self, tok_buf: Array, grad_out: Array, n_tok: int, D: int, V: int) -> Array:
+        grad_w = zeros((V, D), device=self.device)
+        self._k("embed_bwd", 3).dispatch(
+            [tok_buf.buffer, grad_out.buffer, grad_w.buffer], _grid1d(V * D), push=_push(n_tok, D, V)
+        )
+        return grad_w
+
+    def _rmsnorm_fwd(self, x: Array, gamma: Array) -> Tuple[Array, Array]:
+        rows, D = x.shape
+        out = zeros((rows, D), device=self.device)
+        inv = zeros((rows,), device=self.device)
+        self._k("rmsnorm_fwd", 4).dispatch(
+            [x.buffer, gamma.buffer, out.buffer, inv.buffer], (rows, 1, 1), push=_push(rows, D, f0=self.config.rms_eps)
+        )
+        return out, inv
+
+    def _rmsnorm_bwd(self, x: Array, gamma: Array, dy: Array, inv: Array) -> Tuple[Array, Array]:
+        rows, D = x.shape
+        dx = zeros((rows, D), device=self.device)
+        dg = zeros((D,), device=self.device)
+        self._k("rmsnorm_bwd_dx", 5).dispatch(
+            [x.buffer, gamma.buffer, dy.buffer, inv.buffer, dx.buffer], (rows, 1, 1), push=_push(rows, D)
+        )
+        self._k("rmsnorm_bwd_dg", 4).dispatch(
+            [x.buffer, dy.buffer, inv.buffer, dg.buffer], _grid1d(D), push=_push(rows, D)
+        )
+        return dx, dg
+
+    def _rope(self, x: Array, B: int, H: int, T: int, HD: int, *, backward: bool = False) -> Array:
+        out = zeros(x.shape, device=self.device)
+        total_pairs = B * H * T * (HD // 2)
+        self._k("rope_apply", 2).dispatch(
+            [x.buffer, out.buffer],
+            _grid1d(total_pairs),
+            push=_push(B * H, T, HD, 1 if backward else 0, f0=self.config.rope_base),
+        )
+        return out
+
+    def _swiglu_fwd(self, g: Array, u: Array) -> Array:
+        out = zeros(g.shape, device=self.device)
+        self._k("swiglu_fwd", 3).dispatch([g.buffer, u.buffer, out.buffer], _grid1d(g.size), push=_push(g.size))
+        return out
+
+    def _swiglu_bwd(self, g: Array, u: Array, dy: Array) -> Tuple[Array, Array]:
+        dg = zeros(g.shape, device=self.device)
+        du = zeros(u.shape, device=self.device)
+        self._k("swiglu_bwd", 5).dispatch(
+            [g.buffer, u.buffer, dy.buffer, dg.buffer, du.buffer], _grid1d(g.size), push=_push(g.size)
+        )
+        return dg, du
+
+    def _causal_softmax_fwd(self, scores: Array, BH: int, T: int, scale: float) -> Array:
+        probs = zeros(scores.shape, device=self.device)
+        self._k("causal_softmax_fwd", 2).dispatch(
+            [scores.buffer, probs.buffer], (BH * T, 1, 1), push=_push(BH, T, f0=scale)
+        )
+        return probs
+
+    def _causal_softmax_bwd(self, probs: Array, dprobs: Array, BH: int, T: int, scale: float) -> Array:
+        dscores = zeros(probs.shape, device=self.device)
+        self._k("causal_softmax_bwd", 3).dispatch(
+            [probs.buffer, dprobs.buffer, dscores.buffer], (BH * T, 1, 1), push=_push(BH, T, f0=scale)
+        )
+        return dscores
+
+    # ---- Forward pass (with optional activation cache for backward) ----
+
+    def forward(self, tokens: np.ndarray, *, save_cache: bool = False) -> Tuple[Array, Optional[Dict[str, Any]]]:
+        """Forward pass: `tokens` of shape `(B, T)` int32 -> logits `(B*T, V)` float32 on GPU."""
+        B, T = tokens.shape
+        N = B * T
+        D = self.config.d_model
+        H = self.config.n_heads
+        HD = self.config.head_dim
+        BH = B * H
+        scale = 1.0 / math.sqrt(float(HD))
+
+        tok_gpu = asarray(tokens.reshape(N).astype(np.int32), device=self.device)
+        x = self._embed_fwd(tok_gpu, self.params["tok_emb"], N, D)
+
+        layer_caches: List[Dict[str, Any]] = []
+        for i in range(self.config.n_layers):
+            # 1. Pre-RMSNorm + QKV projections
+            x_norm1, inv1 = self._rmsnorm_fwd(x, self.params[f"l{i}.rms1"])
+            q_flat = x_norm1 @ self.params[f"l{i}.wq"]
+            k_flat = x_norm1 @ self.params[f"l{i}.wk"]
+            v_flat = x_norm1 @ self.params[f"l{i}.wv"]
+
+            # Reshape [B, T, H, HD] -> [B, H, T, HD] -> [BH, T, HD]
+            q_h = permute_dims(q_flat.reshape(B, T, H, HD), (0, 2, 1, 3)).reshape(BH, T, HD)
+            k_h = permute_dims(k_flat.reshape(B, T, H, HD), (0, 2, 1, 3)).reshape(BH, T, HD)
+            v_h = permute_dims(v_flat.reshape(B, T, H, HD), (0, 2, 1, 3)).reshape(BH, T, HD)
+
+            # RoPE on Q and K
+            q_r = self._rope(q_h, B, H, T, HD, backward=False)
+            k_r = self._rope(k_h, B, H, T, HD, backward=False)
+
+            # Batched causal attention: scores [BH, T, T] = q_r @ k_r^T
+            scores = q_r @ permute_dims(k_r, (0, 2, 1))
+            probs = self._causal_softmax_fwd(scores, BH, T, scale)
+            attn_h = probs @ v_h  # [BH, T, HD]
+
+            # Merge heads: [B, H, T, HD] -> [B, T, H, HD] -> [N, D]
+            attn_cat = permute_dims(attn_h.reshape(B, H, T, HD), (0, 2, 1, 3)).reshape(N, D)
+            attn_out = attn_cat @ self.params[f"l{i}.wo"]
+            x1 = x + attn_out
+
+            # 2. Pre-RMSNorm + SwiGLU MLP
+            x_norm2, inv2 = self._rmsnorm_fwd(x1, self.params[f"l{i}.rms2"])
+            gate = x_norm2 @ self.params[f"l{i}.w_gate"]
+            up = x_norm2 @ self.params[f"l{i}.w_up"]
+            sw = self._swiglu_fwd(gate, up)
+            mlp_out = sw @ self.params[f"l{i}.w_down"]
+            x_next = x1 + mlp_out
+
+            if save_cache:
+                layer_caches.append(
+                    {
+                        "x": x,
+                        "x_norm1": x_norm1,
+                        "inv1": inv1,
+                        "q_r": q_r,
+                        "k_r": k_r,
+                        "v_h": v_h,
+                        "probs": probs,
+                        "attn_cat": attn_cat,
+                        "x1": x1,
+                        "x_norm2": x_norm2,
+                        "inv2": inv2,
+                        "gate": gate,
+                        "up": up,
+                        "sw": sw,
+                    }
+                )
+            x = x_next
+
+        x_final, inv_f = self._rmsnorm_fwd(x, self.params["rms_f"])
+        logits = x_final @ self.params["lm_head"]
+
+        cache = None
+        if save_cache:
+            cache = {
+                "B": B,
+                "T": T,
+                "tok_gpu": tok_gpu,
+                "layers": layer_caches,
+                "x_pre_final": x,
+                "x_final": x_final,
+                "inv_f": inv_f,
+            }
+        return logits, cache
+
+    # ---- Full GPU Forward + Backward ----
+
+    def forward_backward(self, tokens: np.ndarray, targets: np.ndarray) -> float:
+        """Compute cross-entropy loss and populate GPU gradients for every parameter."""
+        logits, cache = self.forward(tokens, save_cache=True)
+        assert cache is not None
+        B, T = cache["B"], cache["T"]
+        N = B * T
+        D = self.config.d_model
+        H = self.config.n_heads
+        HD = self.config.head_dim
+        V = self.config.vocab_size
+        BH = B * H
+        scale = 1.0 / math.sqrt(float(HD))
+
+        tgt_gpu = asarray(targets.reshape(N).astype(np.int32), device=self.device)
+        losses = zeros((N,), device=self.device)
+        dlogits = zeros((N, V), device=self.device)
+        self._k("cross_entropy_fwd_bwd", 4).dispatch(
+            [logits.buffer, tgt_gpu.buffer, losses.buffer, dlogits.buffer], (N, 1, 1), push=_push(N, V)
+        )
+
+        grads: Dict[str, Array] = {}
+        # LM head backward
+        grads["lm_head"] = cache["x_final"].T @ dlogits
+        dx_final = dlogits @ self.params["lm_head"].T
+        dx, grads["rms_f"] = self._rmsnorm_bwd(
+            cache["x_pre_final"], self.params["rms_f"], dx_final, cache["inv_f"]
+        )
+
+        # Backprop through Transformer blocks in reverse
+        for i in range(self.config.n_layers - 1, -1, -1):
+            lc = cache["layers"][i]
+
+            # MLP backward: x_next = x1 + sw @ w_down
+            grads[f"l{i}.w_down"] = lc["sw"].T @ dx
+            dsw = dx @ self.params[f"l{i}.w_down"].T
+            dgate, dup = self._swiglu_bwd(lc["gate"], lc["up"], dsw)
+            grads[f"l{i}.w_gate"] = lc["x_norm2"].T @ dgate
+            grads[f"l{i}.w_up"] = lc["x_norm2"].T @ dup
+            dx_norm2 = (dgate @ self.params[f"l{i}.w_gate"].T) + (dup @ self.params[f"l{i}.w_up"].T)
+            dx1_branch, grads[f"l{i}.rms2"] = self._rmsnorm_bwd(
+                lc["x1"], self.params[f"l{i}.rms2"], dx_norm2, lc["inv2"]
+            )
+            dx1 = dx + dx1_branch
+
+            # Attention backward: x1 = x + attn_cat @ wo
+            grads[f"l{i}.wo"] = lc["attn_cat"].T @ dx1
+            dattn_cat = dx1 @ self.params[f"l{i}.wo"].T
+            dattn_h = permute_dims(dattn_cat.reshape(B, T, H, HD), (0, 2, 1, 3)).reshape(BH, T, HD)
+
+            dprobs = dattn_h @ permute_dims(lc["v_h"], (0, 2, 1))  # [BH, T, T]
+            dv_h = permute_dims(lc["probs"], (0, 2, 1)) @ dattn_h  # [BH, T, HD]
+            dscores = self._causal_softmax_bwd(lc["probs"], dprobs, BH, T, scale)
+
+            dq_r = dscores @ lc["k_r"]  # [BH, T, HD]
+            dk_r = permute_dims(dscores, (0, 2, 1)) @ lc["q_r"]  # [BH, T, HD]
+
+            dq_h = self._rope(dq_r, B, H, T, HD, backward=True)
+            dk_h = self._rope(dk_r, B, H, T, HD, backward=True)
+
+            dq_flat = permute_dims(dq_h.reshape(B, H, T, HD), (0, 2, 1, 3)).reshape(N, D)
+            dk_flat = permute_dims(dk_h.reshape(B, H, T, HD), (0, 2, 1, 3)).reshape(N, D)
+            dv_flat = permute_dims(dv_h.reshape(B, H, T, HD), (0, 2, 1, 3)).reshape(N, D)
+
+            grads[f"l{i}.wq"] = lc["x_norm1"].T @ dq_flat
+            grads[f"l{i}.wk"] = lc["x_norm1"].T @ dk_flat
+            grads[f"l{i}.wv"] = lc["x_norm1"].T @ dv_flat
+
+            dx_norm1 = (
+                (dq_flat @ self.params[f"l{i}.wq"].T)
+                + (dk_flat @ self.params[f"l{i}.wk"].T)
+                + (dv_flat @ self.params[f"l{i}.wv"].T)
+            )
+            dx_branch, grads[f"l{i}.rms1"] = self._rmsnorm_bwd(
+                lc["x"], self.params[f"l{i}.rms1"], dx_norm1, lc["inv1"]
+            )
+            dx = dx1 + dx_branch
+
+        # Embedding backward
+        grads["tok_emb"] = self._embed_bwd(cache["tok_gpu"], dx, N, D, V)
+        self._grads = grads
+
+        return float(np.mean(losses.to_numpy()))
+
+    def step_adamw(
+        self,
+        lr: float = 3e-3,
+        *,
+        beta1: float = 0.9,
+        beta2: float = 0.95,
+        eps: float = 1e-8,
+        weight_decay: float = 0.01,
+    ) -> None:
+        """Apply fused GPU AdamW update across all parameters."""
+        self.step_num += 1
+        bc1 = 1.0 - (beta1 ** self.step_num)
+        bc2 = 1.0 - (beta2 ** self.step_num)
+        aux = asarray(np.array([eps, bc1, bc2, 0.0], dtype=np.float32), device=self.device)
+        kern = self._k("adamw_step", 5)
+        for name, param in self.params.items():
+            grad = self._grads[name]
+            # Do not decay 1D RMSNorm gain vectors
+            wd = 0.0 if param.ndim < 2 else weight_decay
+            kern.dispatch(
+                [param.buffer, grad.buffer, self.opt_m[name].buffer, self.opt_v[name].buffer, aux.buffer],
+                _grid1d(param.size),
+                push=_push(param.size, f0=lr, f1=beta1, f2=beta2, f3=wd),
+            )
+
+    def train(
+        self,
+        text: str,
+        *,
+        steps: int = 200,
+        batch_size: int = 16,
+        lr: float = 3e-3,
+        seed: int = 42,
+        callback: Optional[Callable[[int, float], None]] = None,
+    ) -> TrainResult:
+        """Train Mini-Llama on `text` for `steps` optimizer steps with cosine LR decay."""
+        data = self.tokenizer.encode(text)
+        T = self.config.seq_len
+        if len(data) <= T + 1:
+            raise ValueError(f"Training text too short ({len(data)} tokens) for seq_len={T}")
+
+        rng = np.random.default_rng(int(seed) + self.step_num)
+        max_start = len(data) - T - 1
+        losses: List[float] = []
+        t0 = time.perf_counter()
+
+        for s in range(int(steps)):
+            starts = rng.integers(0, max_start, size=int(batch_size))
+            x_batch = np.stack([data[i : i + T] for i in starts], axis=0)
+            y_batch = np.stack([data[i + 1 : i + T + 1] for i in starts], axis=0)
+
+            loss = self.forward_backward(x_batch, y_batch)
+            # Cosine decay down to 15% of peak lr
+            frac = s / max(int(steps) - 1, 1)
+            cur_lr = lr * (0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * frac)))
+            self.step_adamw(lr=cur_lr)
+
+            losses.append(loss)
+            self.loss_history.append(loss)
+            if callback is not None:
+                callback(s + 1, loss)
+
+        elapsed = time.perf_counter() - t0
+        total_tokens = int(steps) * int(batch_size) * T
+        return TrainResult(
+            losses=losses,
+            elapsed_s=elapsed,
+            tokens_per_sec=total_tokens / max(elapsed, 1e-6),
+            step_count=self.step_num,
+        )
+
+    def generate(
+        self,
+        prompt: str = "",
+        *,
+        max_new_tokens: int = 120,
+        temperature: float = 0.8,
+        top_k: int = 20,
+        seed: int = 42,
+    ) -> str:
+        """Autoregressively sample text on Vulkan GPU with temperature + top-k filtering."""
+        rng = np.random.default_rng(int(seed))
+        ids = self.tokenizer.encode(prompt).tolist() if prompt else []
+        if not ids:
+            ids = [0]
+
+        T = self.config.seq_len
+        for _ in range(int(max_new_tokens)):
+            ctx = np.array([ids[-T:]], dtype=np.int32)
+            logits_gpu, _ = self.forward(ctx, save_cache=False)
+            last_logits = logits_gpu.to_numpy()[-1].astype(np.float64)
+
+            temp = max(float(temperature), 1e-4)
+            scaled = last_logits / temp
+            if top_k > 0 and top_k < len(scaled):
+                top_idx = np.argpartition(scaled, -top_k)[-top_k:]
+                mask = np.full_like(scaled, -1e30)
+                mask[top_idx] = scaled[top_idx]
+                scaled = mask
+
+            scaled -= np.max(scaled)
+            probs = np.exp(scaled)
+            probs /= np.sum(probs)
+            next_id = int(rng.choice(len(probs), p=probs))
+            ids.append(next_id)
+
+        return self.tokenizer.decode(ids)
+
+    # ---- Checkpoint Save / Load ----
+
+    def save_checkpoint(self, path: str | Path) -> Path:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload: Dict[str, Any] = {
+            "__meta__": np.array(
+                [
+                    json.dumps(
+                        {
+                            "config": asdict(self.config),
+                            "tokenizer": self.tokenizer.to_dict(),
+                            "step_num": self.step_num,
+                            "loss_history": self.loss_history,
+                        }
+                    )
+                ]
+            )
+        }
+        for k, v in self.params.items():
+            payload[f"p::{k}"] = v.to_numpy()
+        np.savez(p, **payload)
+        return p
+
+    @classmethod
+    def load_checkpoint(cls, path: str | Path, *, device: Optional[Device] = None) -> "MiniLlama":
+        z = np.load(Path(path), allow_pickle=False)
+        meta = json.loads(str(z["__meta__"][0]))
+        cfg = MiniLlamaConfig(**meta["config"])
+        tok = CharTokenizer.from_dict(meta["tokenizer"])
+        model = cls(cfg, tok, device=device)
+        model.step_num = int(meta.get("step_num", 0))
+        model.loss_history = [float(x) for x in meta.get("loss_history", [])]
+        for k in list(model.params.keys()):
+            model.params[k] = asarray(z[f"p::{k}"].astype(np.float32), device=model.device)
+        return model

@@ -40,5 +40,6 @@ test-lavapipe = "bash -c 'LVP_ICD=$(ls \"$CONDA_PREFIX/share/vulkan/icd.d\"/lvp_
 bench = "python benchmarks/run.py"
 app-eda = "marimo edit apps/power_plants_eda.py"
 app-slang = "marimo edit apps/slang_studio.py"
+app-llama = "marimo edit apps/mini_llama.py"
 wheel = "python -m build --wheel --no-isolation"
 wheel-repaired = "bash -c 'rm -rf dist wheelhouse && python -m build --wheel --no-isolation && LD_LIBRARY_PATH=\"$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}\" auditwheel repair --exclude libvulkan.so.1 -w wheelhouse dist/*.whl'"

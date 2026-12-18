@@ -164,3 +164,4 @@ Interactive reactive apps live in [`apps/`](apps/) powered by [**marimo**](https
 | --- | --- | --- |
 | [`apps/power_plants_eda.py`](apps/power_plants_eda.py) | `pixi run app-eda` | Interactive GPU EDA, era-drift sliders, custom Slang capacity-factor audit, leakage-safe `pahoe.features` pipeline + JSON `FitReceipt`, and DuckDB fuel mix. |
 | [`apps/slang_studio.py`](apps/slang_studio.py) | `pixi run app-slang` | Live Slang compute shader editor with in-process compilation, reflected `// @slider(...)` controls, and 4 GPU presets (including `[Differentiable]` `bwd_diff`). |
+| [`apps/mini_llama.py`](apps/mini_llama.py) | `pixi run app-llama` | Zero-PyTorch Mini-Llama (RMSNorm, RoPE, causal attention, `[Differentiable]` SwiGLU, GPU AdamW) trained live on Vulkan with checkpoint save/load and live sampling. |
