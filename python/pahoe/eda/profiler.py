@@ -432,36 +432,49 @@ def _profile_column(col: Column, *, num_bins: int = 16, top_k: int = 5) -> Colum
     )
 
 
+def _column_to_float64_nan(col: Column) -> np.ndarray:
+    """Fast vectorized conversion of a numeric GPU Column to float64 with nulls as NaN."""
+    if col.length == 0 or col.values is None:
+        return np.empty((0,), dtype=np.float64)
+    np_dtype = col.dtype.numpy_dtype
+    raw = col.values.to_numpy()[: col.length]
+    vals = np.asarray(raw, dtype=np_dtype).astype(np.float64, copy=True)
+    if col.validity is not None:
+        from ..arrow.cdata import unpack_bool_array
+
+        n_words = (col.length + 31) // 32
+        vbytes = col.validity.to_bytes(n_words * 4)
+        valid_mask = unpack_bool_array(vbytes, col.length)
+        vals[~valid_mask] = np.nan
+    return vals
+
+
 def _compute_correlations(cols: List[Tuple[str, Column]]) -> Dict[str, Dict[str, float]]:
     """Compute pairwise Pearson correlations across numeric columns (ignoring null/NaN pairs)."""
     num_vecs: List[Tuple[str, np.ndarray]] = []
     for name, col in cols:
         if col.dtype.name in _GPU_NUMERIC_SUFFIX and col.length > 1:
-            vals = np.array(
-                [np.nan if v is None else float(v) for v in col.to_list()],
-                dtype=np.float64,
-            )
-            num_vecs.append((name, vals))
+            num_vecs.append((name, _column_to_float64_nan(col)))
     if len(num_vecs) < 2:
         return {}
 
     corr: Dict[str, Dict[str, float]] = {name: {} for name, _ in num_vecs}
     for i, (ni, vi) in enumerate(num_vecs):
         corr[ni][ni] = 1.0
+        fi = np.isfinite(vi)
         for j in range(i + 1, len(num_vecs)):
             nj, vj = num_vecs[j]
-            mask = np.isfinite(vi) & np.isfinite(vj)
-            if int(mask.sum()) < 2:
+            mask = fi & np.isfinite(vj)
+            cnt = int(mask.sum())
+            if cnt < 2:
                 r = float("nan")
             else:
                 xi = vi[mask]
                 xj = vj[mask]
-                si = float(np.std(xi))
-                sj = float(np.std(xj))
-                if si == 0.0 or sj == 0.0:
-                    r = float("nan")
-                else:
-                    r = float(np.corrcoef(xi, xj)[0, 1])
+                dx = xi - xi.mean()
+                dy = xj - xj.mean()
+                denom = float(np.sqrt(np.dot(dx, dx) * np.dot(dy, dy)))
+                r = float(np.dot(dx, dy) / denom) if denom > 0.0 else float("nan")
             corr[ni][nj] = r
             corr[nj][ni] = r
     return corr

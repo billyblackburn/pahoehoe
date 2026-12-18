@@ -1,14 +1,14 @@
 {
   "schema_version": 2,
-  "timestamp_utc": "2026-12-17T14:09:40+00:00",
-  "git_commit": "de4b1fe64ab72404c6817f6de8c61db74b4a7621",
+  "timestamp_utc": "2026-12-18T20:20:25+00:00",
+  "git_commit": "eeeecf2667d6c11c7f3324269617b4368b9365a8",
   "git_dirty": true,
   "device": "AMD Custom GPU 0405 (RADV VANGOGH)",
-  "vulkan_api": "1.4.354",
+  "vulkan_api": "1.4.350",
   "driver_name": "radv",
-  "driver_info": "Mesa 26.2.8",
-  "driver_version": 109060104,
-  "driver_version_hex": "0x06802008",
+  "driver_info": "Mesa 26.2.0-devel (git-794b26a23d)",
+  "driver_version": 109056099,
+  "driver_version_hex": "0x06801063",
   "vendor_id": 4098,
   "device_id": 5695,
   "vendor_id_hex": "0x1002",
@@ -20,7 +20,7 @@
   "pahoe_version": "0.1.0a1",
   "python_version": "3.12.16",
   "numpy_version": "2.5.5",
-  "platform": "Linux-7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed-x86_64-with-glibc2.44",
+  "platform": "Linux-7.2.15-valve1-nofrl2-1-neptune-72-g6733856ed39d-x86_64-with-glibc2.43",
   "timing_method": {
     "clock": "time.perf_counter",
     "sync": "sync_all_devices() (pahoe_flush) after every call",
@@ -28,29 +28,29 @@
   },
   "axpby_silu_1M": {
     "n": 1048576,
-    "gpu_ms": 0.276,
-    "cpu_ms": 8.687,
-    "speedup": 31.44,
-    "gb_s": 45.5,
+    "gpu_ms": 0.265,
+    "cpu_ms": 7.011,
+    "speedup": 26.42,
+    "gb_s": 47.4,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.2437,
-          "median": 0.2763,
-          "p95": 0.4604,
-          "max": 0.4994
+          "min": 0.2539,
+          "median": 0.2654,
+          "p95": 0.3192,
+          "max": 0.3203
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 8.4641,
-          "median": 8.6872,
-          "p95": 8.7683,
-          "max": 8.7746
+          "min": 6.9069,
+          "median": 7.011,
+          "p95": 7.1805,
+          "max": 7.2043
         }
       }
     }
@@ -61,29 +61,29 @@
       512,
       512
     ],
-    "gpu_ms": 0.627,
-    "cpu_ms": 1.195,
-    "speedup": 1.91,
-    "gflops": 428.1,
+    "gpu_ms": 0.598,
+    "cpu_ms": 1.299,
+    "speedup": 2.17,
+    "gflops": 448.9,
     "timing": {
       "gpu": {
         "warmup": 8,
         "repeats": 15,
         "ms": {
-          "min": 0.5669,
-          "median": 0.6271,
-          "p95": 0.7869,
-          "max": 0.829
+          "min": 0.5729,
+          "median": 0.598,
+          "p95": 0.6388,
+          "max": 0.6422
         }
       },
       "cpu": {
         "warmup": 3,
         "repeats": 10,
         "ms": {
-          "min": 1.1201,
-          "median": 1.1949,
-          "p95": 2.2313,
-          "max": 2.5214
+          "min": 1.272,
+          "median": 1.2991,
+          "p95": 1.4609,
+          "max": 1.461
         }
       }
     }
@@ -94,46 +94,79 @@
       1024,
       1024
     ],
-    "gpu_ms": 3.49,
-    "cpu_ms": 10.087,
-    "speedup": 2.89,
-    "gflops": 615.3,
+    "gpu_ms": 3.456,
+    "cpu_ms": 8.761,
+    "speedup": 2.54,
+    "gflops": 621.4,
     "timing": {
       "gpu": {
         "warmup": 8,
         "repeats": 15,
         "ms": {
-          "min": 3.3767,
-          "median": 3.4903,
-          "p95": 3.671,
-          "max": 3.6933
+          "min": 3.3229,
+          "median": 3.4557,
+          "p95": 5.9919,
+          "max": 7.9222
         }
       },
       "cpu": {
         "warmup": 3,
         "repeats": 10,
         "ms": {
-          "min": 8.7634,
-          "median": 10.0868,
-          "p95": 10.6097,
-          "max": 10.6499
+          "min": 8.5509,
+          "median": 8.7612,
+          "p95": 10.7945,
+          "max": 10.9471
+        }
+      }
+    }
+  },
+  "matmul_2048": {
+    "shape": [
+      2048,
+      2048,
+      2048
+    ],
+    "gpu_ms": 24.788,
+    "cpu_ms": 64.084,
+    "speedup": 2.59,
+    "gflops": 693.1,
+    "timing": {
+      "gpu": {
+        "warmup": 5,
+        "repeats": 10,
+        "ms": {
+          "min": 24.6289,
+          "median": 24.7879,
+          "p95": 25.1401,
+          "max": 25.1585
+        }
+      },
+      "cpu": {
+        "warmup": 2,
+        "repeats": 5,
+        "ms": {
+          "min": 63.3029,
+          "median": 64.0837,
+          "p95": 68.6714,
+          "max": 69.7668
         }
       }
     }
   },
   "silu_mse_bwd_1M": {
     "n": 1048576,
-    "gpu_ms": 0.687,
-    "gb_s": 48.9,
+    "gpu_ms": 0.68,
+    "gb_s": 49.3,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.6368,
-          "median": 0.6869,
-          "p95": 0.8165,
-          "max": 0.8587
+          "min": 0.603,
+          "median": 0.6802,
+          "p95": 0.9893,
+          "max": 1.0098
         }
       }
     }
@@ -143,28 +176,28 @@
       1024,
       512
     ],
-    "gpu_ms": 0.292,
-    "cpu_ms": 2.747,
-    "speedup": 9.4,
+    "gpu_ms": 0.19,
+    "cpu_ms": 2.798,
+    "speedup": 14.7,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.2781,
-          "median": 0.2922,
-          "p95": 0.3139,
-          "max": 0.3183
+          "min": 0.1764,
+          "median": 0.1904,
+          "p95": 0.2562,
+          "max": 0.2666
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 2.5653,
-          "median": 2.7467,
-          "p95": 2.9786,
-          "max": 2.9964
+          "min": 2.7094,
+          "median": 2.798,
+          "p95": 3.181,
+          "max": 3.2468
         }
       }
     }
@@ -174,28 +207,28 @@
       1024,
       512
     ],
-    "gpu_ms": 0.364,
-    "cpu_ms": 1.187,
-    "speedup": 3.26,
+    "gpu_ms": 0.266,
+    "cpu_ms": 1.049,
+    "speedup": 3.94,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.2436,
-          "median": 0.364,
-          "p95": 0.4492,
-          "max": 0.4768
+          "min": 0.2598,
+          "median": 0.2661,
+          "p95": 0.3695,
+          "max": 0.3717
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 1.036,
-          "median": 1.1868,
-          "p95": 1.5347,
-          "max": 1.6433
+          "min": 1.0063,
+          "median": 1.0492,
+          "p95": 1.4369,
+          "max": 1.6218
         }
       }
     }
@@ -208,30 +241,38 @@
       64
     ],
     "causal": true,
-    "gpu_ms": 2.001,
-    "cpu_ms": 9.794,
-    "speedup": 4.89,
+    "gpu_ms": 1.041,
+    "cpu_ms": 8.57,
+    "speedup": 8.23,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 1.9124,
-          "median": 2.0009,
-          "p95": 2.1519,
-          "max": 2.1919
+          "min": 0.9442,
+          "median": 1.0409,
+          "p95": 1.2369,
+          "max": 1.2625
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 9.2903,
-          "median": 9.7938,
-          "p95": 10.8346,
-          "max": 10.8596
+          "min": 8.173,
+          "median": 8.5697,
+          "p95": 9.3544,
+          "max": 9.4213
         }
       }
     }
+  },
+  "hmc_40k": {
+    "n_chains": 256,
+    "n_draws": 160,
+    "total_draws": 40960,
+    "gpu_ms": 43.86,
+    "draws_per_sec": 933879.1,
+    "accept_rate": 0.9375
   }
 }

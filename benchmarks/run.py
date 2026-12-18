@@ -125,18 +125,18 @@ def main() -> None:
             "timing": timing,
         }
 
-        # 2. 128-thread 8x4 float4-LDS GEMM (512x512 & 1024x1024)
-        for dim in (512, 1024):
+        # 2. 128-thread 8x4 float4-LDS GEMM (512, 1024, 2048)
+        for dim in (512, 1024, 2048):
             A = rng.normal(size=(dim, dim)).astype(np.float32)
             B = rng.normal(size=(dim, dim)).astype(np.float32)
             pA, pB = pahoe.asarray(A, device=dev), pahoe.asarray(B, device=dev)
             gemm_gpu_ms, gemm_cpu_ms, timing = _time_pair(
                 lambda: pA @ pB,
                 lambda: A @ B,
-                gpu_warmup=8,
-                gpu_repeats=15,
-                cpu_warmup=3,
-                cpu_repeats=10,
+                gpu_warmup=5 if dim >= 2048 else 8,
+                gpu_repeats=10 if dim >= 2048 else 15,
+                cpu_warmup=2 if dim >= 2048 else 3,
+                cpu_repeats=5 if dim >= 2048 else 10,
             )
             gflops = (2.0 * dim * dim * dim) / (gemm_gpu_ms * 1e-3) / 1e9
             results[f"matmul_{dim}"] = {
@@ -234,6 +234,30 @@ def main() -> None:
             "timing": timing,
         }
 
+        # 7. Parallel-chain Bayesian HMC (256 chains x 160 draws = 40,960 draws, Slang bwd_diff)
+        hmc_x = rng.uniform(-2.0, 2.0, size=60).astype(np.float32)
+        hmc_y = (2.2 * hmc_x - 0.7 + rng.normal(0.0, 0.45, size=60)).astype(np.float32)
+        hmc_res = pahoe.mcmc.sample_hmc(
+            "linear_regression",
+            x=hmc_x,
+            y=hmc_y,
+            n_chains=256,
+            n_warmup=150,
+            n_draws=160,
+            step_size=0.04,
+            n_leapfrog=10,
+            seed=42,
+            device=dev,
+        )
+        results["hmc_40k"] = {
+            "n_chains": 256,
+            "n_draws": 160,
+            "total_draws": 256 * 160,
+            "gpu_ms": round(hmc_res.elapsed_ms, 3),
+            "draws_per_sec": round(hmc_res.draws_per_sec, 1),
+            "accept_rate": round(hmc_res.accept_rate, 4),
+        }
+
     out = Path(__file__).resolve().parent / "results" / f"{pahoe.gpu_slug(results['device'])}.json"
     pahoe.save_benchmark_json(out, results)
     print(f"Saved {out}")
@@ -241,10 +265,12 @@ def main() -> None:
         "axpby_silu_1M",
         "matmul_512",
         "matmul_1024",
+        "matmul_2048",
         "silu_mse_bwd_1M",
         "softmax_1024x512",
         "rmsnorm_1024x512",
         "fused_attention_4h_256x64",
+        "hmc_40k",
     ):
         print(f"  {key}: {results[key]}")
 

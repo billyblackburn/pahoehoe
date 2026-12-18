@@ -93,7 +93,7 @@ def fused_attention(
     out_buf = dev.buffer(q.shape, np.float32)
     kern = dev.cached_kernel("array/ml.slang", entry="fused_attention", num_buffers=4, push_bytes=24)
     push = struct.pack("<IIIIfI", BH, N, M, D, sc, 1 if causal else 0)
-    kern.dispatch([q.buffer, k.buffer, v.buffer, out_buf], (N, BH, 1), push=push)
+    kern.dispatch([q.buffer, k.buffer, v.buffer, out_buf], ((N + 3) // 4, BH, 1), push=push)
     return Array(out_buf, q.shape)
 
 
