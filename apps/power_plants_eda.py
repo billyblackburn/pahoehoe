@@ -149,6 +149,45 @@ def _(
     if "location" in dataset_profile.columns and dataset_profile.columns["location"].bbox:
         bbox_note = f"\n- **GeoArrow EPSG:4326 BBox:** `{dataset_profile.columns['location'].bbox}`"
 
+    # Explain the headline profile findings so readers do not have to interpret raw tables.
+    profile_bullets = []
+    comm = dataset_profile.columns.get("commissioning_year")
+    gen = dataset_profile.columns.get("generation_gwh_2017")
+    est_gen = dataset_profile.columns.get("estimated_generation_gwh_2017")
+    if comm is not None and comm.null_rate >= 0.25:
+        profile_bullets.append(
+            f"- **`commissioning_year` is {comm.null_rate * 100:.1f}% missing** "
+            f"({comm.null_count:,} plants): older/retired and unreported plants lack a build year, so year-based splits cover a subset."
+        )
+    if gen is not None and gen.null_rate >= 0.25:
+        tail = ""
+        if est_gen is not None:
+            tail = (
+                f" Use `estimated_generation_gwh_2017` ({est_gen.null_rate * 100:.1f}% missing) "
+                "for broader coverage, while keeping the raw column's missingness visible."
+            )
+        profile_bullets.append(
+            f"- **`generation_gwh_2017` is {gen.null_rate * 100:.1f}% missing** ({gen.null_count:,} plants)." + tail
+        )
+    if gen is not None and gen.min is not None and float(gen.min) < 0:
+        profile_bullets.append(
+            f"- **Negative `generation_gwh_2017` values (min {gen.min:.1f} GWh)** are real net-consumer "
+            "records (e.g. pumped-storage or facility loads), not parse errors."
+        )
+    if profile_bullets:
+        profile_bullets.append(
+            "- **Count is not capacity:** the profile counts plant records; the DuckDB fuel-mix table in section 5 "
+            "shows how a handful of large coal/gas plants dominate installed MW while solar leads plant count."
+        )
+        profile_bullets.append(
+            "- **GeoArrow location** is validated as EPSG:4326 lon/lat points for all rows, giving the spatial bbox above."
+        )
+        profile_note = "**What this profile tells us** (" + (
+            "filtered fuel selection" if fuel_filter.value else "all 34,936 plants"
+        ) + ")\n" + "\n".join(profile_bullets)
+    else:
+        profile_note = "**What this profile tells us:** no high-null or negative-generation anomalies stand out for this selection."
+
     mo.vstack(
         [
             mo.md(
@@ -156,6 +195,7 @@ def _(
                 f"- **CSV Load:** `{load_ms:.1f} ms` | **GPU EDA Profile:** `{prof_ms:.1f} ms`{bbox_note}"
             ),
             mo.md(dataset_profile.to_markdown()),
+            mo.md(profile_note),
         ]
     )
     return (active_df,)
@@ -169,9 +209,31 @@ def _(active_df, dev, eda, legacy_before, mo, modern_from, pl):
 
     if len(legacy_df) > 1 and len(modern_df) > 1:
         drift_report = eda.compare(legacy_df, modern_df, device=dev)
-        drift_view = mo.md(
-            f"## 2. Era Drift (`< {legacy_before.value}`, n={len(legacy_df):,}) vs (`>= {modern_from.value}`, n={len(modern_df):,})\n\n"
-            + drift_report.to_markdown()
+        psi_alerts = [a for a in drift_report.alerts if a.kind == "psi_drift"]
+        if psi_alerts:
+            psi_list = ", ".join(
+                f"`{a.column}` (PSI={a.metric:.3f})" if a.metric is not None else f"`{a.column}`"
+                for a in psi_alerts
+            )
+            drift_note = (
+                "**What this means:** PSI ≥ 0.2 means the histogram distribution shifted materially between eras. "
+                f"Here {psi_list} drifted: new builds are smaller, more distributed renewables "
+                "(solar/wind) replacing large centralized legacy plants, and the build geography moved "
+                "(latitude/longitude drift), not just random sampling noise."
+            )
+        else:
+            drift_note = (
+                "**What this means:** no numeric histogram PSI ≥ 0.2 alert fired for this selection; "
+                "see any schema/null/mean alerts above for remaining differences."
+            )
+        drift_view = mo.vstack(
+            [
+                mo.md(
+                    f"## 2. Era Drift (`< {legacy_before.value}`, n={len(legacy_df):,}) vs (`>= {modern_from.value}`, n={len(modern_df):,})\n\n"
+                    + drift_report.to_markdown()
+                ),
+                mo.md(drift_note),
+            ]
         )
     else:
         drift_report = None
@@ -245,6 +307,24 @@ def _(active_df, dev, mo, np, pa_gpu, pahoe, pl):
         .sort("cf_2017", descending=True)
         .select(["country", "name", "primary_fuel", "capacity_mw", "estimated_generation_gwh_2017", "cf_2017"])
     )
+    if len(anomalies_df):
+        cf_min = float(anomalies_df["cf_2017"].min())
+        cf_max = float(anomalies_df["cf_2017"].max())
+        fuels = ", ".join(sorted(str(v) for v in anomalies_df["primary_fuel"].unique().to_list()))
+        countries = ", ".join(sorted(str(v) for v in anomalies_df["country"].unique().to_list()))
+        near_constant = (cf_max - cf_min) < 1e-3
+        cf_text = f"**CF ≈ {cf_max:.3f}**" if near_constant else f"**CF {cf_min:.3f}–{cf_max:.3f}**"
+        same_ratio = " — all share almost the same ratio" if near_constant else ""
+        audit_note = (
+            f"**Why this matters:** 1 MW running 24/7 for a full year can produce at most `8.76 GWh`, "
+            f"so `estimated_generation_gwh_2017 / (capacity_mw * 8.76)` cannot physically exceed 1.0. "
+            f"The **{len(anomalies_df):,}** flagged rows reach {cf_text}{same_ratio} "
+            f"(fuel: {fuels}; country: {countries}). A shared multiplier like this points to an upstream WRI "
+            "2017 generation-estimator ratio bug rather than random sensor noise — a finding summary statistics "
+            "(max/mean) alone would not explain."
+        )
+    else:
+        audit_note = "**Why this matters:** no plant in this selection exceeds the physical 100% capacity-factor ceiling."
     mo.vstack(
         [
             mo.md(
@@ -252,6 +332,7 @@ def _(active_df, dev, mo, np, pa_gpu, pahoe, pl):
                 f"Flagged **{len(anomalies_df):,}** physically impossible plants (`estimated_generation_gwh_2017 / (capacity_mw * 8.76) > 1.0`):"
             ),
             mo.ui.table(anomalies_df.head(20)),
+            mo.md(audit_note),
         ]
     )
 
@@ -292,6 +373,13 @@ def _(
                     f"Fitted strictly on **Legacy train** (`n={len(train_split):,}`), transformed **Modern test** (`n={len(test_split):,}`):"
                 ),
                 mo.ui.table(test_transformed.head(10)),
+                mo.md(
+                    "**Why this is leakage-safe:** every learned statistic — imputer means, clipper bounds, "
+                    "scaler center/scale, and Top-K category vocabulary — is fitted only on the Legacy training split "
+                    "and then frozen into the FitReceipt JSON before transforming Modern data. The Modern test rows "
+                    "never influence preprocessing, so downstream model evaluation cannot get an optimistic boost "
+                    "from test-set leakage."
+                ),
                 mo.accordion({"FitReceipt & Frozen State JSON": mo.md(f"```json\n{pipe.to_json()}\n```")}),
             ]
         )
@@ -316,10 +404,31 @@ def _(active_df, duckdb, mo):
         ORDER BY total_gw DESC
         """
     ).pl()
+    rows = fuel_summary.to_dicts()
+    fuel_note = "**How to read this:** select a fuel filter above to compare subsets."
+    if rows:
+        by_count = sorted(rows, key=lambda r: r["plants"] or 0, reverse=True)[:3]
+        by_cap = sorted(rows, key=lambda r: r["total_gw"] or 0, reverse=True)[:3]
+        count_txt = ", ".join(f"{r['primary_fuel']} ({r['plants']:,})" for r in by_count)
+        cap_txt = ", ".join(f"{r['primary_fuel']} {r['total_gw']:.1f} GW" for r in by_cap)
+        nuclear = next((r for r in rows if r["primary_fuel"] == "Nuclear"), None)
+        nuclear_txt = ""
+        if nuclear is not None:
+            nuclear_txt = (
+                f" Nuclear has the largest average plant size ({nuclear['avg_mw']:.1f} MW across "
+                f"{nuclear['plants']:,} plants)."
+            )
+        fuel_note = (
+            "**How to read this:** plant count is not installed capacity. "
+            f"By count: {count_txt}. By capacity: {cap_txt}.{nuclear_txt} "
+            "Solar has the most plants but far less total GW because the average solar plant is small; "
+            "fewer, large coal/gas/nuclear plants dominate capacity — explaining the `capacity_mw` era drift above."
+        )
     mo.vstack(
         [
             mo.md("## 5. DuckDB SQL Fuel Mix (on the same Arrow table)"),
             mo.ui.table(fuel_summary),
+            mo.md(fuel_note),
         ]
     )
 

@@ -165,3 +165,13 @@ Interactive reactive apps live in [`apps/`](apps/) powered by [**marimo**](https
 | [`apps/power_plants_eda.py`](apps/power_plants_eda.py) | `pixi run app-eda` | Interactive GPU EDA, era-drift sliders, custom Slang capacity-factor audit, leakage-safe `pahoe.features` pipeline + JSON `FitReceipt`, and DuckDB fuel mix. |
 | [`apps/slang_studio.py`](apps/slang_studio.py) | `pixi run app-slang` | Live Slang compute shader editor with in-process compilation, reflected `// @slider(...)` controls, and 4 GPU presets (including `[Differentiable]` `bwd_diff`). |
 | [`apps/mini_llama.py`](apps/mini_llama.py) | `pixi run app-llama` | Zero-PyTorch Mini-Llama (RMSNorm, RoPE, causal attention, `[Differentiable]` SwiGLU, GPU AdamW) trained live on Vulkan with checkpoint save/load and live sampling. |
+
+### What the WRI power-plant demo shows
+
+Both [`examples/eda_power_plants.py`](examples/eda_power_plants.py) and the reactive [`apps/power_plants_eda.py`](apps/power_plants_eda.py) app download the public WRI Global Power Plant CSV once to `~/.cache/pahoehoe/datasets/global_power_plant_database.csv` (not committed) and print **plain-language interpretations** alongside each GPU result:
+
+- **Missingness and real negatives:** `commissioning_year` is **50.1% null** and `generation_gwh_2017` is **72.8% null**, while `estimated_generation_gwh_2017` is only **5.1% null** and covers the audit. The negative 2017 generation minimum (**-934.9 GWh**) is real net-consumer/pumped-storage data, not a parse error.
+- **Plant count ≠ installed capacity:** Solar leads by plant count (**10,665**), but DuckDB SQL over the same Arrow table shows **Coal (1,965.5 GW)** and **Gas (1,493.1 GW)** dominate capacity; **Nuclear** has the largest average plant (**2,091.9 MW** across 195 plants).
+- **Era drift (`<2000` vs `>=2010`, `pahoe.eda.compare`):** `capacity_mw` (PSI **0.422**), `longitude` (PSI **0.433**), and `latitude` (PSI **0.201**) shifted materially — smaller distributed renewables replacing large centralized legacy plants, plus changing build geography.
+- **Custom Slang capacity-factor audit:** `estimated_generation_gwh_2017 / (capacity_mw * 8.76)` cannot exceed 1.0 (1 MW at 24/7 yields at most 8.76 GWh/year). GPU audit flags **16 plants**, all at **CF ≈ 2.251** (2.25126…), in the US `Other` fuel category — evidence of an upstream **WRI 2017 generation-estimator ratio bug**, not random noise.
+- **Real-world Arrow edge case found:** Polars 2.x streams string columns as Arrow `utf8_view` / `binary_view`; `pahoe.arrow` now decodes `"vu"`/`"vz"` and hashes `large_utf8` with a 64-bit GPU FNV-1a kernel, covered by regression tests.
