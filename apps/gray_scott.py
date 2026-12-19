@@ -268,6 +268,12 @@ def _(info, mo):
         **`{info.name}`** (`{info.driver_name}`) — zero extra dependencies. Drag `f`, `k`, `Du`,
         and `Dv` to cross sharp phase boundaries in real time; presets just jump the sliders to
         classic coral / mitosis / maze / soliton / chaos regimes without resetting the field.
+
+        **How the controls shape the picture:**
+        - **Feed `f` / Kill `k`** select the reaction regime on the Gray-Scott phase map; small moves morph spots, dividing cells, coral branches, mazes, and chaos. Presets jump to known `(f, k)` points while leaving your current field evolving.
+        - **Diffusion `Du` / `Dv`** set how far the two chemicals spread; lower values give finer, sharper structures while higher values spread material and coarsen features. `V` is the autocatalyst shown in the colormap (defaults keep `Dv < Du`).
+        - **Substeps / frame** sets simulation speed (higher = faster pattern growth); **Grid** trades resolution/detail for GPU cost; **Colormap** changes only the visualization of `V` concentration, not the dynamics.
+        - **Seed buttons** place fresh `V` nuclei: **Random Drops** = many scattered growth centers, **Ring** = circular expanding front, **Center Block** = one compact square seed, **Reset** = default random-drop seed.
         """
     )
     return
