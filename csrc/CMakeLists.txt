@@ -30,11 +30,11 @@ set_target_properties(pahoe PROPERTIES
 # Optional in-process Slang compiler + reflection bridge (libslang-compiler.so)
 find_library(SLANG_COMPILER_LIB
     NAMES slang-compiler slang
-    HINTS "$ENV{CONDA_PREFIX}/lib" /usr/lib/x86_64-linux-gnu /usr/lib
+    HINTS "$ENV{SLANG_ROOT}/lib" "$ENV{CONDA_PREFIX}/lib" /usr/lib/x86_64-linux-gnu /usr/lib
 )
 find_path(SLANG_INCLUDE_DIR
     NAMES slang.h
-    HINTS "$ENV{CONDA_PREFIX}/include" /usr/include
+    HINTS "$ENV{SLANG_ROOT}/include" "$ENV{CONDA_PREFIX}/include" /usr/include
 )
 if(SLANG_COMPILER_LIB AND SLANG_INCLUDE_DIR)
     add_library(pahoe_slang SHARED pahoe_slang.cpp)

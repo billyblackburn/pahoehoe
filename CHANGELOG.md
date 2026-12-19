@@ -2,13 +2,17 @@
 
 All notable changes to `pahoehoe` are documented here.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-19
+
+### Changed
+- **Portable `manylinux_2_24_x86_64` PyPI wheel (`.github/workflows/release.yml`, `csrc/CMakeLists.txt`):** release wheels now bundle upstream Slang `2026.24.2` (`glibc-2.28` build, max `GLIBC_2.17` / `GLIBCXX_3.4.22`, zero extra shared-library deps), dropping the wheel floor from `manylinux_2_39_x86_64` to **`manylinux_2_24_x86_64`** so `pip install pahoehoe` works out of the box on Ubuntu 20.04 / 22.04 / 24.04, Debian 10+, Rocky/RHEL 8+, Fedora, Arch, and SteamOS. Added `SLANG_ROOT` search hints to `csrc/CMakeLists.txt`.
 
 ### Added
-- **Shared live MJPEG stream helper & simulation marimo apps (`apps/_stream.py`, `apps/gray_scott.py`, `apps/maxwell_photonics.py`):** factored the Vulkan RGBA→JPEG→MJPEG HTTP loop, HUD overlay, frame pacing, and FPS EMA out of `apps/nbody.py` (and reused it in `apps/slang_studio.py`). New 60 FPS Gray-Scott reaction-diffusion app with pure-Slang 9-point periodic ping-pong + GPU colormap pass, live `(f, k, Du, Dv)` sliders, presets (Mitosis, Coral, Maze/Fingerprints, Solitons, Chaos), colormaps, and random-drop / ring / center-block / reset seeds. New live Maxwell FDTD inverse-photonics app with continuous forward wave mode (`Ez`/`|Ez|²` overlaid on the silicon mask, live λ/Δn/steps/phase) and interactive `bwd_diff` inverse design (one unrolled adjoint + Adam step per rendered frame, split wave/ε-or-gradient view, Optimize/Pause/Reset, learning rate, target split ratio, binarization/filter strength, GPU bilinear render pass).
-- **Live WRI Power Plant GPU map (`apps/power_plants_map.py`):** 60 FPS pure-Slang additive-glow point splat map of all 34,936 WRI Global Power Plant Database records on the shared MJPEG stream helper. Sliders control commissioning-year timeline (playable 1896→2020), timeline speed, minimum MW, fuel multiselect, capacity size-scaling (`0` = uniform markers), point scale, glow halo, exposure, fuel/capacity/year/capacity-factor color modes, and continental zoom presets; includes unknown-year handling and rings around the 16 CF > 100% WRI audit anomalies.
-- **HuggingFace Llama checkpoints & half-precision `.safetensors` (`pahoe.safetensors`, `pahoe.mini_llama`):** zero-dependency **BF16** (bfloat16) and **F16** decoding into Vulkan `float32` tensors (`load_safetensors(..., cast_half_to_f32=True)` default for GPU arrays; F16 stays float16 only with `as_numpy=True, cast_half_to_f32=False`). `MiniLlama.save_safetensors()` / `MiniLlama.load_safetensors()` store weights, config, tokenizer, step count, and loss history in one pickle-free `.safetensors` file. `MiniLlama.from_hf_llama_safetensors()` loads standard HuggingFace `config.json` + single or sharded `LlamaForCausalLM` `*.safetensors` weights (F32/F16/BF16) directly onto Vulkan, transposing `[out, in]` weights, expanding GQA `num_key_value_heads`, and handling tied `embed_tokens`/`lm_head` — zero PyTorch or `transformers`.
-- **Zero-dependency Agent CLI (`pahoe`):** `pahoe profile <file> --json` (GPU EDA), `pahoe compare <a> <b> --fail-on-drift --json` (schema/PSI drift gate, exit 2 on drift), and `pahoe run <shader.slang>` (compile/reflect with `--describe`, or dispatch with `--input/--param/--output`).
+- **Shared live MJPEG stream helper & 60 FPS simulation marimo apps (`apps/_stream.py`, `apps/gray_scott.py`, `apps/maxwell_photonics.py`, `apps/power_plants_map.py`):** factored the Vulkan RGBA→JPEG→MJPEG HTTP loop, HUD overlay, frame pacing, and FPS EMA out of `apps/nbody.py` (reused by `apps/slang_studio.py`). Added 60 FPS Gray-Scott reaction-diffusion, live Maxwell FDTD inverse-photonics (`bwd_diff` adjoint + Adam split view), and the 34,936-plant WRI Global Power Plant GPU map with timeline, filters, legends, and anomaly rings.
+
+### Fixed
+- **PyPI project page images (`README.md`):** switched README image paths to full `raw.githubusercontent.com` URLs so all hero visuals and the architecture diagram render cleanly on `pypi.org/project/pahoehoe/`.
+- **PyPI auto-publish guard (`.github/workflows/release.yml`):** hardened the `ENABLE_PYPI` check (`contains(vars.ENABLE_PYPI, 'true')`) against accidental leading/trailing whitespace.
 
 ## [0.1.0] - 2026-12-19
 

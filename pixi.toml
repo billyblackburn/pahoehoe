@@ -1,6 +1,6 @@
 [workspace]
 name = "pahoehoe"
-version = "0.1.0"
+version = "0.1.1"
 description = "Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, live shader editor, and Array API 2023.12."
 channels = ["conda-forge"]
 platforms = ["linux-64"]

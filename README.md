@@ -6,26 +6,26 @@
 
 | 2D Maxwell FDTD Inverse Silicon-Photonics Beam Splitter (`12.5×` optical power gain via Slang `bwd_diff`) |
 | :---: |
-| ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](docs/assets/maxwell_photonics.png) |
+| ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/maxwell_photonics.png) |
 
 | Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) |
 | :---: |
-| ![Gray-Scott Turing patterns](docs/assets/gray_scott.png) |
+| ![Gray-Scott Turing patterns](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/gray_scott.png) |
 
 | Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · `8,192` stars · GPU AA Starfield) |
 | :---: |
-| ![Tiled N-Body galaxy merger](docs/assets/nbody_galaxy.png) |
+| ![Tiled N-Body galaxy merger](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/nbody_galaxy.png) |
 
 | WRI Global Power Plants (`34,936` real plants · GeoArrow + Vulkan Slang Capacity-Factor Audit) |
 | :---: |
-| ![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](docs/assets/wri_power_plants_map.png) |
+| ![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/wri_power_plants_map.png) |
 
 ## Where `pahoehoe` sits
 
 `pahoehoe` is a **portable Vulkan + Slang GPU kernel layer** — not a new DataFrame or ML framework. It plugs underneath your existing tools via zero-copy **Arrow** and **Array API** contracts:
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="pahoehoe architecture" width="540" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg" alt="pahoehoe architecture" width="540" />
 </p>
 
 Named after *pāhoehoe* — smooth, low-viscosity lava — it requires **only `numpy`** and plugs into your existing stack without replacing it:
@@ -50,11 +50,11 @@ JSON reports: [`amd_custom_gpu_0405_radv_vangogh.json`](benchmarks/results/amd_c
 ## Quickstart
 
 ```bash
-pip install pahoehoe           # Linux x86_64 wheel (glibc 2.39+, only requires numpy + libvulkan1)
+pip install pahoehoe           # Portable Linux x86_64 wheel (manylinux_2_24+, only requires numpy + libvulkan1)
 pahoe doctor --json            # End-to-end compile -> dispatch -> download check
 ```
 
-The prebuilt wheel is `manylinux_2_39_x86_64` (the bundled Slang compiler references `GLIBCXX_3.4.31`); on older-glibc distros such as Ubuntu 22.04 or Debian 12, build from source with `pixi` below.
+The prebuilt `manylinux_2_24_x86_64` wheel bundles Slang `2026.24.2` and works out of the box on Ubuntu 20.04 / 22.04 / 24.04, Debian 10+, Rocky/RHEL 8+, Fedora, Arch, and SteamOS.
 
 From source (with `pixi` toolchain):
 

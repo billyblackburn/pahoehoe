@@ -35,7 +35,7 @@ from .torch_bridge import torch_slang_op
 try:
     __version__ = _pkg_version("pahoehoe")
 except PackageNotFoundError:
-    __version__ = "0.1.0"
+    __version__ = "0.1.1"
 
 
 def __getattr__(name: str):

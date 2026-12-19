@@ -48,9 +48,23 @@ jobs:
           pixi run install-editable
           pixi run test-lavapipe
 
-      - name: Build repaired manylinux wheel and sdist
+      - name: Build portable manylinux wheel (upstream Slang glibc-2.28) and sdist
+        env:
+          SLANG_VERSION: "2026.24.2"
         run: |
-          pixi run wheel-repaired
+          set -e
+          SLANG_TMP=$(mktemp -d)
+          curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64-glibc-2.28.tar.gz" -o "$SLANG_TMP/slang.tar.gz"
+          tar -xzf "$SLANG_TMP/slang.tar.gz" -C "$SLANG_TMP"
+          rm -rf dist wheelhouse
+          CMAKE_ARGS="-DSLANG_COMPILER_LIB=$SLANG_TMP/lib/libslang-compiler.so -DSLANG_INCLUDE_DIR=$SLANG_TMP/include" \
+            pixi run python -m build --wheel --no-isolation
+          LD_LIBRARY_PATH="$SLANG_TMP/lib" \
+            pixi run auditwheel repair --exclude libvulkan.so.1 -w wheelhouse dist/*.whl
+          rm -rf "$SLANG_TMP"
+          ls -lh wheelhouse/
+          # Guard against regressing back to a high-glibc wheel tag (e.g. manylinux_2_39)
+          ls wheelhouse/*manylinux_2_2*.whl || ls wheelhouse/*manylinux2014*.whl
           pixi run python -m build --sdist --no-isolation
           cp dist/*.tar.gz wheelhouse/
           ls -lh wheelhouse/
@@ -92,7 +106,7 @@ jobs:
 
   publish-pypi:
     needs: build-and-release
-    if: vars.ENABLE_PYPI == 'true'
+    if: contains(vars.ENABLE_PYPI, 'true')
     runs-on: ubuntu-latest
     environment:
       name: pypi
