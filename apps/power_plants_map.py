@@ -50,8 +50,8 @@ def _(
     time,
     urllib,
 ):
-    MAP_W = 640
-    MAP_H = 320
+    MAP_W = 560
+    MAP_H = 280
     NPIX = MAP_W * MAP_H
 
     FUEL_NAMES = ["Solar", "Wind", "Hydro", "Gas", "Coal", "Nuclear", "Oil", "Bio / Geo / Waste", "Other"]
@@ -437,17 +437,9 @@ def _(info, mo):
         f"""
         # pahoehoe — 60 FPS Live WRI Global Power Plant GPU Map
 
-        All **34,936 real power plants** from the WRI Global Power Plant Database rendered live as additive
-        GPU glow splats on **`{info.name}`** (`{info.driver_name}`) — zero CUDA, zero plotting library.
-        World coordinates are projected on the GPU; sliders filter and restyle the same resident point
-        buffer without reloading data.
+        All **34,936 WRI power plants** rendered live as additive GPU glow splats on **`{info.name}`** — zero CUDA, zero plotting library.
 
-        **How the controls shape the map:**
-        - **Commissioning year / Play timeline** — keeps plants built up to that year; **Play** sweeps 1896 → 2020 on a loop so you watch the global build-out. The **unknown-year** switch keeps the ~50% of plants with no build year visible.
-        - **Min capacity / Fuel filter** — hides plants below an MW cutoff or outside chosen fuel groups; **Capacity size scaling** at `0` makes every marker uniform, higher values scale marker radius and glow with installed MW.
-        - **Point scale / Glow halo / Exposure** — sprite radius, soft halo strength, and HDR tonemap brightness.
-        - **Color mode** — recolors by **Fuel type**, **Capacity (MW)**, **Commissioning year**, or **Capacity factor**. **Anomaly rings** mark the 16 WRI `CF > 100%` estimator rows found by the EDA audit.
-        - **Region zoom** — jumps the equirectangular camera to continental presets; grid lines are redrawn in screen space at 30° intervals.
+        **Controls:** **Year / Play** scrubs 1896→2020 (**Unknown years** = undated plants); **Min MW / Fuel** filter; **Size by MW = 0** makes markers uniform; **Point scale / Glow / Exposure** tune the splat + tonemap; **Color mode** picks fuel / capacity / year / CF (**CF rings** mark 16 audit anomalies); **Region** zooms.
         """
     )
     return
@@ -455,18 +447,20 @@ def _(info, mo):
 
 @app.cell
 def _(FUEL_NAMES, mo):
-    play_toggle = mo.ui.switch(value=False, label="Play timeline (1896 -> 2020 loop)")
+    play_toggle = mo.ui.switch(value=False, label="Play timeline")
     year = mo.ui.slider(
-        1896, 2020, step=1, value=2020, show_value=True, full_width=True, label="Commissioning year <="
+        1896, 2020, step=1, value=2020, show_value=True, full_width=True, label="Year <="
     )
     timeline_speed = mo.ui.slider(
-        2, 40, step=1, value=12, show_value=True, full_width=True, label="Timeline speed (yr/s)"
+        2, 40, step=1, value=12, show_value=True, full_width=True, label="Speed (yr/s)"
     )
     min_mw = mo.ui.slider(
-        0, 1000, step=25, value=0, show_value=True, full_width=True, label="Min capacity (MW)"
+        0, 1000, step=25, value=0, show_value=True, full_width=True, label="Min MW"
     )
-    fuel_filter = mo.ui.multiselect(options=FUEL_NAMES, value=[], label="Fuel filter (empty = all)")
-    include_unknown = mo.ui.switch(value=True, label="Include plants with unknown year")
+    fuel_filter = mo.ui.multiselect(
+        options=FUEL_NAMES, value=[], label="Fuel filter (empty = all)", full_width=True
+    )
+    include_unknown = mo.ui.switch(value=True, label="Unknown years")
     color_mode = mo.ui.dropdown(
         options={
             "Fuel type": 0,
@@ -476,9 +470,10 @@ def _(FUEL_NAMES, mo):
         },
         value="Fuel type",
         label="Color mode",
+        full_width=True,
     )
     size_var = mo.ui.slider(
-        0.0, 1.0, step=0.05, value=0.35, show_value=True, full_width=True, label="Capacity size scaling (0 = uniform)"
+        0.0, 1.0, step=0.05, value=0.35, show_value=True, full_width=True, label="Size by MW (0 = uniform)"
     )
     point_size = mo.ui.slider(
         0.5, 3.0, step=0.1, value=1.0, show_value=True, full_width=True, label="Point scale"
@@ -502,8 +497,9 @@ def _(FUEL_NAMES, mo):
         },
         value="World",
         label="Region zoom",
+        full_width=True,
     )
-    show_anomalies = mo.ui.switch(value=True, label="Ring the 16 CF > 100% audit anomalies")
+    show_anomalies = mo.ui.switch(value=True, label="CF rings (16)")
     return (
         color_mode,
         exposure,
@@ -610,7 +606,7 @@ def _(
         )
         _legend = mo.Html(
             f'<div style="display:flex;flex-wrap:wrap;align-items:center;font-size:12px;'
-            f'padding:4px 2px;max-width:640px;">{_items}'
+            f'padding:4px 2px;max-width:560px;">{_items}'
             f'<span style="display:inline-flex;align-items:center;gap:5px;color:#cbd5e1;">'
             f'<span style="width:9px;height:9px;border-radius:50%;border:2px solid #ff5cc4;'
             f'box-sizing:border-box;"></span>CF &gt; 100% anomaly</span></div>'
@@ -623,16 +619,16 @@ def _(
         }
         _lo, _hi, _grad = _specs[_cm]
         _legend = mo.Html(
-            f'<div style="display:flex;align-items:center;gap:10px;width:100%;max-width:640px;'
+            f'<div style="display:flex;align-items:center;gap:10px;width:100%;max-width:560px;'
             f'font-size:12px;color:#cbd5e1;padding:4px 2px;">'
             f'<span style="flex:0 0 auto;white-space:nowrap;">{_lo}</span>'
-            f'<span style="display:block;flex:0 0 320px;width:320px;height:8px;border-radius:4px;'
+            f'<span style="display:block;flex:0 0 280px;width:280px;height:8px;border-radius:4px;'
             f'background:{_grad};"></span>'
             f'<span style="flex:0 0 auto;white-space:nowrap;">{_hi}</span></div>'
         )
 
-    stream_view = mo.Html(stream_html(stream_port, 640, 320))
-    left = mo.vstack([stream_view, _legend], gap=0.4, align="start")
+    stream_view = mo.Html(stream_html(stream_port, 560, 280))
+    left = mo.vstack([stream_view, _legend], gap=0.35, align="start")
     controls = mo.vstack(
         [
             mo.hstack(
@@ -642,14 +638,15 @@ def _(
                 gap=1.0,
                 wrap=True,
             ),
-            mo.hstack([year, timeline_speed, min_mw], widths="equal", gap=1.0),
-            mo.hstack([size_var, point_size, glow], widths="equal", gap=1.0),
-            mo.hstack([exposure, color_mode, region], widths="equal", gap=1.0),
+            mo.hstack([year, timeline_speed], widths="equal", gap=0.8),
+            mo.hstack([min_mw, size_var], widths="equal", gap=0.8),
+            mo.hstack([color_mode, region], widths="equal", gap=0.8),
+            mo.hstack([point_size, glow, exposure], widths="equal", gap=0.8),
             fuel_filter,
         ],
-        gap=0.55,
+        gap=0.4,
     )
-    mo.vstack([left, controls], gap=0.8, align="stretch")
+    mo.hstack([left, controls], align="start", gap=1.25, widths=[None, 1])
     return
 
 
