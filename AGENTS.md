@@ -37,7 +37,7 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
   - Higher-level modules: `arrow/`, `eda/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc` + `to_arviz()`), `mini_llama.py` (`save_safetensors`/`load_safetensors`, `from_hf_llama_safetensors` for HuggingFace F32/F16/BF16 Llama checkpoints), `editor.py` (lazy).
 - `apps/` — Reactive **marimo** Python apps (`slang_studio.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`) — runnable as both web apps (`marimo run`) and plain Python scripts (`python apps/<name>.py`).
 - `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`).
-- `tests/` — Fast pytest suite (~10 s, 64+ tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
+- `tests/` — Fast pytest suite (~10 s, 79 tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
 - `repros/` — Minimal standalone `.slang` reproducers for upstream `shader-slang/slang` issues.
 
 ## Hard Invariants (Do Not Break)

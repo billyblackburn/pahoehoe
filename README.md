@@ -54,6 +54,8 @@ pip install pahoehoe           # Linux x86_64 wheel (glibc 2.39+, only requires 
 pahoe doctor --json            # End-to-end compile -> dispatch -> download check
 ```
 
+The prebuilt wheel is `manylinux_2_39_x86_64` (the bundled Slang compiler references `GLIBCXX_3.4.31`); on older-glibc distros such as Ubuntu 22.04 or Debian 12, build from source with `pixi` below.
+
 From source (with `pixi` toolchain):
 
 ```bash
@@ -106,7 +108,7 @@ pahoehoe/
 ├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 64 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 79 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 
