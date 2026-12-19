@@ -91,6 +91,7 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 
 - **60 FPS N-Body Galaxy** — `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py))
 - **60 FPS Gray-Scott Reaction-Diffusion** — `pixi run app-gray-scott` ([`apps/gray_scott.py`](apps/gray_scott.py)); live `(f, k, Du, Dv)` sliders, presets (Mitosis, Coral, Maze/Fingerprints, Solitons, Chaos), GPU colormaps, and seed buttons
+- **Live Maxwell FDTD Inverse Silicon Photonics** — `pixi run app-maxwell` ([`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)); forward 60 FPS `Ez`/`|Ez|²` wave mode overlaid on the silicon mask (`λ`, `Δn`, steps/frame, phase) + live `bwd_diff` inverse-design mode with split wave/ε-or-gradient view, Optimize/Pause/Reset, learning rate, target split ratio, and binarization/filter strength
 - **60 FPS Live Slang Studio** — `pixi run app-slang` ([`apps/slang_studio.py`](apps/slang_studio.py))
 - **WRI Power Plants GPU EDA** — `pixi run app-eda` ([`apps/power_plants_eda.py`](apps/power_plants_eda.py))
 - **Zero-PyTorch Mini-Llama** — `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)); load real HuggingFace Llama checkpoints with `MiniLlama.from_hf_llama_safetensors("path/to/hf_dir")` (F32/F16/BF16 `.safetensors`, zero PyTorch/transformers) and save pickle-free full checkpoints with `model.save_safetensors("ckpt.safetensors")` / `MiniLlama.load_safetensors("ckpt.safetensors")`
@@ -106,7 +107,7 @@ pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
 ├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, eda/, features/, mcmc, mini_llama, safetensors, torch_bridge
-├── apps/         # 6 reactive marimo apps (runnable as scripts or web apps)
+├── apps/         # 7 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/        # 79 pytest VVL tests (RADV, Blackwell, Lavapipe)
