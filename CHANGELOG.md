@@ -2,10 +2,31 @@
 
 All notable changes to `pahoehoe` are documented here.
 
-## [Unreleased]
+## [0.1.0a2] - 2026-12-18
+
+Major expansion into a **1-dependency (`numpy`) pluggable Vulkan + Slang GPU compute layer**, verified **64/64 passing** under Vulkan Validation Layers on **AMD Steam Deck (RDNA2)**, **NVIDIA GeForce RTX 5090 (Blackwell)**, and **CPU Mesa Lavapipe**.
+
+### Added
+- **Arrow columnar GPU core (`pahoe.arrow`):** zero-dependency Arrow C Data Interface & C Stream bridge (`__arrow_c_array__`/`__arrow_c_stream__`), native 64-bit Vulkan `float64`/`int64`, Kleene 3-valued logic, Polars-exact `floor_div`, offset/string hashing (`utf8_view`/`large_utf8`), and GeoArrow/GeoParquet 1.1.0/Lonboard adapters (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
+- **Pluggable ecosystem adapters (zero new required dependencies):**
+  - **DuckDB SQL** inline Arrow UDFs (`pahoe.arrow.register_duckdb_udf`) and **Polars `LazyFrame`** inline GPU expressions (`pahoe.arrow.polars_expr`, `polars_batch_fn`).
+  - **DLPack** (`Array.__dlpack__`, `pahoe.from_dlpack`) + Array API 2023.12 helpers (`isdtype`, `astype`, `result_type`, `finfo`, `iinfo`) + **`scikit-learn` estimator protocol** on `FeaturePipeline`.
+  - **PyTorch `autograd.Function` bridge (`pahoe.torch_slang_op`)** for drop-in `[Differentiable]` Slang `bwd_diff()` ops over DLPack.
+  - **Zero-dependency `.safetensors` I/O** (`pahoe.save_safetensors`, `load_safetensors`, `read_safetensors_metadata`).
+  - **ArviZ** integration (`InferenceResult.to_posterior_dict()`, `to_arviz()`).
+- **GPU EDA & Leakage-Safe Feature Pipelines (`pahoe.eda`, `pahoe.features`):** GPU Welford stats, shared-memory histograms, PSI/drift `compare()`, GeoArrow bbox/CRS checks, JSON receipts, and real-world 34,936-plant WRI Global Power Plant demo + GPU map.
+- **Pure-Slang `MiniLlama` & Parallel-Chain Bayesian HMC (`pahoe.mini_llama`, `pahoe.mcmc`):** 269K-param Llama training at `34,202 tok/s` and parallel-chain GPU HMC via Slang `bwd_diff()` at **`6.41M draws/s`** on RTX 5090 (`934k draws/s` on Steam Deck).
+- **Reactive 60 FPS marimo apps (`apps/`):** `slang_studio.py`, `nbody.py` (GPU sub-pixel anti-aliased Gaussian starfield + ACES tonemapper), `power_plants_eda.py`, `mini_llama.py`, and `bayesian_hmc.py`.
+- **Upstream Slang 2026.14 reproducers (`repros/`):** minimal standalone repros for parenthesized `E40009`/`E40010` warning suppression and `GLSL.std.450` `double` transcendentals (`#14061`).
+
+### Fixed & Optimized
+- **155× discrete-GPU ReBAR readback fix (`csrc/pahoe_runtime.c`):** automatically select `discrete_staging` (`DEVICE_LOCAL` + `HOST_CACHED` DMA) on discrete GPUs instead of uncached PCIe write-combined BAR readbacks (`32.68 ms` → `0.20 ms` on RTX 5090).
+- **Tiled FlashAttention & register-cached Softmax/RMSNorm (`shaders/array/ml.slang`):** `2×` faster `fused_attention` on Steam Deck (`0.120 ms` on RTX 5090), `1.7×` faster `softmax`, wave-portable across warp32 (Blackwell), wave64 (RDNA2), and wave8 (Lavapipe).
+- **SPIR-V `floor_div` portability (`shaders/arrow/numeric.slang`):** use `r = x - q * y` instead of `%` to avoid NVIDIA/RADV `OpSMod`/`OpSRem` divergence.
+- **Packaging note:** repaired wheels bundling conda-forge `libslang-compiler.so` (`GLIBCXX_3.4.31`) target `manylinux_2_39_x86_64` (Ubuntu 24.04+, SteamOS/Arch, Fedora 40+); older glibc 2.35 systems (Ubuntu 22.04) can install via `pixi` or source build.
 
 ### Removed
-- Tracked companion notebooks (`notebooks/00_quickstart.ipynb` through `05_gpu_simulations.ipynb`) were removed from the repository in favor of the CI-tested plain-Python scripts under `examples/`. Notebook support remains available through `%%slang`, `pahoe.live_editor()`, and the optional `notebooks` extra.
+- Removed JupyterLab / `ipywidgets` and legacy `.ipynb` notebooks in favor of plain-Python `examples/` and reactive `apps/*.py` (marimo).
 
 ## [0.1.0a1] - 2026-12-17
 

@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pahoehoe"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, live shader editor, and Array API 2023.12"
 readme = "README.md"
 license = { text = "MIT" }

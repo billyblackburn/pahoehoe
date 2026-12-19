@@ -1,6 +1,6 @@
 [workspace]
 name = "pahoehoe"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Slang-first Vulkan compute runtime, content-addressed SPIR-V cache, live shader editor, and Array API 2023.12."
 channels = ["conda-forge"]
 platforms = ["linux-64"]
@@ -32,14 +32,15 @@ marimo = ">=0.26.1,<0.27"
 
 [tasks]
 build = "bash -c 'VK_LIB=$(ls /usr/lib/x86_64-linux-gnu/libvulkan.so* /usr/lib/libvulkan.so* \"$CONDA_PREFIX\"/lib/libvulkan.so* 2>/dev/null | head -n 1); VK_ARG=${VK_LIB:+-DVulkan_LIBRARY=$VK_LIB}; cmake -S csrc -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $VK_ARG && cmake --build build --parallel'"
-install-editable = "pip install --no-build-isolation --no-deps -e ."
+install-editable = "bash -c 'VK_LIB=$(ls /usr/lib/x86_64-linux-gnu/libvulkan.so* /usr/lib/libvulkan.so* \"$CONDA_PREFIX\"/lib/libvulkan.so* 2>/dev/null | head -n 1); CMAKE_ARGS=\"${VK_LIB:+-DVulkan_LIBRARY=$VK_LIB}\" pip install --no-build-isolation --no-deps -e .'"
 lint = "ruff check python/ tests/ benchmarks/ examples/ apps/"
 test = "pytest -v tests/"
 test-vvl = "bash -c 'PAHOE_VALIDATION=1 PAHOE_REQUIRE_VULKAN=1 VK_ADD_LAYER_PATH=\"$CONDA_PREFIX/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}\" pytest -v tests/'"
 test-lavapipe = "bash -c 'LVP_ICD=$(ls \"$CONDA_PREFIX/share/vulkan/icd.d\"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1); if [ -z \"$LVP_ICD\" ]; then echo \"ERROR: Lavapipe ICD not found\" >&2; exit 1; fi; VK_DRIVER_FILES=\"$LVP_ICD\" VK_ICD_FILENAMES=\"$LVP_ICD\" PAHOE_VALIDATION=1 PAHOE_REQUIRE_VULKAN=1 VK_ADD_LAYER_PATH=\"$CONDA_PREFIX/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}\" pytest -v tests/'"
 bench = "python benchmarks/run.py"
 app-eda = "marimo edit apps/power_plants_eda.py"
-app-slang = "marimo edit apps/slang_studio.py"
+app-slang = "marimo run apps/slang_studio.py"
+app-nbody = "marimo run apps/nbody.py"
 app-llama = "marimo edit apps/mini_llama.py"
 app-hmc = "marimo edit apps/bayesian_hmc.py"
 wheel = "python -m build --wheel --no-isolation"
