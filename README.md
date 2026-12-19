@@ -8,9 +8,13 @@
 | :---: |
 | ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](docs/assets/maxwell_photonics.png) |
 
-| Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) | Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · GPU AA Starfield) |
-| :---: | :---: |
-| ![Gray-Scott Turing patterns](docs/assets/gray_scott.png) | ![Tiled N-Body galaxy merger](docs/assets/nbody_galaxy.png) |
+| Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) |
+| :---: |
+| ![Gray-Scott Turing patterns](docs/assets/gray_scott.png) |
+
+| Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · `8,192` stars · GPU AA Starfield) |
+| :---: |
+| ![Tiled N-Body galaxy merger](docs/assets/nbody_galaxy.png) |
 
 | WRI Global Power Plants (`34,936` real plants · GeoArrow + Vulkan Slang Capacity-Factor Audit) |
 | :---: |
