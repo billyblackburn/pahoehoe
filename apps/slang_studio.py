@@ -10,29 +10,28 @@ app = marimo.App(
 @app.cell
 def _():
     import io
-    import socket
     import threading
     import time
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     import marimo as mo
     import numpy as np
     import pahoe
+    from _stream import encode_rgba_jpeg, start_mjpeg_server, stream_html
     from pahoe.editor import SHADER_PRESETS, parse_slider_hints
     from PIL import Image, ImageDraw
 
     return (
-        BaseHTTPRequestHandler,
         Image,
         ImageDraw,
         SHADER_PRESETS,
-        ThreadingHTTPServer,
+        encode_rgba_jpeg,
         io,
         mo,
         np,
         pahoe,
         parse_slider_hints,
-        socket,
+        start_mjpeg_server,
+        stream_html,
         threading,
         time,
     )
@@ -40,15 +39,16 @@ def _():
 
 @app.cell
 def _(
-    BaseHTTPRequestHandler,
     Image,
     ImageDraw,
-    ThreadingHTTPServer,
+    SHADER_PRESETS,
+    encode_rgba_jpeg,
     io,
     mo,
     np,
     pahoe,
-    socket,
+    parse_slider_hints,
+    start_mjpeg_server,
     threading,
     time,
 ):
@@ -114,66 +114,11 @@ def _(
             fps_val = studio["fps_ema"]
 
         rgba = np.ascontiguousarray(packed.view(np.uint8).reshape(size, size, 4))
-        img = Image.fromarray(rgba[:, :, :3], mode="RGB")
-        draw = ImageDraw.Draw(img)
-        draw.rectangle([0, size - 24, size, size], fill=(10, 12, 22))
         status = f"{fps_val:.1f} FPS" if playing else "PAUSED"
-        draw.text(
-            (10, size - 18),
-            f"{status}  |  {size}x{size}  |  GPU {dispatch_ms:.2f} ms",
-            fill=(226, 232, 240),
-        )
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=88)
-        return buf.getvalue()
+        hud = f"{status}  |  {size}x{size}  |  GPU {dispatch_ms:.2f} ms"
+        return encode_rgba_jpeg(rgba, hud=hud)
 
-    stream_port = 0
-    if mo.running_in_notebook():
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
-            _s.bind(("127.0.0.1", 0))
-            stream_port = int(_s.getsockname()[1])
-
-        class _StudioMJPEGHandler(BaseHTTPRequestHandler):
-            def log_message(self, format, *args):  # noqa: A002
-                return
-
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.end_headers()
-                last_t = time.perf_counter()
-                try:
-                    while True:
-                        frame_start = time.perf_counter()
-                        dt_s = min(max(frame_start - last_t, 0.0), 0.1)
-                        last_t = frame_start
-
-                        jpg = render_shader_frame(dt_step=dt_s)
-                        header = (
-                            b"--frame\r\n"
-                            b"Content-Type: image/jpeg\r\n"
-                            + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
-                        )
-                        self.wfile.write(header + jpg + b"\r\n")
-                        self.wfile.flush()
-
-                        now = time.perf_counter()
-                        elapsed = max(now - frame_start, 1e-4)
-                        target_dt = 1.0 / max(int(studio["target_fps"]), 1)
-                        sleep_s = target_dt - elapsed
-                        if sleep_s > 0.0:
-                            time.sleep(sleep_s)
-                        total_dt = max(time.perf_counter() - frame_start, 1e-4)
-                        studio["fps_ema"] = 0.85 * studio["fps_ema"] + 0.15 * (1.0 / total_dt)
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    return
-
-        _httpd = ThreadingHTTPServer(("127.0.0.1", stream_port), _StudioMJPEGHandler)
-        _httpd.daemon_threads = True
-        threading.Thread(target=_httpd.serve_forever, daemon=True).start()
-
+    stream_port = start_mjpeg_server(render_shader_frame, studio, with_dt=True)
     return dev, info, render_shader_frame, stream_port, studio
 
 
@@ -278,6 +223,7 @@ def _(
     preset_picker,
     render_shader_frame,
     resolution,
+    stream_html,
     stream_port,
     studio,
     target_fps,
@@ -299,12 +245,7 @@ def _(
     if compile_err is not None:
         left_pane = mo.callout(mo.md(f"### Slang Compile Error\n```\n{compile_err}\n```"), kind="danger")
     else:
-        left_pane = mo.Html(
-            f'<div style="width:{_view_px}px;height:{_view_px}px;border-radius:10px;overflow:hidden;'
-            f'border:1px solid #334155;background:#0b0b12;flex-shrink:0;">'
-            f'<img src="http://127.0.0.1:{stream_port}/stream.mjpg" width="{_view_px}" height="{_view_px}" '
-            f'style="display:block;width:{_view_px}px;height:{_view_px}px;" /></div>'
-        )
+        left_pane = mo.Html(stream_html(stream_port, _view_px, _view_px, background="#0b0b12"))
 
     slider_items = list(uniform_sliders.elements.values())
     right_pane = mo.vstack(

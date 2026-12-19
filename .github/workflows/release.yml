@@ -43,7 +43,7 @@ jobs:
       - name: Lint, check marimo apps, and run full Lavapipe + Validation Layers test suite
         run: |
           pixi run lint
-          pixi run marimo check apps/*.py
+          pixi run marimo check apps/[!_]*.py
           pixi run build
           pixi run install-editable
           pixi run test-lavapipe

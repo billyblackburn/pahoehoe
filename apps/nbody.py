@@ -6,49 +6,20 @@ app = marimo.App(width="medium", app_title="pahoehoe — 60 FPS GPU N-Body Galax
 
 @app.cell
 def _():
-    import io
-    import socket
     import struct
     import threading
     import time
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     import marimo as mo
     import numpy as np
     import pahoe
-    from PIL import Image, ImageDraw
+    from _stream import encode_rgba_jpeg, start_mjpeg_server, stream_html
 
-    return (
-        BaseHTTPRequestHandler,
-        Image,
-        ImageDraw,
-        ThreadingHTTPServer,
-        io,
-        mo,
-        np,
-        pahoe,
-        socket,
-        struct,
-        threading,
-        time,
-    )
+    return encode_rgba_jpeg, mo, np, pahoe, start_mjpeg_server, stream_html, struct, threading, time
 
 
 @app.cell
-def _(
-    BaseHTTPRequestHandler,
-    Image,
-    ImageDraw,
-    ThreadingHTTPServer,
-    io,
-    mo,
-    np,
-    pahoe,
-    socket,
-    struct,
-    threading,
-    time,
-):
+def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
     dev = pahoe.Device(0)
     info = dev.info()
     nbody_kern = dev.cached_kernel(
@@ -334,65 +305,11 @@ def _(
             engine["gpu_ms"] = gpu_ms
             fps_val = engine["fps_ema"]
 
-        img = Image.fromarray(rgba[:, :, :3], mode="RGB")
-        draw = ImageDraw.Draw(img)
-        draw.rectangle([0, W_IMG - 28, W_IMG, W_IMG], fill=(10, 14, 28))
         status = f"{fps_val:.1f} FPS" if playing else "PAUSED"
-        draw.text(
-            (12, W_IMG - 20),
-            f"{status}  |  N={N:,}  |  step={cur_step:,}  |  GPU {gpu_ms:.2f} ms",
-            fill=(226, 232, 240),
-        )
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=88)
-        return buf.getvalue()
+        hud = f"{status}  |  N={N:,}  |  step={cur_step:,}  |  GPU {gpu_ms:.2f} ms"
+        return encode_rgba_jpeg(rgba, hud=hud, hud_bar_height=28)
 
-    # Bind a dedicated local MJPEG stream server on an ephemeral free port (stdlib only!)
-    stream_port = 0
-    if mo.running_in_notebook():
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
-            _s.bind(("127.0.0.1", 0))
-            stream_port = int(_s.getsockname()[1])
-
-        class _MJPEGHandler(BaseHTTPRequestHandler):
-            def log_message(self, format, *args):  # noqa: A002
-                return
-
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.end_headers()
-                last_t = time.perf_counter()
-                try:
-                    while True:
-                        frame_start = time.perf_counter()
-                        jpg = render_one_frame()
-                        header = (
-                            b"--frame\r\n"
-                            b"Content-Type: image/jpeg\r\n"
-                            + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
-                        )
-                        self.wfile.write(header + jpg + b"\r\n")
-                        self.wfile.flush()
-
-                        now = time.perf_counter()
-                        dt_frame = max(now - last_t, 1e-4)
-                        last_t = now
-                        engine["fps_ema"] = 0.85 * engine["fps_ema"] + 0.15 * (1.0 / dt_frame)
-
-                        target_dt = 1.0 / max(int(engine["target_fps"]), 1)
-                        sleep_s = target_dt - (time.perf_counter() - frame_start)
-                        if sleep_s > 0.0:
-                            time.sleep(sleep_s)
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    return
-
-        _httpd = ThreadingHTTPServer(("127.0.0.1", stream_port), _MJPEGHandler)
-        _httpd.daemon_threads = True
-        threading.Thread(target=_httpd.serve_forever, daemon=True).start()
-
+    stream_port = start_mjpeg_server(render_one_frame, engine)
     return dev, engine, info, render_one_frame, stream_port
 
 
@@ -505,6 +422,7 @@ def _(
     preset,
     render_one_frame,
     reset_btn,
+    stream_html,
     stream_port,
     substeps,
     target_fps,
@@ -518,12 +436,7 @@ def _(
             f"gpu={engine['gpu_ms']:.2f} ms jpeg={len(_jpg)} bytes"
         )
 
-    stream_view = mo.Html(
-        f'<div style="width:560px;height:560px;border-radius:10px;overflow:hidden;'
-        f'border:1px solid #334155;background:#050814;flex-shrink:0;">'
-        f'<img src="http://127.0.0.1:{stream_port}/stream.mjpg" width="560" height="560" '
-        f'style="display:block;width:560px;height:560px;" /></div>'
-    )
+    stream_view = mo.Html(stream_html(stream_port, 560, 560))
 
     controls = mo.vstack(
         [

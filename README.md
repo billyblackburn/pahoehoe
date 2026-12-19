@@ -90,6 +90,7 @@ saxpy(x=x, y=y, out=out, a=2.5)          # auto-reflected, auto-grid, cached
 Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`):
 
 - **60 FPS N-Body Galaxy** — `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py))
+- **60 FPS Gray-Scott Reaction-Diffusion** — `pixi run app-gray-scott` ([`apps/gray_scott.py`](apps/gray_scott.py)); live `(f, k, Du, Dv)` sliders, presets (Mitosis, Coral, Maze/Fingerprints, Solitons, Chaos), GPU colormaps, and seed buttons
 - **60 FPS Live Slang Studio** — `pixi run app-slang` ([`apps/slang_studio.py`](apps/slang_studio.py))
 - **WRI Power Plants GPU EDA** — `pixi run app-eda` ([`apps/power_plants_eda.py`](apps/power_plants_eda.py))
 - **Zero-PyTorch Mini-Llama** — `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)); load real HuggingFace Llama checkpoints with `MiniLlama.from_hf_llama_safetensors("path/to/hf_dir")` (F32/F16/BF16 `.safetensors`, zero PyTorch/transformers) and save pickle-free full checkpoints with `model.save_safetensors("ckpt.safetensors")` / `MiniLlama.load_safetensors("ckpt.safetensors")`
@@ -105,7 +106,7 @@ pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
 ├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, eda/, features/, mcmc, mini_llama, safetensors, torch_bridge
-├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
+├── apps/         # 6 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/        # 79 pytest VVL tests (RADV, Blackwell, Lavapipe)

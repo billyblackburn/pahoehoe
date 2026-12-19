@@ -25,7 +25,7 @@ jobs:
       - name: Lint Python sources and check marimo apps
         run: |
           pixi run lint
-          pixi run marimo check apps/*.py
+          pixi run marimo check apps/[!_]*.py
 
       - name: Build C/C++ runtime and install editable
         run: |
