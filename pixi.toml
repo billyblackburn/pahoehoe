@@ -39,6 +39,7 @@ test-vvl = "bash -c 'PAHOE_VALIDATION=1 PAHOE_REQUIRE_VULKAN=1 VK_ADD_LAYER_PATH
 test-lavapipe = "bash -c 'LVP_ICD=$(ls \"$CONDA_PREFIX/share/vulkan/icd.d\"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1); if [ -z \"$LVP_ICD\" ]; then echo \"ERROR: Lavapipe ICD not found\" >&2; exit 1; fi; VK_DRIVER_FILES=\"$LVP_ICD\" VK_ICD_FILENAMES=\"$LVP_ICD\" PAHOE_VALIDATION=1 PAHOE_REQUIRE_VULKAN=1 VK_ADD_LAYER_PATH=\"$CONDA_PREFIX/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}\" pytest -v tests/'"
 bench = "python benchmarks/run.py"
 app-eda = "marimo edit apps/power_plants_eda.py"
+app-power-map = "marimo run apps/power_plants_map.py"
 app-slang = "marimo run apps/slang_studio.py"
 app-nbody = "marimo run apps/nbody.py"
 app-gray-scott = "marimo run apps/gray_scott.py"

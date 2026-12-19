@@ -82,4 +82,4 @@ model = MiniLlama.load_safetensors("mini_llama.safetensors")
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.torch_slang_op` — Optional `torch.autograd.Function` wrapper over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
-- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `maxwell_photonics.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`
+- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `maxwell_photonics.py`, `power_plants_map.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`

@@ -92,6 +92,7 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 **Why the live simulation apps?** They are end-to-end visual proofs of different GPU paths, not just eye candy:
 
 - **N-Body** exercises tiled $O(N^2)$ compute + atomics/splatting/ACES tonemapping at 60 FPS across AMD/NVIDIA/Lavapipe wave sizes.
+- **Power Plant Map** exercises real-world geolocated data + additive GPU point splatting at 60 FPS: a live timeline, fuel/capacity filters, uniform-vs-capacity marker scaling, recolor modes, and zoom presets all update the same resident point buffer without reloading data.
 - **Gray-Scott** exercises a lightweight stencil ping-pong pipeline and shows live parameter sweeps crossing real phase boundaries (`f`, `k`) without restarting the field.
 - **Maxwell inverse photonics** exercises live differentiable physics: forward FDTD → reverse-mode adjoint gradient `∂L/∂ε` via Slang `bwd_diff` → optimizer updates. This is the adjoint topology-optimization loop used to design compact silicon-photonic beam splitters, mode converters, and wavelength multiplexers, not just a rendered wave animation. The app's normalized 2D 40×40 TMz grid is a teaching/benchmark model, not a 3D foundry signoff solver.
 
@@ -100,6 +101,7 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 - **Live Maxwell FDTD Inverse Silicon Photonics** — `pixi run app-maxwell` ([`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)); forward 60 FPS `Ez`/`|Ez|²` wave mode overlaid on the silicon mask (`λ`, `Δn`, steps/frame, phase) + live `bwd_diff` inverse-design mode with split wave/ε-or-gradient view, Optimize/Pause/Reset, learning rate, target split ratio, and binarization/filter strength
 - **60 FPS Live Slang Studio** — `pixi run app-slang` ([`apps/slang_studio.py`](apps/slang_studio.py))
 - **WRI Power Plants GPU EDA** — `pixi run app-eda` ([`apps/power_plants_eda.py`](apps/power_plants_eda.py))
+- **60 FPS Live WRI Power Plant GPU Map** — `pixi run app-power-map` ([`apps/power_plants_map.py`](apps/power_plants_map.py)); all 34,936 plants rendered as additive GPU glow splats with a playable 1896–2020 timeline, min-capacity/fuel filters, uniform-vs-capacity marker sizing, color-by fuel/capacity/year/capacity-factor modes, region zoom, and CF > 100% anomaly rings
 - **Zero-PyTorch Mini-Llama** — `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)); load real HuggingFace Llama checkpoints with `MiniLlama.from_hf_llama_safetensors("path/to/hf_dir")` (F32/F16/BF16 `.safetensors`, zero PyTorch/transformers) and save pickle-free full checkpoints with `model.save_safetensors("ckpt.safetensors")` / `MiniLlama.load_safetensors("ckpt.safetensors")`
 - **Parallel-Chain Bayesian HMC** — `pixi run app-hmc` ([`apps/bayesian_hmc.py`](apps/bayesian_hmc.py))
 
@@ -113,7 +115,7 @@ pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
 ├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, eda/, features/, mcmc, mini_llama, safetensors, torch_bridge
-├── apps/         # 7 reactive marimo apps (runnable as scripts or web apps)
+├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/        # 79 pytest VVL tests (RADV, Blackwell, Lavapipe)
