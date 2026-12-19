@@ -623,10 +623,12 @@ def _(
         }
         _lo, _hi, _grad = _specs[_cm]
         _legend = mo.Html(
-            f'<div style="display:flex;align-items:center;gap:9px;font-size:12px;color:#cbd5e1;'
-            f'padding:4px 2px;max-width:640px;"><span>{_lo}</span>'
-            f'<span style="flex:1;max-width:320px;height:8px;border-radius:4px;background:{_grad};"></span>'
-            f'<span>{_hi}</span></div>'
+            f'<div style="display:flex;align-items:center;gap:10px;width:100%;max-width:640px;'
+            f'font-size:12px;color:#cbd5e1;padding:4px 2px;">'
+            f'<span style="flex:0 0 auto;white-space:nowrap;">{_lo}</span>'
+            f'<span style="display:block;flex:0 0 320px;width:320px;height:8px;border-radius:4px;'
+            f'background:{_grad};"></span>'
+            f'<span style="flex:0 0 auto;white-space:nowrap;">{_hi}</span></div>'
         )
 
     stream_view = mo.Html(stream_html(stream_port, 640, 320))
