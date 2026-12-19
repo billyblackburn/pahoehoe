@@ -2,9 +2,9 @@
 
 - **Compiler version:** `slangc 2026.14` (Linux x86_64, conda-forge)
 - **Targets affected:** All tested targets (`-target spirv -emit-spirv-directly`, `-target hlsl`, `-target glsl`), both `float` and `double`
-- **Upstream status:** New bug — ready to file at https://github.com/shader-slang/slang/issues/new
+- **Upstream issue:** https://github.com/shader-slang/slang/issues/15324 (filed 2026-12-18)
 
-## Ready-to-file GitHub Issue
+## GitHub Issue
 
 **Title:** `Parenthesizing an expression silently suppresses E40009/E40010 float-literal overflow/underflow warnings`
 
