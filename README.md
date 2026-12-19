@@ -7,18 +7,22 @@
 | 2D Maxwell FDTD Inverse Silicon-Photonics Beam Splitter (`12.5×` optical power gain via Slang `bwd_diff`) |
 | :---: |
 | ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/maxwell_photonics.png) |
+| `pixi run app-maxwell` ([`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)) — 2D FDTD wave sim + live `bwd_diff` adjoint topology optimization for a silicon beam splitter. |
 
 | Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) |
 | :---: |
 | ![Gray-Scott Turing patterns](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/gray_scott.png) |
+| `pixi run app-gray-scott` ([`apps/gray_scott.py`](apps/gray_scott.py)) — 60 FPS reaction-diffusion stencil ping-pong with live `(f, k)` phase sweeps & colormaps. |
 
 | Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · `8,192` stars · GPU AA Starfield) |
 | :---: |
 | ![Tiled N-Body galaxy merger](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/nbody_galaxy.png) |
+| `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py)) — 60 FPS tiled $O(N^2)$ gravity + GPU AA starfield & ACES tonemapping. |
 
 | WRI Global Power Plants (`34,936` real plants · GeoArrow + Vulkan Slang Capacity-Factor Audit) |
 | :---: |
 | ![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/wri_power_plants_map.png) |
+| `pixi run app-power-map` ([`apps/power_plants_map.py`](apps/power_plants_map.py)) — 60 FPS GPU glow map of 34,936 WRI plants with timeline, fuel/MW filters, zoom, and anomaly rings. |
 
 ## Where `pahoehoe` sits
 
@@ -33,19 +37,6 @@ Named after *pāhoehoe* — smooth, low-viscosity lava — it requires **only `n
 - **Pure Slang + C11 Vulkan (`shaders/`, `csrc/`):** generics, `[Differentiable]` `bwd_diff()`, in-process `libslang-compiler.so` reflection, SHA-256 `.spv` cache, and automatic `HOST_CACHED` DMA staging on discrete GPUs (zero-copy on APUs).
 - **Columnar & Geo (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`):** zero-copy Arrow C Data Interface, native 64-bit `float64`/`int64`, Kleene nulls, inline **DuckDB SQL UDFs**, **Polars `LazyFrame`** expressions, **GeoArrow / GeoParquet / Lonboard**, GPU Welford EDA + drift, and sklearn-compatible leakage-safe `FeaturePipeline`.
 - **Tensors, Autodiff & MCMC (`pahoe.Array`, `nn`, `mini_llama`, `mcmc`):** Python Array API 2023.12, **DLPack** (`from_dlpack`), **`.safetensors`** I/O with zero-dependency **BF16/F16→float32** decoding, **`MiniLlama.save_safetensors()`/`load_safetensors()`** pickle-free checkpoints, and **`MiniLlama.from_hf_llama_safetensors()`** loading HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, transposes, tied embeddings) directly onto Vulkan — no PyTorch or `transformers`. Plus **`pahoe.torch_slang_op`** (`torch.autograd.Function`), tiled FlashAttention, pure-Slang `MiniLlama`, and parallel-chain GPU HMC with **ArviZ** (`to_arviz()`).
-
-## Multi-GPU Benchmarks (Pure Slang on Vulkan — Zero CUDA)
-
-| Benchmark | Steam Deck (RDNA2) | **RTX 5090 (Blackwell)** | **5090 vs Deck** |
-| --- | ---: | ---: | ---: |
-| `matmul_2048` / `4096` | `24.79 ms` (`693 GFLOPS`) | **`0.53 ms`** (`32.4 TFLOPS`) / **`2.75 ms`** (**`50.0 TFLOPS`**) | **`46.8×`** |
-| `fused_attention` (causal) | `1.041 ms` | **`0.120 ms`** | **`8.7×`** |
-| `silu_mse_bwd_1M` (`bwd_diff`) | `0.680 ms` (`49.3 GB/s`) | **`0.049 ms`** (**`685.7 GB/s`**) | **`13.9×`** |
-| `softmax` / `rmsnorm` (1024×512) | `0.190` / `0.266 ms` | **`0.059`** / **`0.055 ms`** | **`3.2–4.8×`** |
-| `hmc_40k` (Bayesian HMC `bwd_diff`) | `43.86 ms` (`934k draws/s`) | **`6.39 ms`** (**`6.41M draws/s`**) | **`6.9×`** |
-| `nbody_8192` ($O(N^2)$ gravity) | — | **`0.206 ms/step`** (**`326.2 G-int/s`**) | — |
-
-JSON reports: [`amd_custom_gpu_0405_radv_vangogh.json`](benchmarks/results/amd_custom_gpu_0405_radv_vangogh.json) · [`nvidia_geforce_rtx_5090.json`](benchmarks/results/nvidia_geforce_rtx_5090.json).
 
 ## Quickstart
 
@@ -85,14 +76,10 @@ out = pahoe.zeros(x.shape)
 saxpy(x=x, y=y, out=out, a=2.5)          # auto-reflected, auto-grid, cached
 ```
 
-## Reactive marimo Apps & Examples
+## More Reactive marimo Apps & Examples
 
 Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`):
 
-- **N-Body Galaxy** (`pixi run app-nbody`, [`apps/nbody.py`](apps/nbody.py)) — 60 FPS tiled $O(N^2)$ gravity + GPU AA starfield & ACES tonemapping.
-- **Gray-Scott** (`pixi run app-gray-scott`, [`apps/gray_scott.py`](apps/gray_scott.py)) — 60 FPS reaction-diffusion stencil ping-pong with live `(f, k)` phase sweeps & colormaps.
-- **Maxwell Photonics** (`pixi run app-maxwell`, [`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)) — 2D FDTD wave sim + live `bwd_diff` adjoint topology optimization for a silicon beam splitter.
-- **Power Plant Map** (`pixi run app-power-map`, [`apps/power_plants_map.py`](apps/power_plants_map.py)) — 60 FPS GPU glow map of 34,936 WRI plants with timeline, fuel/MW filters, zoom, and anomaly rings.
 - **Power Plants EDA** (`pixi run app-eda`, [`apps/power_plants_eda.py`](apps/power_plants_eda.py)) — GPU Welford profiling, era drift (PSI), DuckDB SQL, and custom Slang capacity-factor audit.
 - **Live Slang Studio** (`pixi run app-slang`, [`apps/slang_studio.py`](apps/slang_studio.py)) — 60 FPS interactive shader editor with auto-reflected UI sliders and live SPIR-V hot-reload.
 - **Zero-PyTorch Mini-Llama** (`pixi run app-llama`, [`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` (F32/F16/BF16) loading & checkpointing.
