@@ -4,13 +4,17 @@
 
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json` so every edit closes the loop in seconds. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
-![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](docs/assets/maxwell_photonics.png)
+| 2D Maxwell FDTD Inverse Silicon-Photonics Beam Splitter (`12.5×` optical power gain via Slang `bwd_diff`) |
+| :---: |
+| ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](docs/assets/maxwell_photonics.png) |
 
 | Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) | Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · GPU AA Starfield) |
 | :---: | :---: |
 | ![Gray-Scott Turing patterns](docs/assets/gray_scott.png) | ![Tiled N-Body galaxy merger](docs/assets/nbody_galaxy.png) |
 
-![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](docs/assets/wri_power_plants_map.png)
+| WRI Global Power Plants (`34,936` real plants · GeoArrow + Vulkan Slang Capacity-Factor Audit) |
+| :---: |
+| ![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](docs/assets/wri_power_plants_map.png) |
 
 ## Where `pahoehoe` sits
 
