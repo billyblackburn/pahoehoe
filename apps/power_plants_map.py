@@ -630,20 +630,24 @@ def _(
         )
 
     stream_view = mo.Html(stream_html(stream_port, 640, 320))
-    left = mo.vstack([stream_view, _legend], gap=0.4)
+    left = mo.vstack([stream_view, _legend], gap=0.4, align="start")
     controls = mo.vstack(
         [
-            mo.hstack([play_toggle, include_unknown], justify="start", align="center", gap=1.0),
-            mo.hstack([year, timeline_speed], widths="equal", gap=1.0),
-            mo.hstack([min_mw, size_var], widths="equal", gap=1.0),
+            mo.hstack(
+                [play_toggle, include_unknown, show_anomalies],
+                justify="start",
+                align="center",
+                gap=1.0,
+                wrap=True,
+            ),
+            mo.hstack([year, timeline_speed, min_mw], widths="equal", gap=1.0),
+            mo.hstack([size_var, point_size, glow], widths="equal", gap=1.0),
+            mo.hstack([exposure, color_mode, region], widths="equal", gap=1.0),
             fuel_filter,
-            mo.hstack([color_mode, region], widths="equal", gap=1.0),
-            mo.hstack([point_size, glow, exposure], widths="equal", gap=1.0),
-            show_anomalies,
         ],
         gap=0.55,
     )
-    mo.hstack([left, controls], align="start", gap=1.5)
+    mo.vstack([left, controls], gap=0.8, align="stretch")
     return
 
 
