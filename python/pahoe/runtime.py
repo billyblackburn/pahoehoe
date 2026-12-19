@@ -440,15 +440,16 @@ class Device:
         num_buffers: int,
         push_bytes: int = 0,
     ) -> Kernel:
-        """Load and cache a compiled Slang kernel on this Device."""
+        """Load and cache a compiled Slang kernel on this Device (thread-safe)."""
         key = (str(source), entry, int(num_buffers), int(push_bytes))
-        kern = self._kernel_cache.get(key)
-        if kern is None:
-            kern = self.load_slang(
-                source, entry=entry, num_buffers=num_buffers, push_bytes=push_bytes
-            )
-            self._kernel_cache[key] = kern
-        return kern
+        with self._lock:
+            kern = self._kernel_cache.get(key)
+            if kern is None:
+                kern = self.load_slang(
+                    source, entry=entry, num_buffers=num_buffers, push_bytes=push_bytes
+                )
+                self._kernel_cache[key] = kern
+            return kern
 
     @property
     def name(self) -> str:
@@ -544,17 +545,18 @@ class Device:
             use_cache=use_cache,
         )
         spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
-        ptr = _lib().pahoe_kernel_create(
-            self._ptr,
-            ctypes.addressof(spv_buf),
-            len(res.spv),
-            entry.encode("utf-8"),
-            int(num_buffers),
-            int(push_bytes),
-        )
-        if not ptr:
-            raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
-        return Kernel(self, ptr, num_buffers, push_bytes, compile_info=res)
+        with self._lock:
+            ptr = _lib().pahoe_kernel_create(
+                self._ptr,
+                ctypes.addressof(spv_buf),
+                len(res.spv),
+                entry.encode("utf-8"),
+                int(num_buffers),
+                int(push_bytes),
+            )
+            if not ptr:
+                raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
+            return Kernel(self, ptr, num_buffers, push_bytes, compile_info=res)
 
     def load_slang_source(
         self,
@@ -583,24 +585,25 @@ class Device:
                 )
         num_buffers = len(refl.buffers)
         spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
-        ptr = _lib().pahoe_kernel_create(
-            self._ptr,
-            ctypes.addressof(spv_buf),
-            len(res.spv),
-            entry.encode("utf-8"),
-            num_buffers,
-            refl.push_bytes,
-        )
-        if not ptr:
-            raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
-        return Kernel(
-            self,
-            ptr,
-            num_buffers,
-            refl.push_bytes,
-            reflection=refl,
-            runtime_compile_info=res,
-        )
+        with self._lock:
+            ptr = _lib().pahoe_kernel_create(
+                self._ptr,
+                ctypes.addressof(spv_buf),
+                len(res.spv),
+                entry.encode("utf-8"),
+                num_buffers,
+                refl.push_bytes,
+            )
+            if not ptr:
+                raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
+            return Kernel(
+                self,
+                ptr,
+                num_buffers,
+                refl.push_bytes,
+                reflection=refl,
+                runtime_compile_info=res,
+            )
 
     def close(self) -> None:
         if self._ptr:
