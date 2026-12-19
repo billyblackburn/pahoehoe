@@ -80,10 +80,27 @@ pahoehoe/
 └── repros/         # Minimal upstream Slang compiler reproducers
 ```
 
+## Verified Multi-GPU Benchmarks (Pure Slang on Vulkan — Zero CUDA)
+
+Repeatable JSON reports recorded by `pixi run python benchmarks/run.py` on **AMD Steam Deck (`RADV VANGOGH`, RDNA2)** and **NVIDIA GeForce RTX 5090 (Blackwell, Vulkan `1.4.312`, driver `580.105.08`, `discrete_staging`)**:
+
+| Benchmark | Steam Deck (RDNA2) | **RTX 5090 (Blackwell)** | **5090 vs Deck** |
+| --- | ---: | ---: | ---: |
+| `matmul_2048` (FP32 GEMM) | `24.79 ms` (`693 GFLOPS`) | **`0.530 ms`** (**`32.40 TFLOPS`**) | **`46.8×`** |
+| `matmul_4096` (FP32 GEMM) | — | **`2.750 ms`** (**`49.97 TFLOPS`**) | — |
+| `fused_attention_4h_256x64` (causal) | `1.041 ms` | **`0.120 ms`** | **`8.7×`** |
+| `silu_mse_bwd_1M` (`[Differentiable] bwd_diff`) | `0.680 ms` (`49.3 GB/s`) | **`0.049 ms`** (**`685.7 GB/s`**) | **`13.9×`** |
+| `softmax_1024x512` (subgroup) | `0.190 ms` | **`0.059 ms`** | **`3.2×`** |
+| `rmsnorm_1024x512` (subgroup) | `0.266 ms` | **`0.055 ms`** | **`4.8×`** |
+| `hmc_40k` (256-chain Bayesian HMC `bwd_diff`) | `43.86 ms` (`934k draws/s`) | **`6.39 ms`** (**`6.41M draws/s`**) | **`6.9×`** |
+| `nbody_8192` (tiled $O(N^2)$ gravity) | — | **`0.206 ms/step`** (**`326.2 G-int/s`**) | — |
+
+Full JSON reports: [`amd_custom_gpu_0405_radv_vangogh.json`](benchmarks/results/amd_custom_gpu_0405_radv_vangogh.json) · [`nvidia_geforce_rtx_5090.json`](benchmarks/results/nvidia_geforce_rtx_5090.json).
+
 ## Quickstart
 
 ```bash
-# 1. Install standalone toolchain (Slang 2026.14, Vulkan headers, CMake, pytest, JupyterLab)
+# 1. Install standalone toolchain (Slang 2026.14, Vulkan headers, CMake, pytest, marimo)
 pixi install
 
 # 2. Build libpahoe.so + libpahoe_slang.so and install editable
@@ -149,6 +166,7 @@ Interactive reactive apps live in [`apps/`](apps/) powered by [**marimo**](https
 | App | Launch command | What it covers |
 | --- | --- | --- |
 | [`apps/power_plants_eda.py`](apps/power_plants_eda.py) | `pixi run app-eda` | Interactive GPU EDA, era-drift sliders, custom Slang capacity-factor audit, leakage-safe `pahoe.features` pipeline + JSON `FitReceipt`, and DuckDB fuel mix. |
-| [`apps/slang_studio.py`](apps/slang_studio.py) | `pixi run app-slang` | Live Slang compute shader editor with in-process compilation, reflected `// @slider(...)` controls, and 4 GPU presets (including `[Differentiable]` `bwd_diff`). |
+| [`apps/slang_studio.py`](apps/slang_studio.py) | `pixi run app-slang` | **60 FPS** live Slang compute shader studio with in-process hot-reload, reflected `// @slider(...)` controls, and 4 GPU presets (including `[Differentiable]` `bwd_diff`). |
+| [`apps/nbody.py`](apps/nbody.py) | `marimo run apps/nbody.py` | **60 FPS** live GPU tiled $O(N^2)$ N-Body galaxy simulator with GPU sub-pixel anti-aliased Gaussian starfield & ACES tonemapper directly in VRAM. |
 | [`apps/mini_llama.py`](apps/mini_llama.py) | `pixi run app-llama` | Zero-PyTorch Mini-Llama (RMSNorm, RoPE, causal attention, `[Differentiable]` SwiGLU, GPU AdamW) trained live on Vulkan with checkpoint save/load and live sampling. |
-| [`apps/bayesian_hmc.py`](apps/bayesian_hmc.py) | `pixi run app-hmc` | Interactive PyMC-style parallel-chain Hamiltonian Monte Carlo on Vulkan (`[Differentiable]` Slang `bwd_diff()`) with live posterior uncertainty fans, R-hat, and 2D Banana geometry. |
+| [`apps/bayesian_hmc.py`](apps/bayesian_hmc.py) | `pixi run app-hmc` | Interactive PyMC-style parallel-chain Hamiltonian Monte Carlo on Vulkan (`[Differentiable]` Slang `bwd_diff()`, `to_arviz()`) with live posterior uncertainty fans, R-hat, and 2D Banana geometry. |
