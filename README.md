@@ -50,9 +50,15 @@ JSON reports: [`amd_custom_gpu_0405_radv_vangogh.json`](benchmarks/results/amd_c
 ## Quickstart
 
 ```bash
+pip install pahoehoe           # Linux x86_64 wheel (glibc 2.39+, only requires numpy + libvulkan1)
+pahoe doctor --json            # End-to-end compile -> dispatch -> download check
+```
+
+From source (with `pixi` toolchain):
+
+```bash
 pixi install && pixi run build && pixi run install-editable
-pixi run pahoe doctor --json   # End-to-end compile -> dispatch -> download check
-pixi run test-vvl              # Full 64-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
+pixi run test-vvl              # Full 79-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
 

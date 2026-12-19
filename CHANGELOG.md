@@ -8,6 +8,18 @@ All notable changes to `pahoehoe` are documented here.
 - **HuggingFace Llama checkpoints & half-precision `.safetensors` (`pahoe.safetensors`, `pahoe.mini_llama`):** zero-dependency **BF16** (bfloat16) and **F16** decoding into Vulkan `float32` tensors (`load_safetensors(..., cast_half_to_f32=True)` default for GPU arrays; F16 stays float16 only with `as_numpy=True, cast_half_to_f32=False`). `MiniLlama.save_safetensors()` / `MiniLlama.load_safetensors()` store weights, config, tokenizer, step count, and loss history in one pickle-free `.safetensors` file. `MiniLlama.from_hf_llama_safetensors()` loads standard HuggingFace `config.json` + single or sharded `LlamaForCausalLM` `*.safetensors` weights (F32/F16/BF16) directly onto Vulkan, transposing `[out, in]` weights, expanding GQA `num_key_value_heads`, and handling tied `embed_tokens`/`lm_head` — zero PyTorch or `transformers`.
 - **Zero-dependency Agent CLI (`pahoe`):** `pahoe profile <file> --json` (GPU EDA), `pahoe compare <a> <b> --fail-on-drift --json` (schema/PSI drift gate, exit 2 on drift), and `pahoe run <shader.slang>` (compile/reflect with `--describe`, or dispatch with `--input/--param/--output`).
 
+## [0.1.0] - 2026-12-19
+
+First stable `0.1.0` release of **pahoehoe** — published to **PyPI** (`pip install pahoehoe`) with 1 required dependency (`numpy`), **79/79 tests passing** under Vulkan Validation Layers across AMD RDNA2, NVIDIA Blackwell (RTX 5090), and CPU Mesa Lavapipe.
+
+### Added
+- **Zero-dependency Agent CLI (`python/pahoe/__main__.py`):** `pahoe profile <file> --json`, `pahoe compare <base> <cur> --fail-on-drift --json` (exit code 2 on drift), and `pahoe run <shader.slang> [--describe] [--input/--param/--output] --json`.
+- **`BF16` / `F16` `.safetensors` & HuggingFace `LlamaForCausalLM` loader (`pahoe.safetensors`, `pahoe.mini_llama`):** zero-dependency IEEE `BF16`/`F16` decoding, pickle-free `MiniLlama.save_safetensors()` / `load_safetensors()`, and `MiniLlama.from_hf_llama_safetensors()` supporting GQA head expansion and tied embeddings.
+- **Concurrency, pool-churn & boundary hardening (`tests/test_hardening.py`):** 4-thread shared-device stress test, mixed-size buffer pool churn + `trim_pool()`, prime/non-aligned shapes (`1..1003`), odd `matmul`/`fused_attention` dimensions, and `.safetensors` error validation.
+
+### Fixed
+- **Multithreaded `Device` kernel cache race (`python/pahoe/runtime.py`):** guarded `Device.cached_kernel`, `load_slang`, and `load_slang_source` with `self._lock` to prevent concurrent pipeline creation/eviction races.
+
 ## [0.1.0a2] - 2026-12-18
 
 Major expansion into a **1-dependency (`numpy`) pluggable Vulkan + Slang GPU compute layer**, verified **64/64 passing** under Vulkan Validation Layers on **AMD Steam Deck (RDNA2)**, **NVIDIA GeForce RTX 5090 (Blackwell)**, and **CPU Mesa Lavapipe**.
