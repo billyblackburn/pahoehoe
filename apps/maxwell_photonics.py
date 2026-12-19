@@ -651,6 +651,12 @@ def _(info, mo):
         **`{info.name}`** (`{info.driver_name}`). **Forward Wave** runs continuous 60 FPS interference
         through the silicon mask; **Live Inverse Design** runs one full unrolled adjoint + Adam step
         per rendered frame so the permittivity structure evolves while optical port power climbs.
+
+        **What this demonstrates:** the adjoint topology-optimization loop behind compact silicon-photonic
+        devices (beam splitters, mode converters, wavelength multiplexers): a forward Maxwell solve, a
+        reverse-mode gradient `∂L/∂ε` from Slang `bwd_diff`, and a gradient optimizer shaping the
+        permittivity map. This normalized 2D 40×40 TMz model is a teaching/benchmark scale, not a 3D
+        foundry signoff solver.
         """
     )
     return

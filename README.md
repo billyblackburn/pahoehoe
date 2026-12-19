@@ -87,7 +87,13 @@ saxpy(x=x, y=y, out=out, a=2.5)          # auto-reflected, auto-grid, cached
 
 ## Reactive marimo Apps & Examples
 
-Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`):
+Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`).
+
+**Why the live simulation apps?** They are end-to-end visual proofs of different GPU paths, not just eye candy:
+
+- **N-Body** exercises tiled $O(N^2)$ compute + atomics/splatting/ACES tonemapping at 60 FPS across AMD/NVIDIA/Lavapipe wave sizes.
+- **Gray-Scott** exercises a lightweight stencil ping-pong pipeline and shows live parameter sweeps crossing real phase boundaries (`f`, `k`) without restarting the field.
+- **Maxwell inverse photonics** exercises live differentiable physics: forward FDTD → reverse-mode adjoint gradient `∂L/∂ε` via Slang `bwd_diff` → optimizer updates. This is the adjoint topology-optimization loop used to design compact silicon-photonic beam splitters, mode converters, and wavelength multiplexers, not just a rendered wave animation. The app's normalized 2D 40×40 TMz grid is a teaching/benchmark model, not a 3D foundry signoff solver.
 
 - **60 FPS N-Body Galaxy** — `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py))
 - **60 FPS Gray-Scott Reaction-Diffusion** — `pixi run app-gray-scott` ([`apps/gray_scott.py`](apps/gray_scott.py)); live `(f, k, Du, Dv)` sliders, presets (Mitosis, Coral, Maze/Fingerprints, Solitons, Chaos), GPU colormaps, and seed buttons
