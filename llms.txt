@@ -3,11 +3,14 @@
 > Pluggable Slang-first Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
 > Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
 
-## Install & Health Check
+## Install & Agent CLI
 ```bash
 pip install pahoehoe
-pahoe doctor --json   # End-to-end compile -> dispatch -> download verification
-pahoe doctor --list   # Enumerate all Vulkan physical devices
+pahoe doctor --json                              # End-to-end compile -> dispatch -> download verification
+pahoe doctor --list                              # Enumerate all Vulkan physical devices
+pahoe profile data.parquet --json                # GPU EDA stats, histograms & SHA-256 receipt
+pahoe compare a.parquet b.parquet --fail-on-drift --json  # Schema/PSI drift gate (exit 2 on drift)
+pahoe run shader.slang --describe --json         # Compile & reflect (or execute with --input/--param/--output)
 ```
 
 ## Recipe 1: Write & Run a Custom Slang Kernel (Auto-Grid + Reflection)

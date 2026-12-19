@@ -14,6 +14,9 @@ pixi run marimo check apps/*.py  # Static DAG check of all reactive marimo apps
 pixi run test-vvl            # Full pytest suite on local GPU + PAHOE_VALIDATION=1
 pixi run test-lavapipe       # Full pytest suite on Mesa Lavapipe + PAHOE_VALIDATION=1 + PAHOE_REQUIRE_VULKAN=1
 pixi run pahoe doctor --json # Full end-to-end compile -> dispatch -> download health check
+pixi run pahoe profile data.parquet --json  # One-shot GPU EDA JSON report
+pixi run pahoe compare base.parquet cur.parquet --fail-on-drift --json  # Drift gate (exit 2 on drift)
+pixi run pahoe run shader.slang --describe --json  # Compile + reflect (or dispatch with --input/--param/--output)
 pixi run wheel-repaired      # Build self-contained manylinux wheel via auditwheel (--exclude libvulkan.so.1)
 pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>.json
 ```
