@@ -24,6 +24,11 @@
 | ![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/wri_power_plants_map.png) |
 | `pixi run app-power-map` ([`apps/power_plants_map.py`](apps/power_plants_map.py)) — 60 FPS GPU glow map of 34,936 WRI plants with timeline, fuel/MW filters, zoom, and anomaly rings. |
 
+| Parallel-Chain Bayesian HMC (`6.41M draws/s` on RTX 5090 · Slang `bwd_diff` + ArviZ) |
+| :---: |
+| ![Parallel-Chain Bayesian HMC on Vulkan — Linear Regression Uncertainty Fan and 2D Banana Posterior](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/bayesian_hmc.png) |
+| `pixi run app-hmc` ([`apps/bayesian_hmc.py`](apps/bayesian_hmc.py)) — parallel-chain GPU Hamiltonian Monte Carlo via Slang `bwd_diff` with ArviZ export. |
+
 ## Where `pahoehoe` sits
 
 `pahoehoe` is a **portable Vulkan + Slang GPU kernel layer** — not a new DataFrame or ML framework. It plugs underneath your existing tools via zero-copy **Arrow** and **Array API** contracts:
@@ -83,7 +88,6 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 - **Power Plants EDA** (`pixi run app-eda`, [`apps/power_plants_eda.py`](apps/power_plants_eda.py)) — GPU Welford profiling, era drift (PSI), DuckDB SQL, and custom Slang capacity-factor audit.
 - **Live Slang Studio** (`pixi run app-slang`, [`apps/slang_studio.py`](apps/slang_studio.py)) — 60 FPS interactive shader editor with auto-reflected UI sliders and live SPIR-V hot-reload.
 - **Zero-PyTorch Mini-Llama** (`pixi run app-llama`, [`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` (F32/F16/BF16) loading & checkpointing.
-- **Bayesian HMC** (`pixi run app-hmc`, [`apps/bayesian_hmc.py`](apps/bayesian_hmc.py)) — parallel-chain GPU Hamiltonian Monte Carlo via Slang `bwd_diff` with ArviZ export.
 
 CI-tested headless scripts live in [`examples/`](examples/) (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`, `mini_llama.py`).
 
