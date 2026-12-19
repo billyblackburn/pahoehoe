@@ -97,3 +97,105 @@ def test_mini_llama_trains_converges_and_checkpoints(device, tmp_path):
     sample2 = reloaded.generate("Pahoehoe", max_new_tokens=30, temperature=0.7, top_k=10, seed=99)
     assert sample1 == sample2
     assert reloaded.step_num == 40
+
+    # Pickle-free .safetensors round-trip
+    st_ckpt = model.save_safetensors(tmp_path / "mini_llama.safetensors")
+    reloaded_st = MiniLlama.load_safetensors(st_ckpt, device=device)
+    sample3 = reloaded_st.generate("Pahoehoe", max_new_tokens=30, temperature=0.7, top_k=10, seed=99)
+    assert sample3 == sample1
+    assert reloaded_st.step_num == 40
+
+
+def _write_bf16_safetensors(tensors: dict[str, np.ndarray], path) -> None:
+    """Write a spec-compliant BF16 .safetensors file (matching HuggingFace Llama checkpoints)."""
+    import json
+    import struct
+
+    header = {"__metadata__": {"format": "pt"}}
+    payloads = []
+    offset = 0
+    for name in sorted(tensors.keys()):
+        f32 = np.ascontiguousarray(tensors[name], dtype="<f4")
+        # Truncate float32 upper 16 bits -> bfloat16 little-endian
+        u16 = (f32.view("<u4") >> np.uint32(16)).astype("<u2")
+        raw = u16.tobytes()
+        header[name] = {
+            "dtype": "BF16",
+            "shape": [int(d) for d in f32.shape],
+            "data_offsets": [offset, offset + len(raw)],
+        }
+        payloads.append(raw)
+        offset += len(raw)
+    hb = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    pad = (-len(hb)) % 8
+    if pad:
+        hb += b" " * pad
+    with path.open("wb") as f:
+        f.write(struct.pack("<Q", len(hb)))
+        f.write(hb)
+        for raw in payloads:
+            f.write(raw)
+
+
+def test_hf_llama_bf16_gqa_safetensors_loader(device, tmp_path):
+    """Load a HuggingFace LlamaForCausalLM BF16 + GQA + tied-embeddings checkpoint onto Vulkan."""
+    import json
+
+    rng = np.random.default_rng(123)
+    V, D, H, KV_H, DFF, L = 32, 32, 4, 2, 64, 2
+    HD = D // H
+    hf_dir = tmp_path / "hf_tiny_llama"
+    hf_dir.mkdir()
+    (hf_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["LlamaForCausalLM"],
+                "vocab_size": V,
+                "hidden_size": D,
+                "num_hidden_layers": L,
+                "num_attention_heads": H,
+                "num_key_value_heads": KV_H,
+                "intermediate_size": DFF,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hf_tensors = {
+        "model.embed_tokens.weight": rng.normal(0.0, 0.1, size=(V, D)).astype(np.float32),
+        "model.norm.weight": np.ones((D,), dtype=np.float32),
+    }
+    for i in range(L):
+        pfx = f"model.layers.{i}"
+        hf_tensors[f"{pfx}.input_layernorm.weight"] = np.ones((D,), dtype=np.float32)
+        hf_tensors[f"{pfx}.post_attention_layernorm.weight"] = np.ones((D,), dtype=np.float32)
+        hf_tensors[f"{pfx}.self_attn.q_proj.weight"] = rng.normal(0.0, 0.1, size=(D, D)).astype(np.float32)
+        hf_tensors[f"{pfx}.self_attn.k_proj.weight"] = rng.normal(0.0, 0.1, size=(KV_H * HD, D)).astype(np.float32)
+        hf_tensors[f"{pfx}.self_attn.v_proj.weight"] = rng.normal(0.0, 0.1, size=(KV_H * HD, D)).astype(np.float32)
+        hf_tensors[f"{pfx}.self_attn.o_proj.weight"] = rng.normal(0.0, 0.1, size=(D, D)).astype(np.float32)
+        hf_tensors[f"{pfx}.mlp.gate_proj.weight"] = rng.normal(0.0, 0.1, size=(DFF, D)).astype(np.float32)
+        hf_tensors[f"{pfx}.mlp.up_proj.weight"] = rng.normal(0.0, 0.1, size=(DFF, D)).astype(np.float32)
+        hf_tensors[f"{pfx}.mlp.down_proj.weight"] = rng.normal(0.0, 0.1, size=(D, DFF)).astype(np.float32)
+
+    _write_bf16_safetensors(hf_tensors, hf_dir / "model.safetensors")
+
+    model = MiniLlama.from_hf_llama_safetensors(hf_dir, seq_len=16, device=device)
+    assert model.config.vocab_size == V
+    assert model.config.d_model == D
+    assert model.config.n_layers == L
+    assert model.config.n_heads == H
+    assert model.config.d_ff == DFF
+
+    # Verify tied lm_head matches embed^T (after BF16 rounding)
+    np.testing.assert_allclose(model.params["lm_head"].to_numpy(), model.params["embed"].to_numpy().T, atol=1e-6)
+    # Verify GQA expansion repeated each KV head twice
+    wk = model.params["l0.wk"].to_numpy()  # [D, H*HD]
+    np.testing.assert_allclose(wk[:, 0:HD], wk[:, HD : 2 * HD], atol=1e-6)
+    np.testing.assert_allclose(wk[:, 2 * HD : 3 * HD], wk[:, 3 * HD : 4 * HD], atol=1e-6)
+
+    # Verify forward pass produces finite logits on Vulkan
+    tokens = np.array([[1, 5, 12, 3, 7]], dtype=np.int32)
+    logits, _ = model.forward(tokens, save_cache=False)
+    out = logits.to_numpy()
+    assert out.shape == (5, V)
+    assert np.isfinite(out).all()

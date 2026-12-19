@@ -36,6 +36,13 @@ _NP_TO_ST = {
 _ST_TO_NP = {v: np.dtype(k).newbyteorder("<") for k, v in _NP_TO_ST.items()}
 
 
+def _decode_bf16(raw_file: bytes, offset: int, count: int, shape: Tuple[int, ...]) -> np.ndarray:
+    """Decode IEEE bfloat16 (`BF16`) little-endian bytes to float32."""
+    u16 = np.frombuffer(raw_file, dtype="<u2", count=count, offset=offset)
+    u32 = u16.astype(np.uint32) << np.uint32(16)
+    return u32.view(np.float32).reshape(shape).copy()
+
+
 def save_safetensors(
     tensors: Mapping[str, Union[Array, np.ndarray]],
     path: Union[str, Path],
@@ -121,8 +128,14 @@ def load_safetensors(
     *,
     device: Optional[Device] = None,
     as_numpy: bool = False,
+    cast_half_to_f32: bool = True,
 ) -> Dict[str, Union[Array, np.ndarray]]:
-    """Load tensors from a `.safetensors` file directly into Vulkan `pahoe.Array`s (or NumPy)."""
+    """Load tensors from a `.safetensors` file directly into Vulkan `pahoe.Array`s (or NumPy).
+
+    Supports `F32`, `F16`, `BF16`, `F64`, `I32`, `I64`, `I16`, `I8`, `U32`, `U64`, `U16`, `U8`, `BOOL`.
+    `BF16` is decoded to `float32`; `F16` is upcast to `float32` when `cast_half_to_f32=True` (default)
+    or when loading into `pahoe.Array`.
+    """
     raw_file = Path(path).read_bytes()
     header, data_start = _parse_header(raw_file)
     data_len = len(raw_file) - data_start
@@ -133,21 +146,27 @@ def load_safetensors(
         if name == "__metadata__":
             continue
         st_dtype = info["dtype"]
-        if st_dtype not in _ST_TO_NP:
-            raise ValueError(f"Unsupported safetensors dtype {st_dtype!r} for tensor {name!r}")
-        np_dt = _ST_TO_NP[st_dtype]
         shape = tuple(int(d) for d in info["shape"])
         start, end = int(info["data_offsets"][0]), int(info["data_offsets"][1])
         if start < 0 or end < start or end > data_len:
             raise ValueError(
                 f"Invalid safetensors data_offsets [{start}, {end}] for tensor {name!r} (data_len={data_len})"
             )
-        arr = np.frombuffer(
-            raw_file,
-            dtype=np_dt,
-            count=(end - start) // np_dt.itemsize,
-            offset=data_start + start,
-        ).reshape(shape).copy()
+
+        if st_dtype == "BF16":
+            arr = _decode_bf16(raw_file, data_start + start, (end - start) // 2, shape)
+        else:
+            if st_dtype not in _ST_TO_NP:
+                raise ValueError(f"Unsupported safetensors dtype {st_dtype!r} for tensor {name!r}")
+            np_dt = _ST_TO_NP[st_dtype]
+            arr = np.frombuffer(
+                raw_file,
+                dtype=np_dt,
+                count=(end - start) // np_dt.itemsize,
+                offset=data_start + start,
+            ).reshape(shape).copy()
+            if st_dtype == "F16" and (cast_half_to_f32 or not as_numpy):
+                arr = arr.astype(np.float32)
 
         if as_numpy:
             out[name] = arr

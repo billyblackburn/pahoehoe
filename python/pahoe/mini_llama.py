@@ -19,6 +19,7 @@ import numpy as np
 from .array import Array, asarray, default_device, permute_dims, zeros
 from .cache import shader_path
 from .runtime import Device
+from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
 
 _LLAMA_SHADER = "nn/mini_llama.slang"
 
@@ -647,4 +648,135 @@ class MiniLlama:
         model.loss_history = [float(x) for x in meta.get("loss_history", [])]
         for k in list(model.params.keys()):
             model.params[k] = asarray(z[f"p::{k}"].astype(np.float32), device=model.device)
+        return model
+
+    def save_safetensors(self, path: str | Path) -> Path:
+        """Save model weights, config, and tokenizer as a pickle-free `.safetensors` file."""
+        meta = {
+            "format": "pahoehoe.mini_llama",
+            "config_json": json.dumps(asdict(self.config)),
+            "tokenizer_json": json.dumps(self.tokenizer.to_dict()),
+            "step_num": str(self.step_num),
+            "loss_history_json": json.dumps(self.loss_history),
+        }
+        return save_safetensors(self.params, path, metadata=meta)
+
+    @classmethod
+    def load_safetensors(cls, path: str | Path, *, device: Optional[Device] = None) -> "MiniLlama":
+        """Load a `MiniLlama` checkpoint saved via `save_safetensors()`."""
+        header = read_safetensors_metadata(path)
+        meta = header.get("__metadata__", {})
+        if "config_json" not in meta or "tokenizer_json" not in meta:
+            raise ValueError(
+                f"{path} is missing pahoehoe.mini_llama metadata; "
+                "for HuggingFace Llama checkpoints use MiniLlama.from_hf_llama_safetensors()."
+            )
+        cfg = MiniLlamaConfig(**json.loads(meta["config_json"]))
+        tok = CharTokenizer.from_dict(json.loads(meta["tokenizer_json"]))
+        model = cls(cfg, tok, device=device)
+        model.step_num = int(meta.get("step_num", "0"))
+        model.loss_history = [float(x) for x in json.loads(meta.get("loss_history_json", "[]"))]
+        loaded = load_safetensors(path, device=model.device)
+        for k in list(model.params.keys()):
+            if k not in loaded:
+                raise KeyError(f"Missing weight {k!r} in safetensors checkpoint {path}")
+            model.params[k] = loaded[k]  # type: ignore[assignment]
+        return model
+
+    @classmethod
+    def from_hf_llama_safetensors(
+        cls,
+        path_or_dir: str | Path,
+        *,
+        config: Optional[Dict[str, Any]] = None,
+        tokenizer: Optional[CharTokenizer] = None,
+        seq_len: int = 128,
+        device: Optional[Device] = None,
+    ) -> "MiniLlama":
+        """Load standard HuggingFace `LlamaForCausalLM` `.safetensors` weights (F32/F16/BF16) onto Vulkan.
+
+        Accepts either a directory containing `config.json` + `model.safetensors` (or sharded
+        `*.safetensors`), or a single `.safetensors` file with an explicit `config` dict.
+        Supports GQA (`num_key_value_heads < num_attention_heads`) via automatic head expansion
+        and tied `embed_tokens`/`lm_head` weights. Zero PyTorch or `transformers` required.
+        """
+        p = Path(path_or_dir)
+        if p.is_dir():
+            cfg_path = p / "config.json"
+            if config is None:
+                if not cfg_path.exists():
+                    raise FileNotFoundError(f"Expected HuggingFace config.json in {p}")
+                config = json.loads(cfg_path.read_text(encoding="utf-8"))
+            st_files = sorted(p.glob("*.safetensors"))
+            if not st_files:
+                raise FileNotFoundError(f"No .safetensors files found in {p}")
+        else:
+            if config is None:
+                sibling_cfg = p.parent / "config.json"
+                if sibling_cfg.exists():
+                    config = json.loads(sibling_cfg.read_text(encoding="utf-8"))
+                else:
+                    raise ValueError("Pass `config={...}` or place config.json next to the .safetensors file")
+            st_files = [p]
+
+        raw_weights: Dict[str, np.ndarray] = {}
+        for sf in st_files:
+            raw_weights.update(load_safetensors(sf, as_numpy=True, cast_half_to_f32=True))  # type: ignore[arg-type]
+
+        vocab_size = int(config["vocab_size"])
+        d_model = int(config["hidden_size"])
+        n_layers = int(config["num_hidden_layers"])
+        n_heads = int(config["num_attention_heads"])
+        n_kv_heads = int(config.get("num_key_value_heads", n_heads))
+        d_ff = int(config["intermediate_size"])
+        head_dim = d_model // n_heads
+        if n_heads % n_kv_heads != 0:
+            raise ValueError(f"num_attention_heads ({n_heads}) must be divisible by num_key_value_heads ({n_kv_heads})")
+        kv_repeat = n_heads // n_kv_heads
+
+        cfg = MiniLlamaConfig(
+            vocab_size=vocab_size,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            d_ff=d_ff,
+            seq_len=int(seq_len),
+        )
+        tok = tokenizer or CharTokenizer([chr(i) if i < 128 else f"<{i}>" for i in range(vocab_size)])
+        model = cls(cfg, tok, device=device)
+
+        def _req(key: str) -> np.ndarray:
+            if key not in raw_weights:
+                raise KeyError(f"Missing HuggingFace Llama tensor {key!r} in {[str(f) for f in st_files]}")
+            return raw_weights[key].astype(np.float32, copy=False)
+
+        def _expand_kv(w_out_in: np.ndarray) -> np.ndarray:
+            # HF Linear stores [n_kv_heads * head_dim, d_model] -> expand to [n_heads * head_dim, d_model]
+            if kv_repeat == 1:
+                return w_out_in
+            reshaped = w_out_in.reshape(n_kv_heads, head_dim, d_model)
+            expanded = np.repeat(reshaped, kv_repeat, axis=0)
+            return expanded.reshape(n_heads * head_dim, d_model)
+
+        embed_w = _req("model.embed_tokens.weight")
+        model.params["embed"] = asarray(embed_w, device=model.device)
+        model.params["rms_f"] = asarray(_req("model.norm.weight"), device=model.device)
+        if "lm_head.weight" in raw_weights:
+            lm_w = raw_weights["lm_head.weight"].astype(np.float32, copy=False).T
+        else:
+            lm_w = embed_w.T  # tied embeddings
+        model.params["lm_head"] = asarray(np.ascontiguousarray(lm_w), device=model.device)
+
+        for i in range(n_layers):
+            pfx = f"model.layers.{i}"
+            model.params[f"l{i}.rms1"] = asarray(_req(f"{pfx}.input_layernorm.weight"), device=model.device)
+            model.params[f"l{i}.rms2"] = asarray(_req(f"{pfx}.post_attention_layernorm.weight"), device=model.device)
+            model.params[f"l{i}.wq"] = asarray(np.ascontiguousarray(_req(f"{pfx}.self_attn.q_proj.weight").T), device=model.device)
+            model.params[f"l{i}.wk"] = asarray(np.ascontiguousarray(_expand_kv(_req(f"{pfx}.self_attn.k_proj.weight")).T), device=model.device)
+            model.params[f"l{i}.wv"] = asarray(np.ascontiguousarray(_expand_kv(_req(f"{pfx}.self_attn.v_proj.weight")).T), device=model.device)
+            model.params[f"l{i}.wo"] = asarray(np.ascontiguousarray(_req(f"{pfx}.self_attn.o_proj.weight").T), device=model.device)
+            model.params[f"l{i}.w_gate"] = asarray(np.ascontiguousarray(_req(f"{pfx}.mlp.gate_proj.weight").T), device=model.device)
+            model.params[f"l{i}.w_up"] = asarray(np.ascontiguousarray(_req(f"{pfx}.mlp.up_proj.weight").T), device=model.device)
+            model.params[f"l{i}.w_down"] = asarray(np.ascontiguousarray(_req(f"{pfx}.mlp.down_proj.weight").T), device=model.device)
+
         return model
