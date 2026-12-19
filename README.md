@@ -87,23 +87,16 @@ saxpy(x=x, y=y, out=out, a=2.5)          # auto-reflected, auto-grid, cached
 
 ## Reactive marimo Apps & Examples
 
-Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`).
+Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`):
 
-**Why the live simulation apps?** They are end-to-end visual proofs of different GPU paths, not just eye candy:
-
-- **N-Body** exercises tiled $O(N^2)$ compute + atomics/splatting/ACES tonemapping at 60 FPS across AMD/NVIDIA/Lavapipe wave sizes.
-- **Power Plant Map** exercises real-world geolocated data + additive GPU point splatting at 60 FPS: a live timeline, fuel/capacity filters, uniform-vs-capacity marker scaling, recolor modes, and zoom presets all update the same resident point buffer without reloading data.
-- **Gray-Scott** exercises a lightweight stencil ping-pong pipeline and shows live parameter sweeps crossing real phase boundaries (`f`, `k`) without restarting the field.
-- **Maxwell inverse photonics** exercises live differentiable physics: forward FDTD → reverse-mode adjoint gradient `∂L/∂ε` via Slang `bwd_diff` → optimizer updates. This is the adjoint topology-optimization loop used to design compact silicon-photonic beam splitters, mode converters, and wavelength multiplexers, not just a rendered wave animation. The app's normalized 2D 40×40 TMz grid is a teaching/benchmark model, not a 3D foundry signoff solver.
-
-- **60 FPS N-Body Galaxy** — `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py))
-- **60 FPS Gray-Scott Reaction-Diffusion** — `pixi run app-gray-scott` ([`apps/gray_scott.py`](apps/gray_scott.py)); live `(f, k, Du, Dv)` sliders, presets (Mitosis, Coral, Maze/Fingerprints, Solitons, Chaos), GPU colormaps, and seed buttons — `f`/`k` pick the reaction regime, `Du`/`Dv` set feature scale, substeps control speed, colormap is display-only, and seed buttons place new `V` nuclei
-- **Live Maxwell FDTD Inverse Silicon Photonics** — `pixi run app-maxwell` ([`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)); forward 60 FPS `Ez`/`|Ez|²` wave mode overlaid on the silicon mask (`λ`, `Δn`, steps/frame, phase) + live `bwd_diff` inverse-design mode with split wave/ε-or-gradient view, Optimize/Pause/Reset, learning rate, target split ratio, and binarization/filter strength
-- **60 FPS Live Slang Studio** — `pixi run app-slang` ([`apps/slang_studio.py`](apps/slang_studio.py))
-- **WRI Power Plants GPU EDA** — `pixi run app-eda` ([`apps/power_plants_eda.py`](apps/power_plants_eda.py))
-- **60 FPS Live WRI Power Plant GPU Map** — `pixi run app-power-map` ([`apps/power_plants_map.py`](apps/power_plants_map.py)); all 34,936 plants rendered as additive GPU glow splats with a playable 1896–2020 timeline, min-capacity/fuel filters, uniform-vs-capacity marker sizing, color-by fuel/capacity/year/capacity-factor modes, region zoom, and CF > 100% anomaly rings
-- **Zero-PyTorch Mini-Llama** — `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)); load real HuggingFace Llama checkpoints with `MiniLlama.from_hf_llama_safetensors("path/to/hf_dir")` (F32/F16/BF16 `.safetensors`, zero PyTorch/transformers) and save pickle-free full checkpoints with `model.save_safetensors("ckpt.safetensors")` / `MiniLlama.load_safetensors("ckpt.safetensors")`
-- **Parallel-Chain Bayesian HMC** — `pixi run app-hmc` ([`apps/bayesian_hmc.py`](apps/bayesian_hmc.py))
+- **N-Body Galaxy** (`pixi run app-nbody`, [`apps/nbody.py`](apps/nbody.py)) — 60 FPS tiled $O(N^2)$ gravity + GPU AA starfield & ACES tonemapping.
+- **Gray-Scott** (`pixi run app-gray-scott`, [`apps/gray_scott.py`](apps/gray_scott.py)) — 60 FPS reaction-diffusion stencil ping-pong with live `(f, k)` phase sweeps & colormaps.
+- **Maxwell Photonics** (`pixi run app-maxwell`, [`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)) — 2D FDTD wave sim + live `bwd_diff` adjoint topology optimization for a silicon beam splitter.
+- **Power Plant Map** (`pixi run app-power-map`, [`apps/power_plants_map.py`](apps/power_plants_map.py)) — 60 FPS GPU glow map of 34,936 WRI plants with timeline, fuel/MW filters, zoom, and anomaly rings.
+- **Power Plants EDA** (`pixi run app-eda`, [`apps/power_plants_eda.py`](apps/power_plants_eda.py)) — GPU Welford profiling, era drift (PSI), DuckDB SQL, and custom Slang capacity-factor audit.
+- **Live Slang Studio** (`pixi run app-slang`, [`apps/slang_studio.py`](apps/slang_studio.py)) — 60 FPS interactive shader editor with auto-reflected UI sliders and live SPIR-V hot-reload.
+- **Zero-PyTorch Mini-Llama** (`pixi run app-llama`, [`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` (F32/F16/BF16) loading & checkpointing.
+- **Bayesian HMC** (`pixi run app-hmc`, [`apps/bayesian_hmc.py`](apps/bayesian_hmc.py)) — parallel-chain GPU Hamiltonian Monte Carlo via Slang `bwd_diff` with ArviZ export.
 
 CI-tested headless scripts live in [`examples/`](examples/) (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`, `mini_llama.py`).
 
