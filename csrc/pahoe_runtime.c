@@ -369,6 +369,14 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
     vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->mem_props);
+    /* On discrete GPUs with Resizable BAR, DEVICE_LOCAL | HOST_VISIBLE is PCIe
+     * write-combined VRAM where CPU readbacks are uncached (~50 MB/s — 150x slower
+     * than DMA staging to HOST_CACHED RAM). Use discrete staging by default on
+     * discrete GPUs while keeping zero-copy unified memory on APUs / iGPUs. */
+    if (ctx->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+        !env_is_enabled("PAHOE_FORCE_UNIFIED")) {
+        ctx->force_staging = 1;
+    }
     VkPhysicalDeviceDriverProperties driver_props = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
     };
@@ -626,7 +634,8 @@ int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out) {
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         0
     );
-    out->has_unified_memory = (unified >= 0) ? 1 : 0;
+    out->has_unified_memory =
+        (unified >= 0 && ctx->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) ? 1 : 0;
     out->force_staging = ctx->force_staging;
     out->validation_enabled = ctx->validation_enabled;
     out->has_float64 = ctx->has_float64;
