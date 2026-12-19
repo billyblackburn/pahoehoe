@@ -3,6 +3,7 @@
 - **Compiler version:** `slangc 2026.14` (Linux x86_64, conda-forge)
 - **Targets affected:** All tested targets (`-target spirv -emit-spirv-directly`, `-target hlsl`, `-target glsl`), both `float` and `double`
 - **Upstream issue:** https://github.com/shader-slang/slang/issues/15324 (filed 2026-12-18)
+- **Upstream triage (2026-12-19):** reproduced by `nv-slang-bot` as a frontend parser bug, not the checker ([analysis](https://github.com/shader-slang/slang/issues/15324#issuecomment-7858647862)). Parentheses are probed through `tryParseExpression`, which parses the inner expression into a throwaway diagnostic sink and discards buffered parse-time warnings when the probe succeeds. Recommended fix: forward the probe sink's diagnostics to the real sink on success (~10–20 lines in `tryParseExpression`); awaiting maintainer sign-off/label.
 
 ## GitHub Issue
 
