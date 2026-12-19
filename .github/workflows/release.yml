@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_existing_tag:
+        description: "Existing GitHub Release tag to publish to PyPI (leave empty for normal tag builds)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -11,6 +18,7 @@ permissions:
 
 jobs:
   build-and-release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,4 +104,24 @@ jobs:
         with:
           name: release-dists
           path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-existing-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_existing_tag != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pahoehoe
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download verified wheel and sdist from the GitHub Release
+        env:
+          TAG: ${{ inputs.publish_existing_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "pahoehoe-*" --dir dist
+          ls -lh dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
