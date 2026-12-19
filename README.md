@@ -29,12 +29,12 @@ string templates and Python shader ASTs with:
 - **Slim C11 Vulkan runtime (`csrc/`):** ~930 lines of C11 (`libpahoe.so`) with
   one strict binding contract (set 0, SSBO bindings `0..7` + push constants up
   to 128 bytes), deferred command-buffer batching, a power-of-two `VkBuffer`
-  pool, automatic `DEVICE_LOCAL` + staging transfers on discrete GPUs (zero-copy
-  unified memory on APUs/ReBAR), and `PAHOE_VALIDATION=1` Vulkan Validation
+  pool, automatic `DEVICE_LOCAL` + `HOST_CACHED` DMA staging on discrete GPUs
+  (zero-copy unified memory on APUs/iGPUs), and `PAHOE_VALIDATION=1` Vulkan Validation
   Layers support — zero per-kernel glue code, zero CUDA, zero PyTorch required.
-- **In-process runtime compilation + reflection (`csrc/pahoe_slang.cpp`, `%%slang`, `pahoe.live_editor`):**
+- **In-process runtime compilation + reflection (`csrc/pahoe_slang.cpp`, `apps/slang_studio.py`):**
   links `libslang-compiler.so` directly (inspired by `nvpro-samples/vk_slang_editor`)
-  for ~65 ms hot-reloads in Jupyter, reflected keyword dispatch (zero `struct.pack`),
+  for instant hot-reloads in marimo, reflected keyword dispatch (zero `struct.pack`),
   and auto-generated sliders for reflected push-constant uniforms.
 - **Content-addressed `.spv` disk cache (`python/pahoe/cache.py`):** SHA-256
   hashes source + imported `.slang` modules + entry point + flags + `slangc`
