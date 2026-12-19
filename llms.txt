@@ -57,10 +57,16 @@ slang_op = pahoe.torch_slang_op(fwd_fn, bwd_fn)
 res = pahoe.mcmc.sample_hmc("linear_regression", x=x, y=y, n_chains=256, n_draws=160)
 idata = res.to_arviz()
 
-# 5. Zero-dependency .safetensors & DLPack tensor handoff
+# 5. Zero-dependency .safetensors & DLPack tensor handoff (BF16/F16 decode to float32 on GPU)
 pahoe.save_safetensors({"w": w_gpu}, "weights.safetensors")
 w_gpu = pahoe.load_safetensors("weights.safetensors")["w"]
 w_np = np.from_dlpack(w_gpu)
+
+# 6. HuggingFace LlamaForCausalLM weights (F32/F16/BF16, GQA, tied embeddings) & pickle-free checkpoints
+from pahoe.mini_llama import MiniLlama
+model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")  # config.json + *.safetensors
+model.save_safetensors("mini_llama.safetensors")
+model = MiniLlama.load_safetensors("mini_llama.safetensors")
 ```
 
 ## Core API Surface
@@ -72,8 +78,8 @@ w_np = np.from_dlpack(w_gpu)
 - `pahoe.eda` — `profile(df)` (GPU Welford stats, histograms, GeoArrow bbox/CRS, SHA-256 receipts) & `compare(base, cur)` (PSI/drift)
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
 - `pahoe.mcmc` — `sample_hmc(...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
-- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW)
-- `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors`, `read_safetensors_metadata`
+- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, and `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`)
+- `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.torch_slang_op` — Optional `torch.autograd.Function` wrapper over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
 - `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`)

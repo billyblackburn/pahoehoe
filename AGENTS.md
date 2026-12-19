@@ -33,8 +33,8 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
   - `domains/` — Physics & simulation kernels (`maxwell_fdtd_*`, `gray_scott`, `nbody`).
 - `python/pahoe/` — Thin Python package (only `numpy` required; everything else is lazy/optional):
   - Core: `runtime.py`, `array.py` (Array API 2023.12 + DLPack), `nn.py`, `cache.py`, `slang_rt.py`, `testing.py`, `bench.py`, `__main__.py`.
-  - Pluggable interop: `safetensors.py` (zero-dep), `torch_bridge.py` (`torch_slang_op`), `arrow/interop.py` (`register_duckdb_udf`, `polars_expr`, `polars_batch_fn`), `arrow/geo.py` (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
-  - Higher-level modules: `arrow/`, `eda/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc` + `to_arviz()`), `mini_llama.py`, `editor.py` (lazy).
+  - Pluggable interop: `safetensors.py` (zero-dep, F32/F16/BF16 decode), `torch_bridge.py` (`torch_slang_op`), `arrow/interop.py` (`register_duckdb_udf`, `polars_expr`, `polars_batch_fn`), `arrow/geo.py` (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
+  - Higher-level modules: `arrow/`, `eda/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc` + `to_arviz()`), `mini_llama.py` (`save_safetensors`/`load_safetensors`, `from_hf_llama_safetensors` for HuggingFace F32/F16/BF16 Llama checkpoints), `editor.py` (lazy).
 - `apps/` — Reactive **marimo** Python apps (`slang_studio.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`) — runnable as both web apps (`marimo run`) and plain Python scripts (`python apps/<name>.py`).
 - `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`).
 - `tests/` — Fast pytest suite (~10 s, 64+ tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).

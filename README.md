@@ -32,7 +32,7 @@ Named after *pāhoehoe* — smooth, low-viscosity lava — it requires **only `n
 
 - **Pure Slang + C11 Vulkan (`shaders/`, `csrc/`):** generics, `[Differentiable]` `bwd_diff()`, in-process `libslang-compiler.so` reflection, SHA-256 `.spv` cache, and automatic `HOST_CACHED` DMA staging on discrete GPUs (zero-copy on APUs).
 - **Columnar & Geo (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`):** zero-copy Arrow C Data Interface, native 64-bit `float64`/`int64`, Kleene nulls, inline **DuckDB SQL UDFs**, **Polars `LazyFrame`** expressions, **GeoArrow / GeoParquet / Lonboard**, GPU Welford EDA + drift, and sklearn-compatible leakage-safe `FeaturePipeline`.
-- **Tensors, Autodiff & MCMC (`pahoe.Array`, `nn`, `mini_llama`, `mcmc`):** Python Array API 2023.12, **DLPack** (`from_dlpack`), **`.safetensors`** I/O, **`pahoe.torch_slang_op`** (`torch.autograd.Function`), tiled FlashAttention, pure-Slang `MiniLlama`, and parallel-chain GPU HMC with **ArviZ** (`to_arviz()`).
+- **Tensors, Autodiff & MCMC (`pahoe.Array`, `nn`, `mini_llama`, `mcmc`):** Python Array API 2023.12, **DLPack** (`from_dlpack`), **`.safetensors`** I/O with zero-dependency **BF16/F16→float32** decoding, **`MiniLlama.save_safetensors()`/`load_safetensors()`** pickle-free checkpoints, and **`MiniLlama.from_hf_llama_safetensors()`** loading HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, transposes, tied embeddings) directly onto Vulkan — no PyTorch or `transformers`. Plus **`pahoe.torch_slang_op`** (`torch.autograd.Function`), tiled FlashAttention, pure-Slang `MiniLlama`, and parallel-chain GPU HMC with **ArviZ** (`to_arviz()`).
 
 ## Multi-GPU Benchmarks (Pure Slang on Vulkan — Zero CUDA)
 
@@ -84,7 +84,7 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 - **60 FPS N-Body Galaxy** — `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py))
 - **60 FPS Live Slang Studio** — `pixi run app-slang` ([`apps/slang_studio.py`](apps/slang_studio.py))
 - **WRI Power Plants GPU EDA** — `pixi run app-eda` ([`apps/power_plants_eda.py`](apps/power_plants_eda.py))
-- **Zero-PyTorch Mini-Llama** — `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py))
+- **Zero-PyTorch Mini-Llama** — `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)); load real HuggingFace Llama checkpoints with `MiniLlama.from_hf_llama_safetensors("path/to/hf_dir")` (F32/F16/BF16 `.safetensors`, zero PyTorch/transformers) and save pickle-free full checkpoints with `model.save_safetensors("ckpt.safetensors")` / `MiniLlama.load_safetensors("ckpt.safetensors")`
 - **Parallel-Chain Bayesian HMC** — `pixi run app-hmc` ([`apps/bayesian_hmc.py`](apps/bayesian_hmc.py))
 
 CI-tested headless scripts live in [`examples/`](examples/) (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`, `mini_llama.py`).
