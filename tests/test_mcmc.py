@@ -144,3 +144,71 @@ def test_hmc_arviz_export_contract(device, monkeypatch):
     monkeypatch.setitem(sys.modules, "arviz", None)
     with pytest.raises(ImportError, match="pip install arviz"):
         res.to_arviz()
+
+
+def test_sample_slang_hmc_custom_logp_with_data_and_arviz(device):
+    """Verify user-supplied [Differentiable] Slang logp runs on parallel GPU HMC -> ArviZ layout."""
+    rng = np.random.default_rng(123)
+    true_mu = 3.25
+    obs = rng.normal(true_mu, 1.0, size=40).astype(np.float32)
+
+    # Exact conjugate posterior for mu: prior N(0, 10^2), likelihood y_i ~ N(mu, 1^2)
+    prior_var = 100.0
+    post_var = 1.0 / (1.0 / prior_var + obs.size)
+    post_mean = post_var * float(obs.sum())
+    post_std = math.sqrt(post_var)
+
+    logp_src = """
+[Differentiable]
+float logp(float q[DIM], no_diff uint n_data) {
+    float mu = q[0];
+    float t1 = q[1];
+    float t2 = q[2];
+    float lp = -0.5f * (mu * mu) / 100.0f;
+    [MaxIters(64)]
+    for (uint i = 0u; i < n_data; ++i) {
+        float diff = data[i] - mu;
+        lp -= 0.5f * diff * diff;
+    }
+    float d1 = (t1 - 2.0f) / 0.5f;
+    float d2 = (t2 + 1.5f) / 0.25f;
+    lp -= 0.5f * (d1 * d1 + d2 * d2);
+    return lp;
+}
+"""
+    res = mcmc.sample_slang_hmc(
+        logp_src,
+        ["mu", "theta1", "theta2"],
+        data=obs,
+        n_chains=128,
+        n_warmup=200,
+        n_draws=160,
+        step_size=0.03,
+        n_leapfrog=12,
+        init=np.array([post_mean, 2.0, -1.5], dtype=np.float32),
+        seed=7,
+        device=device,
+    )
+    assert res.draws.shape == (128, 160, 3)
+    assert res.accept_rate > 0.6
+    assert abs(res.summary["mu"].mean - post_mean) < 0.08
+    assert abs(res.summary["mu"].std - post_std) < 0.08
+    assert abs(res.summary["theta1"].mean - 2.0) < 0.1
+    assert abs(res.summary["theta2"].mean + 1.5) < 0.08
+    assert max(p.r_hat for p in res.summary.values()) < 1.05
+
+    post = res.to_posterior_dict()
+    assert set(post.keys()) == {"mu", "theta1", "theta2"}
+    assert post["mu"].shape == (128, 160)
+
+
+def test_sample_slang_hmc_validation_errors(device):
+    import pytest
+
+    dummy = "[Differentiable]\nfloat logp(float q[DIM], no_diff uint n_data) { return -0.5f * q[0] * q[0]; }"
+    with pytest.raises(ValueError, match="1 <= dim <= 32"):
+        mcmc.sample_slang_hmc(dummy, [], device=device)
+    with pytest.raises(ValueError, match="1 <= dim <= 32"):
+        mcmc.sample_slang_hmc(dummy, [f"p{i}" for i in range(33)], device=device)
+    with pytest.raises(ValueError, match="init must have shape"):
+        mcmc.sample_slang_hmc(dummy, ["a", "b"], init=np.zeros((3,)), device=device)
