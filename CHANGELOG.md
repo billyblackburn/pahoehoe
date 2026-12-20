@@ -2,7 +2,9 @@
 
 All notable changes to `pahoehoe` are documented here.
 
-## [Unreleased]
+## [0.1.2] - 2026-12-20
+
+Bridge-first release — **92/92 tests passing** under Vulkan Validation Layers, portable `manylinux_2_24_x86_64` wheel bundling Slang `2026.24.2`, zero new required dependencies (`numpy` only).
 
 ### Added
 - **SciPy GPU bridges (`python/pahoe/scipy_bridge.py`, `examples/scipy_lbfgs_photonics.py`):** zero-dep bridges letting SciPy drive Vulkan/Slang inner kernels directly — `scipy_objective`/`minimize_slang` (`scipy.optimize.minimize`, verified `4,081×` Maxwell FDTD gain in 8 `L-BFGS-B` iters / `0.35 s`), `scipy_residuals`/`least_squares_slang` (`scipy.optimize.least_squares` with `fwd_diff` Jacobians), `linear_operator` (`scipy.sparse.linalg`: `cg`/`gmres`/`eigsh`), and `ode_rhs`/`solve_ivp_slang` (`scipy.integrate.solve_ivp`).
