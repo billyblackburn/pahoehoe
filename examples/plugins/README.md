@@ -20,6 +20,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load and HF loader note
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
+- [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
 Each runnable script's module docstring includes a **Stepping in for:** note naming the
 upstream package function/API it replaces or accelerates and stating what still runs in the
@@ -35,6 +36,7 @@ pip install pahoehoe                 # numpy + Vulkan/Slang runtime
 pip install scipy torch pandas       # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
+pip install marimo                   # optional reactive notebook app / guide
 pip install scikit-learn             # optional GPU prep -> NumPy -> sklearn handoff
 pip install xarray scipy             # optional labeled arrays + NetCDF I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O

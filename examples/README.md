@@ -12,7 +12,7 @@ These stay in ordinary NumPy / SciPy APIs; `pahoehoe` only supplies the GPU back
 Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) (guide:
 [`plugins/README.md`](plugins/README.md)): NumPy, SciPy, Xarray, Polars, DuckDB,
 PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, pandas, PyTorch, scikit-learn
-handoff/preprocessing, ArviZ, IPython, and HuggingFace `.safetensors`.
+handoff/preprocessing, ArviZ, IPython, marimo, and HuggingFace `.safetensors`.
 
 ## Custom kernels — no pluggable Python/Vulkan library
 
