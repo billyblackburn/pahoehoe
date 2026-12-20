@@ -44,9 +44,6 @@ jobs:
             VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
               VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
               python examples/python_tooling.py
-            VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" PAHOE_VALIDATION=1 \
-              VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d" \
-              python examples/maxwell_photonics.py
           '
 
       - name: Build self-contained manylinux wheel via auditwheel

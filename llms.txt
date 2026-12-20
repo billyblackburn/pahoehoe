@@ -3,7 +3,7 @@
 > Bridge-first Slang + Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
 > Stay in the Python tools you already use (`scipy`, `torch`, `polars`, `duckdb`, `pandas`, `pyarrow`, `sklearn`, `arviz`) — offload only the hot inner kernels that benefit from the GPU.
 > Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
-> Full copy-paste recipes and runnable per-package scripts for every plugin (NumPy, SciPy, Xarray, Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch, scikit-learn handoff/preprocessing, ArviZ, GeoPandas/Lonboard, IPython, marimo, HuggingFace, GGUF/MiniLlama): `examples/plugins/` (guide `examples/plugins/README.md`); combined runnable demo: `examples/python_tooling.py`.
+> Full copy-paste recipes and runnable per-package scripts for every plugin (NumPy, SciPy, Xarray, Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch, scikit-learn handoff/preprocessing, ArviZ, GeoPandas/Lonboard, IPython, marimo, HuggingFace `.safetensors`): `examples/plugins/` (guide `examples/plugins/README.md`); combined runnable demo: `examples/python_tooling.py`.
 
 ## Install & Agent CLI
 ```bash
@@ -96,22 +96,16 @@ lf.with_columns(pa_gpu.polars_expr(gpu_fn, "a", "b", return_dtype=pl.Float64).al
 res = pahoe.mcmc.sample_slang_hmc(logp_src, ["mu", "sigma"], data=obs, n_chains=256, n_draws=160)
 idata = res.to_arviz()
 
-# 5. GPU EDA & drift bridges (accept Polars/pandas/PyArrow/DuckDB/__arrow_c_stream__, export to any)
+# 5. EDA stays in Polars/DuckDB over Parquet (see examples/eda_power_plants.py);
+#    optional custom GPU helpers accept Polars/pandas/PyArrow/DuckDB/__arrow_c_stream__:
 prof = pahoe.eda.profile(df)
-drift_df = pahoe.eda.compare(base_df, cur_df).to_polars()  # or .to_arrow() / .to_pandas()
+drift_df = pahoe.eda.compare(base_df, cur_df).to_polars()
 
-# 6. Zero-dependency .safetensors & HuggingFace LlamaForCausalLM weights (F32/F16/BF16, GQA)
-from pahoe.mini_llama import MiniLlama
-model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")
-model.save_safetensors("mini_llama.safetensors")
-
-# 7. Zero-dependency GGUF v2/v3 + quantized MiniLlama (F32/F16/BF16/Q4_0/Q8_0; fused Slang matmul)
-reader = pahoe.GGUFReader("model.gguf")                    # pure-NumPy header parse
-w_dense = reader.load_tensor("blk.0.attn_q.weight")        # Slang dequant -> float32 Array
-model = MiniLlama.from_gguf("model.gguf")                  # packed Q4_0/Q8_0/F16 inference
-logits, _ = model.forward(tokens)                          # fused Slang dequant+matmul
-model.dequantize()                                         # dense float32 weights for training
-# model.save_gguf("out.gguf", tensor_types={"blk.0.attn_q.weight": "Q4_0"})  # export GGUF
+# 6. Zero-dependency checkpoint format I/O (.safetensors / GGUF v2-v3)
+path = pahoe.save_safetensors({"weight": w_gpu}, "model.safetensors", metadata={"format": "pt"})
+loaded = pahoe.load_safetensors(path)                      # dict[str, pahoe.Array]
+reader = pahoe.GGUFReader("model.gguf")                    # pure-NumPy header metadata parse
+dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> float32 Array
 ```
 
 ## Core API Surface
@@ -121,13 +115,12 @@ model.dequantize()                                         # dense float32 weigh
 - `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention` (tiled online-softmax, zero NxM VRAM)
 - `pahoe.arrow` — Zero-copy Arrow C Data Interface GPU `Column`, Kleene 3-valued logic, `register_duckdb_udf`, `polars_expr`, `polars_batch_fn`, `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`
 - `pahoe.eda` — `profile(df)` (GPU Welford stats, histograms, GeoArrow bbox/CRS, SHA-256 receipts), `compare(base, cur)` (PSI/drift), and `capacity_factor(generation_col, capacity_col)` (GPU-derived Arrow Column); ingests Polars, pandas, PyArrow, DuckDB, and `__arrow_c_stream__`, exports via `.to_arrow()` / `.to_polars()` / `.to_pandas()`
-- `pahoe.photonic_fdtd` — reusable 2D Maxwell FDTD forward/adjoint handle (`PhotonicFDTD.power`, `power_and_grad`, `power_and_grad_design`) over the Slang `bwd_diff` domain kernels; pairs with `pahoe.scipy_objective` / `scipy.optimize.minimize`
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
 - `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
-- `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + fused Slang `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0)
-- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`), and `from_gguf()`/`save_gguf()` with packed Q4_0/Q8_0/F16 linear weights + `dequantize()` for training; `examples/mini_llama.py` trains + runs a mixed-quant GGUF round-trip, and `apps/mini_llama.py` loads/export GGUF interactively.
+- `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0) — format I/O only; use PyTorch/Transformers/llama.cpp/ExecuTorch for full LLM runtimes
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
 - `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
-- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `maxwell_photonics.py`, `power_plants_map.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`
+- Reference-only workloads (internal tests, not recommended replacement APIs): `pahoe.mini_llama` (use PyTorch/Transformers/llama.cpp/ExecuTorch) and `pahoe.photonic_fdtd` (use FDTDX/Tidy3D/Meep)
+- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `power_plants_map.py`, `power_plants_eda.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`

@@ -1,9 +1,9 @@
-"""HuggingFace safetensors compatibility: zero-dependency save/load and HF Llama loader.
+"""HuggingFace safetensors compatibility: zero-dependency .safetensors save/load/metadata.
 
-Stepping in for: checkpoint I/O normally provided by ``safetensors.torch.save_file`` /
-``load_file`` / metadata queries, and the weight-loading part of loading a HuggingFace
-``LlamaForCausalLM`` checkpoint (as ``transformers`` does) into pahoe's own ``MiniLlama``.
-No ``safetensors``, ``transformers``, ``huggingface_hub``, or ``torch`` package is required.
+Stepping in for: checkpoint tensor I/O normally provided by ``safetensors``
+(``save_file`` / ``load_file`` / ``safe_open`` header reads). Model, optimizer, and
+training runtime ownership stays with NumPy/PyTorch/JAX/etc. No ``safetensors`` package
+is required.
 
 Run:
     python examples/plugins/safetensors_example.py
@@ -44,11 +44,8 @@ def main() -> None:
                 loaded["embed.weight"].to_numpy(), weights["embed.weight"].to_numpy()
             )
 
-    # Loading a real HuggingFace LlamaForCausalLM directory (config.json + one or more
-    # *.safetensors shards, including GQA head expansion and tied embeddings) into pahoe's
-    # own MiniLlama works directly; this only replaces the HF weight loader, not the model API:
-    # from pahoe.mini_llama import MiniLlama
-    # model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")
+    # Tensor payloads round-trip byte-exact and metadata stays JSON-safe; model runtimes
+    # (NumPy, PyTorch, JAX, ...) remain owned by the caller.
     print("safetensors_example.py OK")
 
 

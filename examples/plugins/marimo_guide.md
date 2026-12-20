@@ -138,7 +138,7 @@ dispatch cells all react automatically.
 
 - [`apps/slang_studio.py`](../../apps/slang_studio.py) — full 60 FPS live shader editor with
   code editor, presets, auto-sliders, play/pause, and reflected metadata (`pixi run app-slang`).
-- [`apps/nbody.py`](../../apps/nbody.py), [`apps/gray_scott.py`](../../apps/gray_scott.py),
-  [`apps/maxwell_photonics.py`](../../apps/maxwell_photonics.py) — reactive GPU simulations.
+- [`apps/nbody.py`](../../apps/nbody.py), [`apps/gray_scott.py`](../../apps/gray_scott.py) —
+  reactive GPU simulations.
 - [`examples/plugins/ipython_magic.md`](ipython_magic.md) — the `%%slang` cell magic for
   Jupyter/IPython notebooks.

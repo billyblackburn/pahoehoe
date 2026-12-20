@@ -1,7 +1,9 @@
-"""Reusable 2D TMz Maxwell FDTD forward + adjoint engine (Slang ``bwd_diff``).
+"""Reference 2D TMz Maxwell FDTD forward + adjoint kernel workload (Slang ``bwd_diff``).
 
-Exposes a high-level :func:`photonic_fdtd` handle so inverse-design scripts can stay in
-standard SciPy/NumPy style instead of loading kernels and packing buffers by hand.
+This is an internal reference/benchmark for Slang ``bwd_diff`` kernels and SciPy bridge
+tests; it is not intended to compete with dedicated photonics solvers (FDTDX, Tidy3D,
+Meep, Ceviche). Exposes :func:`photonic_fdtd` so bridge tests can exercise adjoint
+topology optimization without hand-packing buffers.
 """
 
 from __future__ import annotations

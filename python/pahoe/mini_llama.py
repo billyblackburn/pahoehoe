@@ -1,5 +1,9 @@
-"""Zero-PyTorch Mini-Llama (RMSNorm + RoPE + Causal Attention + SwiGLU + AdamW) on Vulkan.
+"""Reference pure-Slang Mini-Llama test workload on Vulkan (not a production runtime).
 
+This compact transformer exists as an end-to-end test/demo for Vulkan training kernels,
+autodiff-style forward/backward passes, checkpoint I/O, and GGUF/Safetensors format
+loading. For production Llama training or inference, use PyTorch/Transformers,
+llama.cpp, or ExecuTorch instead; pahoehoe stays a zero-dependency compute bridge.
 Every forward pass, backward pass, and AdamW update runs on Vulkan via Slang
 (`shaders/nn/mini_llama.slang` + `pahoe.Array` tiled GEMM). Zero CUDA, zero PyTorch.
 """

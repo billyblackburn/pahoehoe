@@ -4,11 +4,6 @@
 
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
-| 2D Maxwell FDTD Inverse Silicon-Photonics Beam Splitter (`12.5×` optical power gain via Slang `bwd_diff`) |
-| :---: |
-| ![2D Maxwell FDTD inverse silicon-photonics two-port beam splitter designed with Slang bwd_diff on Vulkan](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/maxwell_photonics.png) |
-| `pixi run app-maxwell` ([`apps/maxwell_photonics.py`](apps/maxwell_photonics.py)) — 2D FDTD wave sim + live `bwd_diff` adjoint topology optimization for a silicon beam splitter. |
-
 | Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) |
 | :---: |
 | ![Gray-Scott Turing patterns](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/gray_scott.png) |
@@ -29,11 +24,6 @@
 | ![Parallel-Chain Bayesian HMC on Vulkan — Linear Regression Uncertainty Fan and 2D Banana Posterior](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/bayesian_hmc.png) |
 | `pixi run app-hmc` ([`apps/bayesian_hmc.py`](apps/bayesian_hmc.py)) — parallel-chain GPU Hamiltonian Monte Carlo via Slang `bwd_diff` with ArviZ export. |
 
-| Zero-PyTorch Mini-Llama (`34,202 tok/s` on RTX 5090 · Pure Slang Transformer + HuggingFace `.safetensors`) |
-| :---: |
-| ![Zero-PyTorch Mini-Llama on Vulkan — Loss Curve and 4-Step Live Generation Progression](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/mini_llama.png) |
-| `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` & GGUF (Q4_0/Q8_0/F16 packed inference) loading and checkpointing. |
-
 ## Where `pahoehoe` sits — the 1-dep bridge
 
 `pahoehoe` isn't a framework replacement — you don't need to keep your whole app on the GPU. Keep calling the Python libraries you already know and plug in a pure-Slang Vulkan kernel only where GPU speed or `bwd_diff()` autodiff pays off:
@@ -51,7 +41,7 @@
 | **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
 | **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
-| **HuggingFace** | Zero-dep `.safetensors` (F32/F16/BF16) + `MiniLlama.from_hf_llama_safetensors()` (GQA, tied embeddings); zero-dep GGUF v2/v3 parser/writer + `MiniLlama.from_gguf()` with packed Q4_0/Q8_0/F16 fused Slang dequant+matmul |
+| **Checkpoint formats** | Zero-dep `.safetensors` (F32/F16/BF16) and GGUF v2/v3 reader/writer + Slang quantized dequant/matmul kernels; full model runtimes stay upstream (PyTorch/Transformers, llama.cpp, ExecuTorch) |
 
 ## Quickstart
 
@@ -66,7 +56,7 @@ From source (with `pixi` toolchain):
 
 ```bash
 pixi install && pixi run build && pixi run install-editable
-pixi run test-vvl              # Full 96-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
+pixi run test-vvl              # Full pytest suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
 
@@ -96,17 +86,15 @@ obj = pahoe.scipy_objective(loss_and_grad_gpu, shape=x0.shape)
 res = minimize(obj, x0.ravel(), method="L-BFGS-B", jac=True, bounds=bounds)
 ```
 
-See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy drop-in,
+See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy drop-in and
 [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for a minimal standard
-`scipy.optimize.minimize` example, and
-[`examples/scipy_lbfgs_photonics.py`](examples/scipy_lbfgs_photonics.py) for standard SciPy
-`minimize` driving a Slang `[Differentiable]` FDTD adjoint.
+`scipy.optimize.minimize` example.
 
 ## Plugin examples — stay in your existing Python tooling
 
 Per-package runnable examples live in [`examples/plugins/`](examples/plugins/): NumPy, SciPy,
 Xarray, Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch, scikit-learn
-handoff/preprocessing, ArviZ, Jupyter/IPython, marimo, HuggingFace `.safetensors`, and GGUF/MiniLlama. See
+handoff/preprocessing, ArviZ, Jupyter/IPython, marimo, and HuggingFace `.safetensors`. See
 [`examples/plugins/README.md`](examples/plugins/README.md) for the full guide and
 [`examples/python_tooling.py`](examples/python_tooling.py) for the combined CI-tested demo.
 
@@ -119,8 +107,9 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 
 CI-tested headless scripts live in [`examples/`](examples/):
 
-- **Existing-library drop-ins:** `quickstart.py` (plain NumPy ufuncs / `np.fft` / sort / scan / quantile), `scipy_quickstart.py` (standard `scipy.optimize.minimize` + Slang `bwd_diff`), `scipy_lbfgs_photonics.py` (SciPy L-BFGS-B + `pahoe.photonic_fdtd` + `pahoe.scipy_objective`), `eda_power_plants.py` (Polars/Parquet EDA, drift, capacity factor + DuckDB SQL).
-- **Custom kernels (no pluggable Python/Vulkan library yet):** `maxwell_photonics.py` (Slang FDTD inverse design via `pahoe.photonic_fdtd`), `mini_llama.py` (pure-Slang Llama training). Pluggable alternatives exist for CUDA/ROCm/CPU (FDTDX/BeamZ/SlangPy for photonics kernels, PyTorch/HuggingFace/ExecuTorch or Hierarchos-Native for transformers), but none provide a zero-CUDA Vulkan backend — see [`examples/README.md`](examples/README.md).
+- **Existing-library drop-ins:** `quickstart.py` (plain NumPy ufuncs / `np.fft` / sort / scan / quantile), `scipy_quickstart.py` (standard `scipy.optimize.minimize` + Slang `bwd_diff`), `eda_power_plants.py` (Polars/Parquet EDA, drift, capacity factor + DuckDB SQL).
+
+**Out of scope — leave domain runtimes and solvers upstream:** photonics FDTD/inverse design belongs to FDTDX/Tidy3D/Meep; Llama training/inference belongs to PyTorch/Transformers, llama.cpp, or ExecuTorch; custom shader tooling belongs to Slang/SlangPy. `pahoehoe` stays lean and bridge-first; remaining kernel workloads (`pahoe.mini_llama`, `pahoe.photonic_fdtd`) are internal reference tests, not competing replacement APIs.
 
 <details>
 <summary>Repository layout & environment variables</summary>
@@ -129,11 +118,11 @@ CI-tested headless scripts live in [`examples/`](examples/):
 pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
-├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, eda/, features/, mcmc, mini_llama, safetensors, scipy_bridge, torch_bridge
-├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
+├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, features/, safetensors, gguf, scipy_bridge, torch_bridge
+├── apps/         # 6 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 96 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 139 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 

@@ -19,8 +19,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`sklearn_example.py`](sklearn_example.py) — GPU FFT features → NumPy handoff → native sklearn estimator
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
-- [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load and HF loader note
-- [`gguf_example.py`](gguf_example.py) — zero-dep GGUF parse/write + Slang Q4_0/Q8_0/F16 MiniLlama inference
+- [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load/metadata I/O
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 - [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
@@ -152,8 +151,8 @@ with scipy.fft.set_backend(pahoe.fft.scipy_backend(device=dev)):
 Shortcut wrappers `pahoe.minimize_slang`, `pahoe.least_squares_slang`, and
 `pahoe.solve_ivp_slang` are also available.
 
-Run [`../scipy_quickstart.py`](../scipy_quickstart.py) or
-[`../scipy_lbfgs_photonics.py`](../scipy_lbfgs_photonics.py) for complete scripts.
+Run [`../scipy_quickstart.py`](../scipy_quickstart.py) or this folder's
+[`scipy_example.py`](scipy_example.py) for complete scripts.
 
 ---
 
@@ -562,54 +561,17 @@ The cell compiles in-process, prints reflected bindings/push fields, and stores 
 
 ## HuggingFace `.safetensors` (no extra package)
 
-**Stepping in for:** `safetensors` save/load/metadata queries (`save_file`, `load_file`,
-`safe_open` header reads) and the weight-loading portion of `transformers`'
-`AutoModelForCausalLM.from_pretrained` for Llama checkpoints loaded into pahoe's own
-`MiniLlama` (not the full transformers model API).
-
-`pahoehoe` ships its own zero-dependency `.safetensors` reader/writer and Llama checkpoint
-loader; no `safetensors`, `transformers`, or `huggingface_hub` install is needed:
+**Stepping in for:** `safetensors` tensor I/O (`save_file`, `load_file`, `safe_open` header
+reads) with a zero-dependency reader/writer. Model runtimes and training stay in NumPy,
+PyTorch, JAX, or whatever library owns the model; no `safetensors`, `transformers`, or
+`huggingface_hub` install is needed.
 
 ```python
-from pahoe.mini_llama import MiniLlama
-model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")
-model.save_safetensors("mini_llama.safetensors")
+import pahoe
+path = pahoe.save_safetensors({"weight": gpu_array}, "model.safetensors", metadata={"format": "pt"})
+meta = pahoe.read_safetensors_metadata(path)
+loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
 ```
-
----
-
-## GGUF / quantized MiniLlama (no extra package)
-
-**Stepping in for:** `llama.cpp` / `transformers` GGUF checkpoint loading and CPU
-dequantization for MiniLlama. `pahoe.gguf` parses GGUF v2/v3 headers/metadata/tensor infos in
-pure Python/NumPy, and Slang kernels run Q4_0/Q8_0/F16/BF16 dequantization plus fused
-Q4_0/Q8_0/F16 dequant+matmul; no `gguf`, `llama-cpp-python`, `torch`, or `transformers`
-dependency is needed.
-
-```python
-from pahoe.gguf import GGUFReader
-from pahoe.mini_llama import MiniLlama
-
-reader = GGUFReader("model.gguf")                  # header-only parse; no weights loaded yet
-print(reader.metadata["general.architecture"], len(reader.tensors))
-dense = reader.load_tensor("blk.0.attn_q.weight", device=dev)  # Slang-dequantized float32 Array
-packed = reader.load_quantized("blk.0.attn_q.weight", device=dev)  # GGUFWeight (Q4_0/Q8_0/F16)
-
-model = MiniLlama.from_gguf("model.gguf", device=dev)  # linear weights stay packed on Vulkan
-logits, _ = model.forward(tokens)                       # fused Slang dequant + matmul
-# model.dequantize()  # materialize dense float32 Arrays for training / checkpoint saving
-# dense_model.save_gguf("out.gguf", tensor_types={"blk.0.attn_q.weight": "Q4_0"})  # export
-```
-
-`MiniLlama.from_gguf` supports `general.architecture == "llama"` checkpoints with F32/F16/BF16/
-Q4_0/Q8_0 tensors, GQA K/V expansion, tied embeddings fallback, and a greedy token-list
-tokenizer fallback from `tokenizer.ggml.tokens` (pass `tokenizer=` for production models).
-Quantized models are inference-only while weights stay packed; call `dequantize()` before
-`forward_backward`, `train`, or checkpoint saving. Unsupported tensor types (for example Q4_K)
-raise a clear error. The zero-dep `pahoe.save_gguf` writer and `MiniLlama.save_gguf()` support
-F32/F16/BF16/Q4_0/Q8_0 export and power [`gguf_example.py`](gguf_example.py), the default
-[`examples/mini_llama.py`](../mini_llama.py) training + GGUF round-trip, and the marimo
-[`apps/mini_llama.py`](../../apps/mini_llama.py) trainer/GGUF loader (`pixi run app-llama`).
 
 ---
 
@@ -622,6 +584,8 @@ F32/F16/BF16/Q4_0/Q8_0 export and power [`gguf_example.py`](gguf_example.py), th
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
 - **PyTorch** and **SciPy** GPU calls require those optional packages to be installed; without
   them the corresponding bridge functions raise an actionable `ImportError`.
-- **Custom-kernel domains** (photonics FDTD, pure-Slang MiniLlama) have no drop-in zero-CUDA
-  Vulkan package yet; see [`../README.md`](../README.md). EDA workflows stay in Polars/DuckDB over
-  Parquet unless a specific kernel earns GPU offload through `pahoe.arrow`.
+- **Out-of-scope domain runtimes** are left to upstream tools: use FDTDX/Tidy3D/Meep for
+  photonics FDTD and PyTorch/Transformers, llama.cpp, or ExecuTorch for LLM training/inference.
+  EDA workflows stay in Polars/DuckDB over Parquet unless a specific kernel earns GPU offload
+  through `pahoe.arrow`. `pahoe.mini_llama` and `pahoe.photonic_fdtd` remain internal reference
+  workloads for kernel/bridge tests, not recommended replacement APIs.
