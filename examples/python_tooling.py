@@ -15,7 +15,6 @@ import pahoe
 import polars as pl
 import pyarrow as pa
 from pahoe import arrow as pa_gpu
-from pahoe import eda
 
 
 def main() -> None:
@@ -28,69 +27,64 @@ def main() -> None:
     np.testing.assert_array_equal(np.sort(x).to_numpy(), np.sort(x_np))
 
     # 2. PyArrow: Arrow C Data Interface around pahoe.arrow.Column.
-    gen_pa = pa.array([87.6, None, 10.0, 20000.0], type=pa.float64())
-    cap_pa = pa.array([100.0, 50.0, 0.0, 2000.0], type=pa.float64())
-    cf_col = eda.capacity_factor(
-        pa_gpu.from_arrow(gen_pa, device=dev),
-        pa_gpu.from_arrow(cap_pa, device=dev),
-        name="capacity_factor",
+    x_pa = pa.array([10.0, None, 30.0], type=pa.float64())
+    y_pa = pa.array([2.0, 4.0, None], type=pa.float64())
+    ratio_col = pa_gpu.div(
+        pa_gpu.Column.from_arrow(x_pa, device=dev),
+        pa_gpu.Column.from_arrow(y_pa, device=dev),
     )
-    cf_pa = cf_col.to_pyarrow().to_pylist()
-    assert abs(cf_pa[0] - 0.1) < 1e-6 and cf_pa[1] is None and cf_pa[2] == 0.0
-    assert abs(cf_pa[3] - 20000.0 / (2000.0 * 8.76)) < 1e-6
+    assert ratio_col.to_pyarrow().to_pylist() == [5.0, None, None]
 
-    # 3. Polars: inline GPU plugin expression inside a LazyFrame, keeping the Polars planner.
-    plants = pl.DataFrame(
+    # 3. Polars: inline GPU plugin expression inside a normal LazyFrame.
+    df = pl.DataFrame(
         {
-            "plant": ["solar", "missing", "zero", "nuclear"],
-            "gen_gwh": [87.6, None, 10.0, 20000.0],
-            "cap_mw": [100.0, 50.0, 0.0, 2000.0],
+            "name": ["a", "b", "c"],
+            "x": [10.0, None, 30.0],
+            "y": [2.0, 4.0, None],
         }
     )
-    audit = (
-        plants.lazy()
+    out = (
+        df.lazy()
         .with_columns(
             pa_gpu.polars_expr(
-                lambda g, c: eda.capacity_factor(g, c),
-                "gen_gwh",
-                "cap_mw",
+                lambda a, b: pa_gpu.div(a, b),
+                "x",
+                "y",
                 return_dtype=pl.Float64,
                 device=dev,
-            ).alias("capacity_factor")
+            ).alias("ratio")
         )
-        .filter(pl.col("capacity_factor") > 1.0)
+        .filter(pl.col("ratio").is_not_null())
         .collect()
     )
-    assert audit["plant"].to_list() == ["nuclear"]
-    assert abs(float(audit["capacity_factor"][0]) - 20000.0 / (2000.0 * 8.76)) < 1e-6
-    assert isinstance(cf_col.to_polars("cf"), pl.Series)
+    assert out["name"].to_list() == ["a"]
+    assert float(out["ratio"][0]) == 5.0
 
     # 4. DuckDB: register a GPU Arrow UDF, then call it from ordinary SQL.
     con = duckdb.connect()
     pa_gpu.register_duckdb_udf(
         con,
-        "gpu_cf",
-        lambda g, c: eda.capacity_factor(g, c),
+        "gpu_div",
+        lambda a, b: pa_gpu.div(a, b),
         ["DOUBLE", "DOUBLE"],
         "DOUBLE",
         device=dev,
     )
     rows = con.execute(
         """
-        SELECT plant, gpu_cf(gen_gwh, cap_mw) AS cf
+        SELECT name, gpu_div(x, y) AS ratio
         FROM (VALUES
-            ('solar', 87.6, 100.0),
-            ('missing', NULL, 50.0),
-            ('zero', 10.0, 0.0),
-            ('nuclear', 20000.0, 2000.0)
-        ) t(plant, gen_gwh, cap_mw)
-        ORDER BY plant
+            ('a', 10.0, 2.0),
+            ('b', NULL, 4.0),
+            ('c', 30.0, NULL)
+        ) t(name, x, y)
+        ORDER BY name
         """
     ).fetchall()
-    by_plant = dict(rows)
-    assert by_plant["missing"] is None
-    assert by_plant["zero"] == 0.0
-    assert abs(by_plant["nuclear"] - 20000.0 / (2000.0 * 8.76)) < 1e-6
+    by_name = dict(rows)
+    assert by_name["a"] == 5.0
+    assert by_name["b"] is None
+    assert by_name["c"] is None
 
     print("python_tooling.py OK (NumPy, PyArrow, Polars, DuckDB plugins on Vulkan)")
 

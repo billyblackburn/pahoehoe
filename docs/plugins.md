@@ -125,27 +125,27 @@ import pahoe
 from pahoe import arrow as pa_gpu
 from pahoe import eda
 
-plants = pl.DataFrame({
-    "plant": ["solar", "missing", "zero", "nuclear"],
-    "gen_gwh": [87.6, None, 10.0, 20000.0],
-    "cap_mw": [100.0, 50.0, 0.0, 2000.0],
+df = pl.DataFrame({
+    "name": ["a", "b", "c"],
+    "x": [10.0, None, 30.0],
+    "y": [2.0, 4.0, None],
 })
 
-audit = (
-    plants.lazy()
+out = (
+    df.lazy()
     .with_columns(
         pa_gpu.polars_expr(
-            lambda g, c: eda.capacity_factor(g, c),
-            "gen_gwh",
-            "cap_mw",
+            lambda a, b: pa_gpu.div(a, b),     # GPU kernel, NULL-preserving
+            "x",
+            "y",
             return_dtype=pl.Float64,
             device=dev,
-        ).alias("capacity_factor")
+        ).alias("ratio")
     )
-    .filter(pl.col("capacity_factor") > 1.0)
+    .filter(pl.col("ratio").is_not_null())
     .collect()
 )
-print(audit)
+print(out)  # only the row where both x and y are present: ratio == 5.0
 ```
 
 Other Polars bridges:
@@ -157,11 +157,11 @@ lf.with_columns(
 )
 
 # Column-level handoff Polars <-> GPU Arrow Column
-col = pa_gpu.Column.from_arrow(plants["gen_gwh"], device=dev)
-series = col.to_polars("gen_gwh")
+col = pa_gpu.Column.from_arrow(df["x"], device=dev)
+series = col.to_polars("x")
 
 # GPU EDA / drift; accepts Polars DataFrame/LazyFrame and exports back
-prof = eda.profile(plants, device=dev)
+prof = eda.profile(df, device=dev)
 drift = eda.compare(base_df, cur_df, device=dev)
 drift_polars = drift.to_polars()
 ```
@@ -185,27 +185,27 @@ from pahoe import eda
 con = duckdb.connect()
 pa_gpu.register_duckdb_udf(
     con,
-    "gpu_cf",
-    lambda g, c: eda.capacity_factor(g, c),
+    "gpu_div",
+    lambda a, b: pa_gpu.div(a, b),
     ["DOUBLE", "DOUBLE"],
     "DOUBLE",
     device=dev,
 )
 
 rows = con.execute("""
-    SELECT plant, gpu_cf(gen_gwh, cap_mw) AS cf
+    SELECT name, gpu_div(x, y) AS ratio
     FROM (VALUES
-        ('solar', 87.6, 100.0),
-        ('missing', NULL, 50.0),
-        ('zero', 10.0, 0.0),
-        ('nuclear', 20000.0, 2000.0)
-    ) t(plant, gen_gwh, cap_mw)
-    ORDER BY plant
+        ('a', 10.0, 2.0),
+        ('b', NULL, 4.0),
+        ('c', 30.0, NULL)
+    ) t(name, x, y)
+    ORDER BY name
 """).fetchall()
+# [('a', 5.0), ('b', None), ('c', None)]
 ```
 
 NULLs flow through DuckDB's Arrow UDF path into GPU validity bitmaps, so SQL NULL semantics are
-preserved. Built-in GPU ops work too, e.g. `lambda a, b: pa_gpu.div(a, b)`.
+preserved. The same pattern works with any `Column -> Column` function.
 `pahoe.eda.profile()` also accepts a DuckDB relation directly.
 
 ---
