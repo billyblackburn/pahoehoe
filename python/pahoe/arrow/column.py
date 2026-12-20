@@ -319,6 +319,25 @@ class Column:
             s = s.rename(self.name)
         return s
 
+    def to_pandas(self, name: Optional[str] = None) -> Any:
+        """Export this Column as a `pandas.Series` (preserves nulls and optional name)."""
+        try:
+            import pandas as pd
+        except ImportError as exc:
+            raise ImportError(
+                "to_pandas() requires optional dependency 'pandas'. Install with: pip install pandas"
+            ) from exc
+        col_name = name if name is not None else (self.name or None)
+        if hasattr(pd, "__version__"):
+            try:
+                s = self.to_pyarrow().to_pandas()
+                if col_name is not None and hasattr(s, "rename"):
+                    s = s.rename(col_name)
+                return s
+            except (ImportError, AttributeError, TypeError):
+                pass
+        return pd.Series(self.to_list(), name=col_name)
+
     def to_numpy(self, *, zero_copy_only: bool = False) -> np.ndarray:
         """Download primitive/bool values to a 1D NumPy array (raises if nulls exist)."""
         if zero_copy_only:

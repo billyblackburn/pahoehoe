@@ -50,7 +50,7 @@
 | **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `eda` `.to_arrow()`/`.to_polars()`/`.to_pandas()` + `__arrow_c_stream__` |
 | **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
 | **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
-| **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer` |
+| **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
 | **HuggingFace** | Zero-dep `.safetensors` (F32/F16/BF16) + `MiniLlama.from_hf_llama_safetensors()` (GQA, tied embeddings) |
 
 ## Quickstart
@@ -66,7 +66,7 @@ From source (with `pixi` toolchain):
 
 ```bash
 pixi install && pixi run build && pixi run install-editable
-pixi run test-vvl              # Full 94-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
+pixi run test-vvl              # Full 95-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
 
@@ -111,7 +111,7 @@ pahoehoe/
 ├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 94 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 95 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 

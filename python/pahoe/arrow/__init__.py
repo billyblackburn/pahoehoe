@@ -6,7 +6,7 @@ with validity bitmaps, offset layouts, nested/encoded types, verbatim extension 
 """
 
 from .column import Column
-from .geo import points_from_lon_lat, to_geoparquet, to_lonboard_layer
+from .geo import points_from_lon_lat, to_geopandas, to_geoparquet, to_lonboard_layer
 from .interop import polars_batch_fn, polars_expr, register_duckdb_udf
 from .ops import (
     add,
@@ -78,6 +78,7 @@ __all__ = [
     "polars_batch_fn",
     "polars_expr",
     "points_from_lon_lat",
+    "to_geopandas",
     "to_geoparquet",
     "to_lonboard_layer",
     # Types

@@ -412,6 +412,58 @@ def test_geoarrow_geoparquet_and_lonboard_contract(device, tmp_path, monkeypatch
         pa_gpu.to_lonboard_layer(tbl)
 
 
+def test_column_to_pandas_and_to_geopandas_contract(device, monkeypatch):
+    """Verify Column.to_pandas() and pahoe.arrow.geo.to_geopandas() optional-dep bridges."""
+    import sys
+    import types
+
+    import pyarrow as pa
+
+    col = pa_gpu.Column.from_arrow(pa.array([1.0, None, 3.0], type=pa.float64()), device=device)
+
+    # Missing pandas -> actionable ImportError
+    monkeypatch.setitem(sys.modules, "pandas", None)
+    with pytest.raises(ImportError, match="pip install pandas"):
+        col.to_pandas("score")
+
+    # pandas stub exercises fallback preserving nulls and column name
+    fake_pd = types.ModuleType("pandas")
+    fake_pd.Series = lambda data, name=None: {"data": data, "name": name}
+    monkeypatch.setitem(sys.modules, "pandas", fake_pd)
+    out_s = col.to_pandas("score")
+    assert out_s == {"data": [1.0, None, 3.0], "name": "score"}
+
+    # to_geopandas() missing geopandas -> actionable ImportError
+    lon = pl.Series("lon", [-155.09, -122.33])
+    lat = pl.Series("lat", [19.72, 47.61])
+    geom = pa_gpu.points_from_lon_lat(lon, lat, crs="EPSG:4326", device=device)
+    tbl = pa.table({"city": ["Hilo", "Seattle"], "geometry": geom})
+
+    monkeypatch.setitem(sys.modules, "geopandas", None)
+    with pytest.raises(ImportError, match="pip install geopandas"):
+        pa_gpu.to_geopandas(tbl)
+
+    # geopandas 1.0+ stub verifying GeoDataFrame.from_arrow() handoff and missing-col KeyError
+    captured: dict = {}
+
+    class _FakeGDF:
+        @staticmethod
+        def from_arrow(arrow_tbl):
+            captured["tbl"] = arrow_tbl
+            return {"rows": arrow_tbl.num_rows, "cols": arrow_tbl.column_names}
+
+    fake_gpd = types.ModuleType("geopandas")
+    fake_gpd.GeoDataFrame = _FakeGDF
+    monkeypatch.setitem(sys.modules, "geopandas", fake_gpd)
+
+    gdf = pa_gpu.to_geopandas(tbl)
+    assert gdf == {"rows": 2, "cols": ["city", "geometry"]}
+    assert captured["tbl"].column_names == ["city", "geometry"]
+
+    with pytest.raises(KeyError, match="missing_geom"):
+        pa_gpu.to_geopandas(tbl, geometry_col="missing_geom")
+
+
 def test_safetensors_roundtrip_gpu_arrays_and_metadata(device, tmp_path):
     """Zero-dependency safetensors save/load round-trips float32, int32, bool GPU Arrays + metadata."""
     weights = {

@@ -183,3 +183,47 @@ def to_lonboard_layer(
     if get_radius is not None:
         kwargs["get_radius"] = get_radius
     return lonboard.ScatterplotLayer(**kwargs)
+
+
+def to_geopandas(
+    table: Any,
+    *,
+    geometry_col: str = "geometry",
+    crs: Union[str, Dict[str, Any]] = "EPSG:4326",
+) -> Any:
+    """Convert a GeoArrow table (PyArrow, Polars, or dict of Columns) to a `geopandas.GeoDataFrame`.
+
+    Uses `GeoDataFrame.from_arrow()` (GeoPandas 1.0+) with zero temp files when available,
+    falling back to an in-memory GeoParquet 1.1.0 handoff via `read_parquet()`.
+    """
+    try:
+        import geopandas as gpd
+    except ImportError as exc:
+        raise ImportError(
+            "to_geopandas() requires optional dependency 'geopandas'. Install with: pip install geopandas"
+        ) from exc
+
+    if hasattr(table, "to_arrow"):
+        pa_tbl = table.to_arrow()
+    elif isinstance(table, dict):
+        try:
+            import pyarrow as pa
+        except ImportError as exc:
+            raise ImportError("to_geopandas() requires 'pyarrow' for dict input.") from exc
+        pa_tbl = pa.table(table)
+    else:
+        pa_tbl = table
+
+    if hasattr(pa_tbl, "column_names") and geometry_col not in pa_tbl.column_names:
+        raise KeyError(
+            f"Geometry column {geometry_col!r} not found in table columns {pa_tbl.column_names}"
+        )
+
+    if hasattr(gpd, "GeoDataFrame") and hasattr(gpd.GeoDataFrame, "from_arrow"):
+        return gpd.GeoDataFrame.from_arrow(pa_tbl)
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pq_path = to_geoparquet(pa_tbl, Path(tmpdir) / "geo.parquet", geometry_col=geometry_col, crs=crs)
+        return gpd.read_parquet(pq_path)
