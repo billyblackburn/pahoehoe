@@ -113,6 +113,60 @@ def test_maxwell_fdtd_multistep_bwd_matches_finite_differences():
             assert abs(grad_slang[idx] - fd) < 3e-4, f"idx={idx}: slang={grad_slang[idx]} vs fd={fd}"
 
 
+def test_photonic_fdtd_wrapper_gradient_and_design_slice():
+    rng = np.random.default_rng(1)
+    w, h, pad, steps = 20, 20, 4, 14
+    dt, omega, sigma2 = 0.5, 0.55, 4.0
+    src_x, src_y = 6, 10
+    win_start = 10
+    eps_np = rng.uniform(1.2, 2.8, size=(h, w)).astype(np.float32)
+    pmask_np = np.zeros((h, w), dtype=np.float32)
+    pmask_np[8:13, 13:15] = 1.0
+
+    with pahoe.Device(0) as dev:
+        sim = pahoe.photonic_fdtd(
+            (h, w),
+            pad=pad,
+            steps=steps,
+            win_start=win_start,
+            dt=dt,
+            omega=omega,
+            sigma2=sigma2,
+            source=(src_x, src_y),
+            device=dev,
+        )
+        pm = pahoe.asarray(pmask_np, device=dev)
+        power, grad = sim.power_and_grad(eps_np, pm)
+        assert power > 0.0 and grad.shape == (h, w)
+        eps_fd = 1e-3
+        idx = (10, 8)
+        ep = eps_np.copy()
+        ep[idx] += eps_fd
+        em = eps_np.copy()
+        em[idx] -= eps_fd
+        fd = (sim.power(ep, pm) - sim.power(em, pm)) / (2.0 * eps_fd)
+        # returned gradient is d(-port_power)/d eps
+        assert abs(grad.to_numpy()[idx] + fd) < 5e-4
+
+        eps_base = eps_np.copy()
+        design_slice = (slice(5, 10), slice(4, 9))
+        eps_base[design_slice] = 2.0
+        x0 = rng.uniform(1.2, 2.8, size=(5, 5)).astype(np.float32)
+        p_design, grad_design = sim.power_and_grad_design(x0, eps_base, design_slice, pm)
+        assert grad_design.shape == (5, 5)
+        full = eps_base.copy()
+        full[design_slice] = x0
+        p_ref, grad_ref = sim.power_and_grad(full, pm)
+        assert math.isclose(p_design, p_ref, rel_tol=1e-6)
+        np.testing.assert_allclose(grad_design.to_numpy(), grad_ref.to_numpy()[design_slice], rtol=1e-6, atol=1e-8)
+        assert math.isclose(sim.power_design(x0, eps_base, design_slice, pm), p_ref, rel_tol=1e-6)
+
+        with pytest.raises(ValueError):
+            pahoe.photonic_fdtd((h, w), steps=10, win_start=11, device=dev)
+        with pytest.raises(ValueError):
+            sim.power(np.zeros((h, w + 1), np.float32), pm)
+
+
 def test_maxwell_fdtd_two_port_splitter_optimizes():
     w, h, pad, steps = 40, 40, 6, 48
     dt, omega, sigma2 = 0.5, 0.52, 4.0

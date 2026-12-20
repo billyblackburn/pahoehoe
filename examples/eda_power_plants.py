@@ -3,8 +3,8 @@
 Demonstrates:
   1. Polars CSV -> Arrow + GeoArrow EPSG:4326 point column -> `pahoe.eda.profile()` on Vulkan GPU.
   2. Era drift analysis with `pahoe.eda.compare()` (pre-2000 legacy grid vs post-2010 renewables).
-  3. Custom Slang GPU audit kernel over Arrow `(values, validity)` buffers to compute annual
-     capacity factors (`gen_gwh / (capacity_mw * 8.76)`) and flag physical impossibilities (>100% or <0%).
+  3. GPU capacity-factor audit via `pahoe.eda.capacity_factor()` (custom Slang kernels, zero
+     pluggable Python/Vulkan equivalent) to flag physical impossibilities (>100% or <0%).
   4. DuckDB SQL fuel-mix summary over the exact same Arrow table.
 """
 
@@ -27,40 +27,6 @@ DATA_URL = (
     "output_database/global_power_plant_database.csv"
 )
 CACHE_PATH = Path.home() / ".cache" / "pahoehoe" / "datasets" / "global_power_plant_database.csv"
-
-CAPACITY_FACTOR_SLANG = """
-struct Push {
-    uint n;
-    uint has_v_gen;
-    uint has_v_cap;
-};
-[[vk::push_constant]] ConstantBuffer<Push> pc;
-
-[[vk::binding(0, 0)]] StructuredBuffer<double> gen_gwh;
-[[vk::binding(1, 0)]] StructuredBuffer<uint> v_gen;
-[[vk::binding(2, 0)]] StructuredBuffer<double> cap_mw;
-[[vk::binding(3, 0)]] StructuredBuffer<uint> v_cap;
-[[vk::binding(4, 0)]] RWStructuredBuffer<double> out_cf;
-
-bool is_valid(StructuredBuffer<uint> bm, uint has_bm, uint i) {
-    if (has_bm == 0u) return true;
-    return ((bm[i >> 5u] >> (i & 31u)) & 1u) != 0u;
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void capacity_factor(uint3 tid : SV_DispatchThreadID) {
-    uint i = tid.x;
-    if (i >= pc.n) return;
-    if (!is_valid(v_gen, pc.has_v_gen, i) || !is_valid(v_cap, pc.has_v_cap, i)) {
-        out_cf[i] = 0.0;
-        return;
-    }
-    double cap = cap_mw[i];
-    // 1 MW running 24/7 for 365 days = 8.76 GWh/yr
-    out_cf[i] = (cap > 0.0) ? (gen_gwh[i] / (cap * 8.76)) : 0.0;
-}
-"""
 
 
 def ensure_dataset() -> Path:
@@ -168,36 +134,10 @@ def main() -> None:
         else:
             print("\nWhat this means: no numeric histogram PSI >= 0.2 alert fired for this split.")
 
-        # 4. Custom Slang GPU Audit Kernel: annual capacity factor on Arrow (values, validity)
+        # 4. GPU capacity-factor audit (no pluggable Python/Vulkan library; custom Slang bridge)
         col_gen = pa_gpu.from_arrow(sub["estimated_generation_gwh_2017"], device=dev)
         col_cap = pa_gpu.from_arrow(sub["capacity_mw"], device=dev)
-        n = col_gen.length
-        out_cf_buf = dev.buffer((n,), np.float64)
-        kern = pahoe.compile_kernel(CAPACITY_FACTOR_SLANG, entry="capacity_factor", device=dev)
-        va_gen = col_gen.validity if col_gen.validity is not None else col_gen._dummy_u32()
-        va_cap = col_cap.validity if col_cap.validity is not None else col_cap._dummy_u32()
-        kern(
-            gen_gwh=col_gen.values,
-            v_gen=va_gen,
-            cap_mw=col_cap.values,
-            v_cap=va_cap,
-            out_cf=out_cf_buf,
-            n=n,
-            has_v_gen=1 if col_gen.validity is not None else 0,
-            has_v_cap=1 if col_cap.validity is not None else 0,
-            threads=(n, 1, 1),
-        )
-        # Wrap GPU output buffer as a first-class Arrow Column reusing combined validity
-        out_v, nc = pa_gpu.ops._combine_validity(col_gen, col_cap, entry="validity_and")
-        cf_col = pa_gpu.Column(
-            pa_gpu.ArrowField.make("capacity_factor_2017", pa_gpu.float64),
-            n,
-            device=dev,
-            null_count=nc,
-            validity=out_v,
-            values=out_cf_buf,
-            values_nbytes=n * 8,
-        )
+        cf_col = eda.capacity_factor(col_gen, col_cap, name="capacity_factor_2017")
         cf_prof = eda.profile({"capacity_factor_2017": cf_col}, device=dev).columns["capacity_factor_2017"]
         cf_series = cf_col.to_polars("cf")
         over_100 = sub.with_columns(cf_series).filter(pl.col("cf") > 1.0)

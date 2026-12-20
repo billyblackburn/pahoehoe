@@ -14,6 +14,43 @@ pl = pytest.importorskip("polars")
 duckdb = pytest.importorskip("duckdb")
 
 
+def test_eda_capacity_factor_derived_column(device):
+    from pahoe import arrow as pa_gpu
+
+    gen = pa.array([876.0, None, 100.0, 50.0, 10.0, 0.0], type=pa.float64())
+    cap = pa.array([100.0, 50.0, None, 0.0, 10.0, 10.0], type=pa.float64())
+    gen_col = pa_gpu.from_arrow(gen, device=device)
+    cap_col = pa_gpu.from_arrow(cap, device=device)
+
+    cf = eda.capacity_factor(gen_col, cap_col, name="cf")
+    assert isinstance(cf, pa_gpu.Column)
+    assert cf.length == 6
+    assert cf.null_count == 2
+    out = cf.to_pyarrow().to_pylist()
+    assert out[1] is None and out[2] is None
+    assert math.isclose(out[0], 1.0, rel_tol=1e-6)
+    assert out[3] == 0.0  # zero capacity -> 0.0 (non-null)
+    assert math.isclose(out[4], 10.0 / (10.0 * 8.76), rel_tol=1e-6)
+    assert out[5] == 0.0
+
+    # Custom factor, Polars Series input, and empty inputs
+    cf2 = eda.capacity_factor(gen, cap, factor=2.0, name="cf2")
+    out2 = cf2.to_pyarrow().to_pylist()
+    assert math.isclose(out2[0], 876.0 / (100.0 * 2.0), rel_tol=1e-6)
+    cf_pl = eda.capacity_factor(pl.Series("g", [8.76, None]), pl.Series("c", [1.0, 1.0]), name="cfp")
+    assert np.allclose(cf_pl.to_pyarrow().to_pylist()[0], 1.0, rtol=1e-6)
+    assert cf_pl.to_pyarrow().to_pylist()[1] is None
+    empty = eda.capacity_factor(pa.array([], type=pa.float64()), pa.array([], type=pa.float64()))
+    assert empty.length == 0
+
+    with pytest.raises(ValueError):
+        eda.capacity_factor(gen[:2], cap[:3])
+    with pytest.raises(TypeError):
+        eda.capacity_factor(pa.array([1.0], type=pa.float32()), pa.array([1.0], type=pa.float32()))
+    with pytest.raises(ValueError):
+        eda.capacity_factor(gen, cap, factor=0.0)
+
+
 def test_eda_gpu_numeric_stats_and_histogram_vs_polars_and_duckdb(device):
     """Verify GPU Welford mean/std, min/max/sum, NaN/Inf/zero/neg counts, and GPU histogram."""
     rng = np.random.default_rng(123)

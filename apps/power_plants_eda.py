@@ -248,64 +248,11 @@ def _(active_df, dev, eda, legacy_before, mo, modern_from, pl):
 
 
 @app.cell
-def _(active_df, dev, mo, np, pa_gpu, pahoe, pl):
-    cf_slang = """
-    struct Push {
-        uint n;
-        uint has_v_gen;
-        uint has_v_cap;
-    };
-    [[vk::push_constant]] ConstantBuffer<Push> pc;
-    [[vk::binding(0, 0)]] StructuredBuffer<double> gen_gwh;
-    [[vk::binding(1, 0)]] StructuredBuffer<uint> v_gen;
-    [[vk::binding(2, 0)]] StructuredBuffer<double> cap_mw;
-    [[vk::binding(3, 0)]] StructuredBuffer<uint> v_cap;
-    [[vk::binding(4, 0)]] RWStructuredBuffer<double> out_cf;
-
-    bool is_valid(StructuredBuffer<uint> bm, uint has_bm, uint i) {
-        if (has_bm == 0u) return true;
-        return ((bm[i >> 5u] >> (i & 31u)) & 1u) != 0u;
-    }
-
-    [shader("compute")]
-    [numthreads(256, 1, 1)]
-    void capacity_factor(uint3 tid : SV_DispatchThreadID) {
-        uint i = tid.x;
-        if (i >= pc.n) return;
-        if (!is_valid(v_gen, pc.has_v_gen, i) || !is_valid(v_cap, pc.has_v_cap, i)) {
-            out_cf[i] = 0.0;
-            return;
-        }
-        double cap = cap_mw[i];
-        out_cf[i] = (cap > 0.0) ? (gen_gwh[i] / (cap * 8.76)) : 0.0;
-    }
-    """
-    col_gen = pa_gpu.from_arrow(active_df["estimated_generation_gwh_2017"], device=dev)
-    col_cap = pa_gpu.from_arrow(active_df["capacity_mw"], device=dev)
-    n_cf = col_gen.length
-    out_cf_buf = dev.buffer((max(1, n_cf),), np.float64)
-    if n_cf > 0:
-        kern_cf = pahoe.compile_kernel(cf_slang, entry="capacity_factor", device=dev)
-        kern_cf(
-            gen_gwh=col_gen.values,
-            v_gen=col_gen.validity if col_gen.validity is not None else col_gen._dummy_u32(),
-            cap_mw=col_cap.values,
-            v_cap=col_cap.validity if col_cap.validity is not None else col_cap._dummy_u32(),
-            out_cf=out_cf_buf,
-            n=n_cf,
-            has_v_gen=1 if col_gen.validity is not None else 0,
-            has_v_cap=1 if col_cap.validity is not None else 0,
-            threads=(n_cf, 1, 1),
-        )
-    out_v_cf, nc_cf = pa_gpu.ops._combine_validity(col_gen, col_cap, entry="validity_and")
-    cf_col = pa_gpu.Column(
-        pa_gpu.ArrowField.make("cf_2017", pa_gpu.float64),
-        n_cf,
-        device=dev,
-        null_count=nc_cf,
-        validity=out_v_cf,
-        values=out_cf_buf,
-        values_nbytes=n_cf * 8,
+def _(active_df, dev, eda, mo, pa_gpu, pl):
+    cf_col = eda.capacity_factor(
+        pa_gpu.from_arrow(active_df["estimated_generation_gwh_2017"], device=dev),
+        pa_gpu.from_arrow(active_df["capacity_mw"], device=dev),
+        name="cf_2017",
     )
     anomalies_df = (
         active_df.with_columns(cf_col.to_polars("cf_2017"))

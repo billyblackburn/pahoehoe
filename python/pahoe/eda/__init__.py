@@ -5,6 +5,7 @@ Arrow Columns into structured, JSON/Arrow/Markdown artifacts with deterministic
 seeded samples, SHA-256 receipts, spatial bounding boxes, and drift reports.
 """
 
+from .derived import capacity_factor
 from .drift import compare
 from .models import ColumnProfile, DatasetProfile, DriftAlert, DriftReport, Receipt
 from .profiler import profile
@@ -15,6 +16,7 @@ __all__ = [
     "DriftAlert",
     "DriftReport",
     "Receipt",
+    "capacity_factor",
     "compare",
     "profile",
 ]

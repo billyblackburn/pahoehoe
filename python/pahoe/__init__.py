@@ -39,6 +39,7 @@ _LAZY_SUBMODULES = frozenset(
         "mcmc",
         "mini_llama",
         "nn",
+        "photonics",
         "safetensors",
         "scipy",
         "scipy_bridge",
@@ -72,6 +73,9 @@ _LAZY_SYMBOLS = {
     "solve_ivp_slang": ("scipy_bridge", "solve_ivp_slang"),
     # PyTorch protocol bridge
     "torch_slang_op": ("torch_bridge", "torch_slang_op"),
+    # Photonics inverse-design helper (custom Slang FDTD + bwd_diff kernels)
+    "PhotonicFDTD": ("photonics", "PhotonicFDTD"),
+    "photonic_fdtd": ("photonics", "photonic_fdtd"),
     # Live editor helpers
     "DEFAULT_LIVE_SHADER": ("editor", "DEFAULT_LIVE_SHADER"),
     "SHADER_PRESETS": ("editor", "SHADER_PRESETS"),
@@ -130,6 +134,7 @@ __all__ = [
     "mcmc",
     "mini_llama",
     "nn",
+    "photonics",
     "runtime",
     "scipy",
     "slang_rt",
@@ -159,6 +164,8 @@ __all__ = [
     "solve_ivp_slang",
     "sync_all_devices",
     "torch_slang_op",
+    "PhotonicFDTD",
+    "photonic_fdtd",
     # Core Array creation
     "Array",
     "arange",

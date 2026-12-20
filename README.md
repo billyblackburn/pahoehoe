@@ -110,7 +110,10 @@ Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`p
 - **Power Plants EDA** (`pixi run app-eda`, [`apps/power_plants_eda.py`](apps/power_plants_eda.py)) — GPU Welford profiling, era drift (PSI), DuckDB SQL, and custom Slang capacity-factor audit.
 - **Live Slang Studio** (`pixi run app-slang`, [`apps/slang_studio.py`](apps/slang_studio.py)) — 60 FPS interactive shader editor with auto-reflected UI sliders and live SPIR-V hot-reload.
 
-CI-tested headless scripts live in [`examples/`](examples/) (`quickstart.py`, `maxwell_photonics.py`, `scipy_lbfgs_photonics.py`, `eda_power_plants.py`, `mini_llama.py`).
+CI-tested headless scripts live in [`examples/`](examples/):
+
+- **Existing-library drop-ins:** `quickstart.py` (plain NumPy ufuncs / `np.fft` / sort / scan / quantile), `scipy_quickstart.py` (standard `scipy.optimize.minimize` + Slang `bwd_diff`), `scipy_lbfgs_photonics.py` (SciPy L-BFGS-B + `pahoe.photonic_fdtd` + `pahoe.scipy_objective`).
+- **Custom kernels (no pluggable Python/Vulkan library yet):** `maxwell_photonics.py` (Slang FDTD inverse design via `pahoe.photonic_fdtd`), `eda_power_plants.py` (Arrow GPU EDA + `pahoe.eda.capacity_factor`), `mini_llama.py` (pure-Slang Llama training). Pluggable alternatives exist for CUDA/ROCm/CPU (FDTDX/BeamZ/SlangPy for photonics kernels, PyTorch/HuggingFace or Hierarchos-Native for transformers, cuDF/hipDF for dataframes), but none provide a zero-CUDA Vulkan backend — see [`examples/README.md`](examples/README.md).
 
 <details>
 <summary>Repository layout & environment variables</summary>

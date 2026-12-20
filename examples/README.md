@@ -1,0 +1,28 @@
+# pahoehoe examples
+
+## Drop-in existing Python libraries
+
+These stay in ordinary NumPy / SciPy APIs; `pahoehoe` only supplies the GPU backend.
+
+- [`quickstart.py`](quickstart.py) — `np.exp`, `np.cumsum`, `np.argsort`, `np.quantile`, `np.fft.rfft2` on `pahoe.Array` (NumPy-only, CI-tested).
+- [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
+- [`scipy_lbfgs_photonics.py`](scipy_lbfgs_photonics.py) — 2D Maxwell FDTD inverse beam splitter using `scipy.optimize.minimize`, `pahoe.scipy_objective`, and the reusable `pahoe.photonic_fdtd(...)` handle (requires optional SciPy).
+
+## Custom kernels — no pluggable Python/Vulkan library
+
+These exercise Slang kernels or GPU domain helpers that have **no drop-in Python package with a
+zero-CUDA Vulkan backend** to plug into (as of Dec 2026). They are deliberately kept as custom
+kernels in `pahoehoe`, behind reusable functions rather than raw shader boilerplate:
+
+- [`maxwell_photonics.py`](maxwell_photonics.py) — Adam topology optimization using `pahoe.photonic_fdtd(...)` (Slang `bwd_diff` FDTD kernels, CI-tested).
+- [`eda_power_plants.py`](eda_power_plants.py) — Polars/Arrow/DuckDB EDA with GPU profiling, drift, and `pahoe.eda.capacity_factor(...)`.
+- [`mini_llama.py`](mini_llama.py) — pure-Slang Llama training without PyTorch.
+
+Pluggable alternatives outside the zero-CUDA Vulkan path:
+
+| Domain | Existing packages | Backend |
+|---|---|---|
+| Photonics FDTD inverse design | FDTDX, BeamZ, TorchFDTD, Meep, Ceviche, Tidy3D | JAX/PyTorch CUDA or ROCm GPU; CPU; or cloud |
+| Custom Slang kernels | SlangPy | Vulkan/D3D12/Metal/CUDA (kernel plumbing only, no photonics/EDA built in) |
+| Transformer training | PyTorch + Transformers/PEFT; Hierarchos-Native (Rust/CLI) | CUDA/ROCm/MPS; Hierarchos uses Vulkan |
+| GPU dataframes / EDA | cuDF + cudf-polars, hipDF | NVIDIA CUDA, AMD ROCm — not Vulkan |
