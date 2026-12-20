@@ -11,6 +11,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
+- [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
 - [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
 - [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
@@ -32,6 +33,7 @@ pip install pahoehoe                 # numpy + Vulkan/Slang runtime
 pip install scipy torch pandas       # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
+pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 ```
 
 `import pahoe` only loads the core (`array`, `runtime`, `cache`, `slang_rt`). Optional packages
@@ -277,6 +279,44 @@ pa_gpu.to_geoparquet(table, "cities.parquet", bbox=[-155.09, 19.72, -122.33, 47.
 gdf = pa_gpu.to_geopandas(table)       # requires geopandas
 layer = pa_gpu.to_lonboard_layer(table)  # requires lonboard (marimo/Jupyter)
 ```
+
+---
+
+## Rasterio / COG
+
+**Stepping in for:** the NumPy/CPU band-math step normally run after
+`rasterio.read(window=...)` (for example NDVI); Rasterio still owns GeoTIFF windowing,
+CRS/transform metadata, and Cloud Optimized GeoTIFF creation.
+
+Requires `pip install rasterio` (bundles GDAL).
+
+```python
+import numpy as np
+import pahoe
+import rasterio
+from rasterio.windows import Window
+
+with rasterio.open("scene.tif") as src:
+    win = Window(col_off=0, row_off=0, width=512, height=512)
+    data = src.read(window=win)
+    win_transform = src.window_transform(win)
+
+red_gpu = pahoe.asarray(data[0], device=dev)   # band 1
+nir_gpu = pahoe.asarray(data[1], device=dev)   # band 2
+denom = nir_gpu + red_gpu
+safe_denom = pahoe.where(denom != 0.0, denom, 1.0)
+ndvi_gpu = pahoe.where(denom != 0.0, (nir_gpu - red_gpu) / safe_denom, 0.0)
+ndvi = ndvi_gpu.to_numpy()
+
+# Rasterio writes the georeferenced result and GDAL converts it to a tiled COG:
+# rasterio.shutil.copy("ndvi.tif", "ndvi_cog.tif", driver="COG", COMPRESS="DEFLATE", BLOCKSIZE=256)
+```
+
+The end-to-end runnable example (synthetic two-band GeoTIFF -> windowed read -> GPU NDVI ->
+COG output -> structure/transform/pixel verification) is
+[`rasterio_example.py`](rasterio_example.py). The same windowed handoff works for hillshade or
+slope (`pahoe.gradient`, trig ufuncs), or custom Slang morphological filters compiled with
+`pahoe.compile_kernel(...)`.
 
 ---
 
