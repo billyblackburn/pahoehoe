@@ -1,0 +1,677 @@
+"""Parity tests for GPU prefix scans, sort/select, searchsorted, unique, quantiles,
+bincount/histogram/rankdata, NEP-18 dispatch, and Array API 2023.12 additions."""
+
+from __future__ import annotations
+
+import numpy as np
+import pahoe
+import pytest
+
+pytestmark = pytest.mark.vulkan
+
+
+@pytest.fixture(scope="module")
+def dev():
+    with pahoe.Device(0) as d:
+        yield d
+
+
+# ---------------------------------------------------------------------------
+# Prefix scans, diff, gradient, trapezoid
+# ---------------------------------------------------------------------------
+
+
+def test_cumulative_scans_1d_arbitrary_lengths(dev):
+    rng = np.random.default_rng(301)
+    for n in (0, 1, 7, 255, 256, 257, 1024, 1025, 4100):
+        x_np = rng.normal(size=n).astype(np.float32)
+        x = pahoe.asarray(x_np, device=dev)
+
+        np.testing.assert_allclose(pahoe.cumsum(x).to_numpy(), np.cumsum(x_np), rtol=1e-4, atol=2e-3)
+        xn = np.clip(x_np, -0.99, 0.99).astype(np.float32)
+        xv = pahoe.asarray(xn, device=dev)
+        np.testing.assert_allclose(
+            pahoe.cumprod(xv).to_numpy(), np.cumprod(xn, dtype=np.float32), rtol=2e-3, atol=2e-3
+        )
+        np.testing.assert_array_equal(pahoe.cummax(x).to_numpy(), np.maximum.accumulate(x_np))
+        np.testing.assert_array_equal(pahoe.cummin(x).to_numpy(), np.minimum.accumulate(x_np))
+
+
+def test_cumulative_scans_axis_int_bool_and_initial(dev):
+    rng = np.random.default_rng(302)
+    a_np = rng.integers(-4, 5, size=(3, 4, 7), dtype=np.int32)
+    a = pahoe.asarray(a_np, device=dev)
+    ops = (
+        (pahoe.cumsum, lambda v, ax=None: np.cumsum(v, axis=ax, dtype=np.int32)),
+        (pahoe.cumprod, lambda v, ax=None: np.cumprod(v, axis=ax, dtype=np.int32)),
+        (pahoe.cummax, lambda v, ax=None: np.maximum.accumulate(v if ax is not None else v.ravel(), axis=0 if ax is None else ax)),
+        (pahoe.cummin, lambda v, ax=None: np.minimum.accumulate(v if ax is not None else v.ravel(), axis=0 if ax is None else ax)),
+    )
+    for fn, ref in ops:
+        for ax in (0, 1, 2, -1, None):
+            np.testing.assert_array_equal(fn(a, axis=ax).to_numpy(), ref(a_np, ax))
+
+    init = pahoe.cumsum(pahoe.asarray(np.array([1.0, 2.0, 3.0], np.float32), device=dev), include_initial=True)
+    np.testing.assert_allclose(init.to_numpy(), np.array([0.0, 1.0, 3.0, 6.0], np.float32))
+
+    # bool cumsum/cumprod upcast to int32; cummax/cummin remain bool
+    b_np = rng.integers(0, 2, size=(2, 5), dtype=bool)
+    b = pahoe.asarray(b_np, device=dev)
+    assert pahoe.cumsum(b, axis=1).dtype == pahoe.int32
+    np.testing.assert_array_equal(pahoe.cumsum(b, axis=1).to_numpy(), np.cumsum(b_np, axis=1, dtype=np.int32))
+    np.testing.assert_array_equal(
+        pahoe.cumprod(pahoe.asarray(np.ones((2, 1300), np.bool_), device=dev), axis=1).to_numpy(),
+        np.ones((2, 1300), np.int32),
+    )
+    assert pahoe.cummax(b, axis=1).dtype == pahoe.bool_
+    np.testing.assert_array_equal(pahoe.cummax(b, axis=1).to_numpy(), np.maximum.accumulate(b_np, axis=1))
+    np.testing.assert_array_equal(pahoe.cummin(b, axis=1).to_numpy(), np.minimum.accumulate(b_np, axis=1))
+
+    # larger-than-one-tile bool scan exercises apply-offset with MaxBool
+    big_b_np = rng.integers(0, 2, size=(2, 1300), dtype=bool)
+    big_b = pahoe.asarray(big_b_np, device=dev)
+    np.testing.assert_array_equal(pahoe.cummax(big_b, axis=1).to_numpy(), np.maximum.accumulate(big_b_np, axis=1))
+
+
+def test_cumulative_nep18_and_ufunc_accumulate(dev):
+    rng = np.random.default_rng(303)
+    x_np = rng.normal(size=(3, 6)).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    for ax in (0, 1, None):
+        np.testing.assert_allclose(np.cumsum(x, axis=ax).to_numpy(), np.cumsum(x_np, axis=ax), rtol=1e-4, atol=2e-3)
+        np.testing.assert_allclose(
+            np.cumprod(pahoe.asarray(np.clip(x_np, -0.9, 0.9), device=dev), axis=ax).to_numpy(),
+            np.cumprod(np.clip(x_np, -0.9, 0.9).astype(np.float32), axis=ax, dtype=np.float32),
+            rtol=2e-3,
+            atol=2e-3,
+        )
+        ref_sum = (
+            np.cumulative_sum(x_np, axis=ax, include_initial=True)
+            if ax is not None
+            else np.cumulative_sum(x_np.ravel(), include_initial=True)
+        )
+        np.testing.assert_allclose(
+            np.cumulative_sum(x, axis=ax, include_initial=True).to_numpy(),
+            ref_sum,
+            rtol=1e-4,
+            atol=2e-3,
+        )
+        ref_prod = np.cumulative_prod(
+            (np.clip(x_np, -0.9, 0.9).astype(np.float32) if ax is not None else np.clip(x_np, -0.9, 0.9).astype(np.float32).ravel()),
+            axis=ax,
+        )
+        np.testing.assert_allclose(
+            np.cumulative_prod(pahoe.asarray(np.clip(x_np, -0.9, 0.9), device=dev), axis=ax).to_numpy(),
+            ref_prod,
+            rtol=2e-3,
+            atol=2e-3,
+        )
+    np.testing.assert_allclose(np.maximum.accumulate(x, axis=1).to_numpy(), np.maximum.accumulate(x_np, axis=1))
+    np.testing.assert_allclose(np.minimum.accumulate(x, axis=0).to_numpy(), np.minimum.accumulate(x_np, axis=0))
+    np.testing.assert_allclose(np.add.accumulate(x, axis=1).to_numpy(), np.add.accumulate(x_np, axis=1), rtol=1e-4, atol=2e-3)
+    with pytest.raises(NotImplementedError):
+        pahoe.cumsum(pahoe.asarray(np.ones(3, np.float64), dtype=pahoe.float64, device=dev))
+
+
+def test_diff_gradient_and_trapezoid(dev):
+    rng = np.random.default_rng(304)
+    x_np = rng.normal(size=(3, 10)).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    for n in (0, 1, 2):
+        for ax in (0, 1):
+            ref = np.diff(x_np, n=n, axis=ax) if n > 0 else x_np.copy()
+            np.testing.assert_allclose(pahoe.diff(x, n=n, axis=ax).to_numpy(), ref, rtol=1e-5, atol=1e-5)
+    pre = np.asarray(np.float32(2.0))
+    got = pahoe.diff(x, axis=1, prepend=pahoe.asarray(pre, device=dev)).to_numpy()
+    xp = np.concatenate([np.full((3, 1), 2.0, np.float32), x_np], axis=1)
+    np.testing.assert_allclose(got, np.diff(xp, axis=1), rtol=1e-5, atol=1e-5)
+    got = pahoe.diff(
+        x,
+        axis=0,
+        append=pahoe.asarray(np.arange(1, 11, dtype=np.float32)[None, :], device=dev),
+    ).to_numpy()
+    xa = np.concatenate([x_np, np.arange(1, 11, dtype=np.float32)[None, :]], axis=0)
+    np.testing.assert_allclose(got, np.diff(xa, axis=0), rtol=1e-5, atol=1e-5)
+    with pytest.raises(TypeError):
+        pahoe.diff(pahoe.asarray(np.array([True, False, True]), device=dev))
+    with pytest.raises(ValueError):
+        pahoe.diff(x, n=-1)
+
+    for shape in ((8,), (4, 9), (3, 4, 5)):
+        f_np = rng.normal(size=shape).astype(np.float32)
+        f = pahoe.asarray(f_np, device=dev)
+        for eo in (1, 2):
+            got = pahoe.gradient(f, edge_order=eo)
+            ref = np.gradient(f_np, edge_order=eo)
+            if not isinstance(got, list):
+                got = [got]
+                ref = [ref]
+            for g, r in zip(got, ref):
+                np.testing.assert_allclose(g.to_numpy(), r, rtol=1e-4, atol=1e-4)
+    # nonuniform coordinates (1D and 2D), both edge orders
+    x1_np = rng.normal(size=8).astype(np.float32)
+    c1_np = np.array([0.0, 0.5, 2.0, 3.2, 5.0, 6.1, 9.0, 11.0], np.float32)
+    f_np = rng.normal(size=(4, 5)).astype(np.float32)
+    cx_np = np.array([0.0, 0.5, 2.0, 4.0, 7.0], np.float32)
+    cy_np = np.array([0.0, 1.0, 3.0, 6.0], np.float32)
+    x1 = pahoe.asarray(x1_np, device=dev)
+    c1 = pahoe.asarray(c1_np, device=dev)
+    f = pahoe.asarray(f_np, device=dev)
+    cx, cy = pahoe.asarray(cx_np, device=dev), pahoe.asarray(cy_np, device=dev)
+    for eo in (1, 2):
+        np.testing.assert_allclose(
+            pahoe.gradient(x1, c1, edge_order=eo).to_numpy(),
+            np.gradient(x1_np, c1_np, edge_order=eo),
+            rtol=1e-4,
+            atol=1e-4,
+        )
+        got = pahoe.gradient(f, cy, cx, edge_order=eo)
+        ref = np.gradient(f_np, cy_np, cx_np, edge_order=eo)
+        for g, r in zip(got, ref):
+            np.testing.assert_allclose(g.to_numpy(), r, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.gradient(f).__getitem__(0).to_numpy(), np.gradient(f_np)[0], rtol=1e-4, atol=1e-4)
+    with pytest.raises(ValueError):
+        pahoe.gradient(pahoe.asarray(np.ones(2, np.float32), device=dev), edge_order=2)
+
+    y_np = rng.normal(size=(3, 9)).astype(np.float32)
+    y = pahoe.asarray(y_np, device=dev)
+    for ax in (0, 1):
+        np.testing.assert_allclose(pahoe.trapezoid(y, dx=0.25, axis=ax).to_numpy(), np.trapezoid(y_np, dx=0.25, axis=ax), rtol=1e-4, atol=1e-4)
+        coord = pahoe.asarray(np.arange(y_np.shape[ax], dtype=np.float32) + 1.0, device=dev)
+        np.testing.assert_allclose(
+            pahoe.trapezoid(y, x=coord, axis=ax).to_numpy(),
+            np.trapezoid(y_np, x=coord.to_numpy(), axis=ax),
+            rtol=1e-4,
+            atol=1e-4,
+        )
+        np.testing.assert_allclose(np.trapezoid(y, dx=0.5, axis=ax).to_numpy(), np.trapezoid(y_np, dx=0.5, axis=ax), rtol=1e-4, atol=1e-4)
+    seg = np.cumsum((y_np[:, 1:] + y_np[:, :-1]) * 0.5, axis=1).astype(np.float32)
+    np.testing.assert_allclose(pahoe.cumulative_trapezoid(y, axis=1).to_numpy(), seg, rtol=1e-4, atol=1e-4)
+    ct0 = pahoe.cumulative_trapezoid(y, axis=1, initial=0.0).to_numpy()
+    assert ct0.shape == (3, 9)
+    np.testing.assert_allclose(ct0[:, 0], 0.0)
+    np.testing.assert_allclose(ct0[:, 1:], seg, rtol=1e-4, atol=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# Sort, partition, topk
+# ---------------------------------------------------------------------------
+
+
+def test_sort_argsort_bitonic_axes_and_dtypes(dev):
+    rng = np.random.default_rng(305)
+    for shape, axis in (((7,), -1), ((3, 7), -1), ((3, 4, 5), 1), ((2, 3, 4), 0)):
+        x_np = rng.normal(size=shape).astype(np.float32)
+        x = pahoe.asarray(x_np, device=dev)
+        for desc in (False, True):
+            got = pahoe.sort(x, axis=axis, descending=desc).to_numpy()
+            ref = np.sort(x_np, axis=axis)
+            fax = axis % len(shape)
+            if desc:
+                ref = np.flip(ref, axis=fax)
+            np.testing.assert_allclose(got, ref, equal_nan=True)
+        idx = pahoe.argsort(x, axis=axis).to_numpy()
+        ref_idx = np.argsort(x_np, axis=axis, kind="stable")
+        np.testing.assert_array_equal(idx, ref_idx)
+        # selected indices gather the sorted values
+        np.testing.assert_allclose(np.take_along_axis(x_np, idx, axis=axis), np.sort(x_np, axis=axis))
+
+    # stable ties, int32 and bool
+    i_np = rng.integers(-5, 6, size=(5, 13), dtype=np.int32)
+    i = pahoe.asarray(i_np, device=dev)
+    for ax in (-1, 0, 1):
+        np.testing.assert_array_equal(pahoe.sort(i, axis=ax).to_numpy(), np.sort(i_np, axis=ax))
+        np.testing.assert_array_equal(pahoe.argsort(i, axis=ax).to_numpy(), np.argsort(i_np, axis=ax, kind="stable"))
+    b_np = rng.integers(0, 2, size=(4, 9), dtype=bool)
+    b = pahoe.asarray(b_np, device=dev)
+    np.testing.assert_array_equal(pahoe.sort(b, axis=-1).to_numpy(), np.sort(b_np, axis=-1))
+    np.testing.assert_array_equal(pahoe.argsort(b, axis=-1).to_numpy(), np.argsort(b_np, axis=-1, kind="stable"))
+
+    # axis=None flatten + descending + empty
+    flat_np = rng.normal(size=(3, 4)).astype(np.float32)
+    flat = pahoe.asarray(flat_np, device=dev)
+    np.testing.assert_allclose(pahoe.sort(flat, axis=None).to_numpy(), np.sort(flat_np.ravel()))
+    np.testing.assert_allclose(pahoe.sort(flat, axis=None, descending=True).to_numpy(), np.sort(flat_np.ravel())[::-1])
+    np.testing.assert_array_equal(pahoe.argsort(flat, axis=None).to_numpy(), np.argsort(flat_np.ravel(), kind="stable"))
+    empty = pahoe.asarray(np.empty((3, 0), np.float32), device=dev)
+    assert pahoe.sort(empty, axis=-1).shape == (3, 0)
+    assert pahoe.argsort(empty, axis=-1).shape == (3, 0)
+
+
+def test_sort_float_specials_and_radix_paths(dev):
+    rng = np.random.default_rng(306)
+    special_np = np.array([np.nan, 1.0, -np.inf, np.inf, 0.0, -0.0, -3.0, 2.0, -np.nan], np.float32)
+    special = pahoe.asarray(special_np, device=dev)
+    got = pahoe.sort(special).to_numpy()
+    ref = np.sort(special_np)
+    assert np.isnan(got[-2:]).all()
+    np.testing.assert_allclose(got, ref, equal_nan=True)
+
+    # radix (L > 1024): 1D, batched rows, non-last axis, non-multiple lengths, NaN
+    for n in (1025, 5000):
+        x_np = rng.normal(size=n).astype(np.float32)
+        if n > 1025:
+            x_np[7] = np.nan
+        x = pahoe.asarray(x_np, device=dev)
+        got = pahoe.sort(x).to_numpy()
+        ref = np.sort(x_np)
+        np.testing.assert_allclose(got, ref, equal_nan=True)
+        idx = pahoe.argsort(x).to_numpy()
+        np.testing.assert_array_equal(idx, np.argsort(x_np, kind="stable"))
+    rows_np = rng.normal(size=(3, 1500)).astype(np.float32)
+    rows = pahoe.asarray(rows_np, device=dev)
+    np.testing.assert_allclose(pahoe.sort(rows, axis=1).to_numpy(), np.sort(rows_np, axis=1))
+    np.testing.assert_array_equal(pahoe.argsort(rows, axis=1).to_numpy(), np.argsort(rows_np, axis=1, kind="stable"))
+
+    dup_np = rng.integers(-3, 4, size=(2, 1300), dtype=np.int32)
+    dup = pahoe.asarray(dup_np, device=dev)
+    np.testing.assert_array_equal(pahoe.sort(dup, axis=1).to_numpy(), np.sort(dup_np, axis=1))
+    np.testing.assert_array_equal(
+        pahoe.argsort(dup, axis=1).to_numpy(), np.argsort(dup_np, axis=1, kind="stable")
+    )
+    nd_np = rng.normal(size=(2, 1100, 3)).astype(np.float32)
+    nd = pahoe.asarray(nd_np, device=dev)
+    np.testing.assert_allclose(pahoe.sort(nd, axis=1).to_numpy(), np.sort(nd_np, axis=1))
+    np.testing.assert_array_equal(pahoe.argsort(nd, axis=1).to_numpy(), np.argsort(nd_np, axis=1, kind="stable"))
+
+
+def test_nep18_sort_partition_and_topk(dev):
+    rng = np.random.default_rng(307)
+    x_np = rng.normal(size=(4, 9)).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    np.testing.assert_allclose(np.sort(x, axis=1).to_numpy(), np.sort(x_np, axis=1))
+    np.testing.assert_array_equal(np.argsort(x, axis=1).to_numpy(), np.argsort(x_np, axis=1, kind="stable"))
+    np.testing.assert_allclose(np.sort(x, axis=1, descending=True).to_numpy(), np.sort(x_np, axis=1)[:, ::-1])
+    np.testing.assert_array_equal(np.argsort(x, axis=1, descending=True).to_numpy(), np.argsort(x_np, axis=1, kind="stable")[:, ::-1])
+
+    part = pahoe.partition(x, 3, axis=1).to_numpy()
+    np.testing.assert_allclose(np.sort(part, axis=1), np.sort(x_np, axis=1))
+    np.testing.assert_allclose(part[:, 3], np.partition(x_np, 3, axis=1)[:, 3])
+    np.testing.assert_allclose(np.partition(x, 3, axis=1).to_numpy(), np.partition(x_np, 3, axis=1))
+    argp = pahoe.argpartition(x, 3, axis=1).to_numpy()
+    np.testing.assert_allclose(np.take_along_axis(x_np, argp, axis=1)[:, 3], np.partition(x_np, 3, axis=1)[:, 3])
+    np.testing.assert_array_equal(np.argpartition(x, 3, axis=1).to_numpy().shape, argp.shape)
+    for k in (1, 3, 9):
+        v, i = pahoe.topk(x, k, axis=1)
+        np.testing.assert_allclose(v.to_numpy(), np.sort(x_np, axis=1)[:, -k:][:, ::-1])
+        np.testing.assert_allclose(np.take_along_axis(x_np, i.to_numpy(), axis=1), v.to_numpy())
+    v, i = pahoe.topk(x, 3, axis=1, largest=False)
+    np.testing.assert_allclose(v.to_numpy(), np.sort(x_np, axis=1)[:, :3])
+    with pytest.raises(ValueError):
+        pahoe.partition(x, 9, axis=1)
+    with pytest.raises(ValueError):
+        pahoe.topk(x, -1)
+    with pytest.raises(NotImplementedError):
+        pahoe.partition(x, 1, order="bad")
+
+
+# ---------------------------------------------------------------------------
+# searchsorted / digitize / unique
+# ---------------------------------------------------------------------------
+
+
+def test_searchsorted_and_digitize(dev):
+    a_np = np.array([-2.0, -1.0, 0.0, 2.0, 2.0, 5.0, np.inf, np.nan], np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    q_np = np.array([-5.0, -2.0, 0.0, 1.5, 2.0, 5.0, 6.0, np.inf, np.nan], np.float32)
+    q = pahoe.asarray(q_np, device=dev)
+    q_nan_np = np.array([4.0], np.float64)
+    for side in ("left", "right"):
+        np.testing.assert_array_equal(
+            np.searchsorted(a, q, side=side).to_numpy(), np.searchsorted(a_np, q_np, side=side)
+        )
+        np.testing.assert_array_equal(
+            pahoe.searchsorted(a, q_nan_np, side=side).to_numpy(), np.searchsorted(a_np, q_nan_np, side=side)
+        )
+        scalar = np.searchsorted(a, np.float32(2.0), side=side)
+        assert scalar.shape == ()
+        assert int(scalar.to_numpy()) == int(np.searchsorted(a_np, np.float32(2.0), side=side))
+    empty = pahoe.asarray(np.empty((0,), np.float32), device=dev)
+    np.testing.assert_array_equal(pahoe.searchsorted(empty, q).to_numpy(), np.zeros(q.shape, np.int32))
+    with pytest.raises(ValueError):
+        pahoe.searchsorted(a, q, side="middle")
+    with pytest.raises(ValueError):
+        pahoe.searchsorted(pahoe.asarray(np.ones((2, 2), np.float32), device=dev), q)
+    with pytest.raises(NotImplementedError):
+        pahoe.searchsorted(a, q, sorter=pahoe.asarray(np.arange(a.size, dtype=np.int32), device=dev))
+
+    bins_np = np.array([0.0, 1.0, 2.0], np.float32)
+    bins = pahoe.asarray(bins_np, device=dev)
+    dx_np = np.array([-1.0, 0.0, 0.5, 1.0, 2.0, 3.0, np.nan], np.float32)
+    dx = pahoe.asarray(dx_np, device=dev)
+    for right in (False, True):
+        np.testing.assert_array_equal(
+            np.digitize(dx, bins, right=right).to_numpy(), np.digitize(dx_np, bins_np, right=right)
+        )
+        np.testing.assert_array_equal(pahoe.digitize(dx, bins, right=right).to_numpy(), np.digitize(dx_np, bins_np, right=right))
+
+
+def test_unique_family_and_nep18(dev):
+    rng = np.random.default_rng(308)
+    for dtype in (np.float32, np.int32):
+        if dtype == np.float32:
+            x_np = np.array([3.0, 1.0, 2.0, 1.0, np.nan, 3.0, 0.0, -0.0, -np.inf, np.inf], np.float32)
+        else:
+            x_np = np.array([3, 1, 2, 1, -5, 3, 0, -2147483648, 2147483647, 1], np.int32)
+        x = pahoe.asarray(x_np, device=dev)
+        rv, ri, rinv, rc = np.unique(x_np, return_index=True, return_inverse=True, return_counts=True)
+        if dtype == np.float32:
+            np.testing.assert_allclose(pahoe.unique_values(x).to_numpy(), rv, equal_nan=True)
+        else:
+            np.testing.assert_array_equal(pahoe.unique_values(x).to_numpy(), rv)
+        vals, idx, inv, cnt = np.unique(x, return_index=True, return_inverse=True, return_counts=True)
+        np.testing.assert_array_equal(idx.to_numpy(), ri)
+        np.testing.assert_array_equal(inv.to_numpy(), rinv.reshape(x_np.shape))
+        np.testing.assert_array_equal(cnt.to_numpy(), rc)
+
+        counts = np.unique_counts(x)
+        np.testing.assert_array_equal(counts.counts.to_numpy(), rc)
+        inverse = np.unique_inverse(x)
+        np.testing.assert_array_equal(inverse.inverse_indices.to_numpy(), rinv.reshape(x_np.shape))
+        all_res = np.unique_all(x)
+        assert all_res._fields == ("values", "indices", "inverse_indices", "counts")
+        np.testing.assert_array_equal(all_res.indices.to_numpy(), ri)
+        np.testing.assert_array_equal(all_res.inverse_indices.to_numpy(), rinv.reshape(x_np.shape))
+        np.testing.assert_array_equal(all_res.counts.to_numpy(), rc)
+
+    # 2D inverse preserves input shape; large radix unique
+    x2_np = np.array([[3, 1], [2, 3], [1, 1]], np.int32)
+    x2 = pahoe.asarray(x2_np, device=dev)
+    ui = pahoe.unique_inverse(x2)
+    rv, rinv = np.unique(x2_np, return_inverse=True)
+    np.testing.assert_array_equal(ui.values.to_numpy(), rv)
+    assert ui.inverse_indices.shape == (3, 2)
+    np.testing.assert_array_equal(ui.inverse_indices.to_numpy(), rinv.reshape(3, 2))
+
+    large_np = rng.integers(-100, 100, size=3000, dtype=np.int32)
+    large = pahoe.asarray(large_np, device=dev)
+    lv, lc = pahoe.unique(large, return_counts=True)
+    rv, rc = np.unique(large_np, return_counts=True)
+    np.testing.assert_array_equal(lv.to_numpy(), rv)
+    np.testing.assert_array_equal(lc.to_numpy(), rc)
+    f_large_np = rng.normal(size=3000).astype(np.float32)
+    f_large_np[::7] = 0.5
+    fv, fc = pahoe.unique(pahoe.asarray(f_large_np, device=dev), return_counts=True)
+    rfv, rfc = np.unique(f_large_np, return_counts=True)
+    np.testing.assert_allclose(fv.to_numpy(), rfv)
+    np.testing.assert_array_equal(fc.to_numpy(), rfc)
+
+    empty = pahoe.asarray(np.empty((0,), np.float32), device=dev)
+    assert pahoe.unique_values(empty).shape == (0,)
+    assert pahoe.unique(empty, return_counts=True)[1].shape == (0,)
+    with pytest.raises(NotImplementedError):
+        pahoe.unique(x2, axis=0)
+    with pytest.raises(NotImplementedError):
+        pahoe.unique(x2, equal_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# Quantiles / medians
+# ---------------------------------------------------------------------------
+
+
+def test_quantile_median_methods_axes_and_nep18(dev):
+    rng = np.random.default_rng(309)
+    for shape, axis in (((17,), None), ((4, 9), None), ((4, 9), 0), ((4, 9), 1), ((2, 5, 7), 1), ((2, 5, 7), (0, 2))):
+        x_np = rng.normal(size=shape).astype(np.float32)
+        x = pahoe.asarray(x_np, device=dev)
+        for method in ("linear", "lower", "higher", "midpoint", "nearest"):
+            got = pahoe.quantile(x, 0.37, axis=axis, method=method).to_numpy()
+            ref = np.quantile(x_np, 0.37, axis=axis, method=method).astype(np.float32)
+            np.testing.assert_allclose(got, ref, rtol=2e-5, atol=2e-5, equal_nan=True)
+        qs = [0.1, 0.5, 0.9]
+        np.testing.assert_allclose(
+            pahoe.quantile(x, qs, axis=axis).to_numpy(),
+            np.quantile(x_np, qs, axis=axis).astype(np.float32),
+            rtol=2e-5,
+            atol=2e-5,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.percentile(x, [10, 50, 90], axis=axis).to_numpy(),
+            np.percentile(x_np, [10, 50, 90], axis=axis).astype(np.float32),
+            rtol=2e-5,
+            atol=2e-5,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.median(x, axis=axis, keepdims=True).to_numpy(),
+            np.median(x_np, axis=axis, keepdims=True).astype(np.float32),
+            rtol=2e-5,
+            atol=2e-5,
+            equal_nan=True,
+        )
+    x_np = rng.normal(size=(3, 8)).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    np.testing.assert_allclose(
+        np.quantile(x, 0.25, axis=1).to_numpy(), np.quantile(x_np, 0.25, axis=1).astype(np.float32), rtol=2e-5, atol=2e-5
+    )
+    np.testing.assert_allclose(
+        np.percentile(x, [25, 75], axis=1).to_numpy(),
+        np.percentile(x_np, [25, 75], axis=1).astype(np.float32),
+        rtol=2e-5,
+        atol=2e-5,
+    )
+    np.testing.assert_allclose(
+        np.median(x, axis=1, keepdims=True).to_numpy(),
+        np.median(x_np, axis=1, keepdims=True).astype(np.float32),
+        rtol=2e-5,
+        atol=2e-5,
+    )
+
+    int_np = np.array([1, 2, 3, 4], np.int32)
+    int_arr = pahoe.asarray(int_np, device=dev)
+    np.testing.assert_allclose(pahoe.median(int_arr).to_numpy(), np.median(int_np))
+    np.testing.assert_allclose(pahoe.percentile(int_arr, 25).to_numpy(), np.percentile(int_np, 25))
+
+
+def test_nan_quantiles_and_empty_errors(dev):
+    x_np = np.array([[1.0, np.nan, 3.0, 4.0], [np.nan, np.nan, np.nan, np.nan], [-1.0, 2.0, np.nan, 0.0]], np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    for axis, keepdims in ((None, False), (1, False), (0, False), (1, True)):
+        np.testing.assert_allclose(
+            pahoe.nanmedian(x, axis=axis, keepdims=keepdims).to_numpy(),
+            np.nanmedian(x_np, axis=axis, keepdims=keepdims).astype(np.float32),
+            rtol=2e-5,
+            atol=2e-5,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.nanquantile(x, [0.25, 0.75], axis=axis, keepdims=keepdims).to_numpy(),
+            np.nanquantile(x_np, [0.25, 0.75], axis=axis, keepdims=keepdims).astype(np.float32),
+            rtol=2e-5,
+            atol=2e-5,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            np.nanmedian(x, axis=axis, keepdims=keepdims).to_numpy(),
+            np.nanmedian(x_np, axis=axis, keepdims=keepdims).astype(np.float32),
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            np.nanquantile(x, 0.5, axis=axis, keepdims=keepdims).to_numpy(),
+            np.nanquantile(x_np, 0.5, axis=axis, keepdims=keepdims).astype(np.float32),
+            equal_nan=True,
+        )
+    # empty behavior matches NumPy: quantile raises, median/nanquantile return NaN
+    empty = pahoe.asarray(np.empty((0,), np.float32), device=dev)
+    with pytest.raises(IndexError):
+        pahoe.quantile(empty, 0.5)
+    with pytest.raises(IndexError):
+        np.percentile(empty, 50)
+    assert np.isnan(pahoe.median(empty).to_numpy())
+    assert np.isnan(pahoe.nanmedian(empty).to_numpy())
+    assert np.isnan(pahoe.nanquantile(empty, 0.5).to_numpy())
+    empty_rows = pahoe.asarray(np.empty((0, 3), np.float32), device=dev)
+    assert pahoe.quantile(empty_rows, 0.5, axis=1).shape == (0,)
+
+    with pytest.raises(ValueError):
+        pahoe.quantile(x, 1.5)
+    with pytest.raises(ValueError):
+        pahoe.percentile(x, 101)
+    with pytest.raises(NotImplementedError):
+        pahoe.quantile(x, 0.5, method="weibull")
+    with pytest.raises(NotImplementedError):
+        pahoe.quantile(x, 0.5, weights=x)
+
+
+# ---------------------------------------------------------------------------
+# bincount, histogram, rankdata
+# ---------------------------------------------------------------------------
+
+
+def test_bincount(dev):
+    x_np = np.array([0, 1, 1, 3, 2, 1], np.int32)
+    x = pahoe.asarray(x_np, device=dev)
+    np.testing.assert_array_equal(pahoe.bincount(x).to_numpy(), np.bincount(x_np))
+    np.testing.assert_array_equal(pahoe.bincount(x, minlength=6).to_numpy(), np.bincount(x_np, minlength=6))
+    w_np = np.array([0.5, 1.0, 2.0, 0.25, 0.0, 1.5], np.float32)
+    w = pahoe.asarray(w_np, device=dev)
+    got = pahoe.bincount(x, weights=w, minlength=5).to_numpy()
+    np.testing.assert_allclose(got, np.bincount(x_np, weights=w_np, minlength=5).astype(np.float32), rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(np.bincount(x, weights=w).to_numpy(), np.bincount(x_np, weights=w_np).astype(np.float32))
+    empty = pahoe.asarray(np.empty((0,), np.int32), device=dev)
+    assert pahoe.bincount(empty, minlength=3).to_numpy().tolist() == [0, 0, 0]
+    assert pahoe.bincount(empty, weights=empty, minlength=3).dtype == np.float32
+    bool_b = pahoe.asarray(np.array([True, False, True, True]), device=dev)
+    np.testing.assert_array_equal(pahoe.bincount(bool_b).to_numpy(), np.bincount(np.array([1, 0, 1, 1])))
+    with pytest.raises(ValueError):
+        pahoe.bincount(pahoe.asarray(np.array([0, -1, 2]), device=dev))
+    with pytest.raises(ValueError):
+        pahoe.bincount(x, weights=pahoe.asarray(np.ones(2, np.float32), device=dev))
+    with pytest.raises(TypeError):
+        pahoe.bincount(pahoe.asarray(np.array([1.0, 2.0], np.float32), device=dev))
+
+
+def test_histogram(dev):
+    rng = np.random.default_rng(310)
+    x_np = rng.normal(size=1000).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    for bins in (10, 5):
+        h, e = pahoe.histogram(x, bins=bins)
+        rh, re = np.histogram(x_np, bins=bins)
+        np.testing.assert_array_equal(h.to_numpy(), rh)
+        np.testing.assert_allclose(e.to_numpy(), re, rtol=1e-5, atol=1e-5)
+    w_np = np.abs(rng.normal(size=1000)).astype(np.float32)
+    w = pahoe.asarray(w_np, device=dev)
+    edge_np = np.array([-3.0, -1.0, 0.0, 2.0, 3.0], np.float32)
+    edge = pahoe.asarray(edge_np, device=dev)
+    cases = [
+        (dict(range=(-2, 2)), dict(range=(-2, 2))),
+        (dict(weights=w), dict(weights=w_np)),
+        (dict(weights=w, density=True), dict(weights=w_np, density=True)),
+        (dict(density=True), dict(density=True)),
+        (dict(bins=edge), dict(bins=edge_np)),
+    ]
+    for py_kw, np_kw in cases:
+        h, e = pahoe.histogram(x, **py_kw)
+        rh, re = np.histogram(x_np, **np_kw)
+        np.testing.assert_allclose(h.to_numpy(), rh, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(e.to_numpy(), re, rtol=1e-5, atol=1e-5)
+    np.testing.assert_array_equal(np.histogram(x, bins=8)[0].to_numpy(), np.histogram(x_np, bins=8)[0])
+    np.testing.assert_allclose(
+        np.histogram(x, weights=w, bins=8)[0].to_numpy(),
+        np.histogram(x_np, weights=w_np, bins=8)[0].astype(np.float32),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    empty_h, empty_e = pahoe.histogram(pahoe.asarray(np.empty((0,), np.float32), device=dev))
+    rh, re = np.histogram(np.empty((0,), np.float32))
+    np.testing.assert_array_equal(empty_h.to_numpy(), rh)
+    np.testing.assert_allclose(empty_e.to_numpy(), re, rtol=1e-5, atol=1e-5)
+    with pytest.raises(ValueError):
+        pahoe.histogram(x, bins=edge_np[::-1])
+    with pytest.raises(ValueError):
+        pahoe.histogram(x, weights=pahoe.asarray(np.ones(2, np.float32), device=dev))
+
+
+def test_rankdata_methods_nan_and_axes(dev):
+    x_np = np.array([3.0, 1.0, 2.0, 2.0, 5.0, 1.0], np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    refs = {
+        "average": [5.0, 1.5, 3.5, 3.5, 6.0, 1.5],
+        "min": [5.0, 1.0, 3.0, 3.0, 6.0, 1.0],
+        "max": [5.0, 2.0, 4.0, 4.0, 6.0, 2.0],
+        "ordinal": [5.0, 1.0, 3.0, 4.0, 6.0, 2.0],
+        "dense": [3.0, 1.0, 2.0, 2.0, 4.0, 1.0],
+    }
+    for method, ref in refs.items():
+        np.testing.assert_allclose(pahoe.rankdata(x, method=method).to_numpy(), np.asarray(ref, np.float32))
+
+    xn_np = np.array([3.0, 1.0, 2.0, 2.0, 5.0, 1.0, np.nan], np.float32)
+    xn = pahoe.asarray(xn_np, device=dev)
+    for method, ref in refs.items():
+        got = pahoe.rankdata(xn, method=method, nan_policy="omit").to_numpy()
+        np.testing.assert_allclose(got[:-1], np.asarray(ref, np.float32))
+        assert np.isnan(got[-1])
+    assert np.isnan(pahoe.rankdata(xn, nan_policy="propagate").to_numpy()).all()
+
+    rng = np.random.default_rng(311)
+    mat_np = rng.integers(0, 5, size=(3, 6), dtype=np.int32)
+    mat = pahoe.asarray(mat_np, device=dev)
+    for method in ("average", "min", "max", "dense"):
+        got = pahoe.rankdata(mat, method=method, axis=1).to_numpy()
+        ref = np.empty_like(mat_np, dtype=np.float32)
+        for r in range(3):
+            vals = mat_np[r]
+            uniq = np.unique(vals)
+            for j, v in enumerate(vals):
+                less = int((vals < v).sum())
+                eq = int((vals == v).sum())
+                if method == "average":
+                    rank = (less + 1 + less + eq) * 0.5
+                elif method == "min":
+                    rank = less + 1
+                elif method == "max":
+                    rank = less + eq
+                else:
+                    rank = int(np.searchsorted(uniq, v)) + 1
+                ref[r, j] = rank
+        np.testing.assert_allclose(got, ref)
+    got = pahoe.rankdata(mat, method="ordinal", axis=1).to_numpy()
+    ref = np.argsort(np.argsort(mat_np, axis=1, kind="stable"), axis=1, kind="stable") + 1
+    np.testing.assert_allclose(got, ref)
+
+    # large radix path
+    big_np = rng.integers(0, 10, size=1500, dtype=np.int32)
+    got = pahoe.rankdata(pahoe.asarray(big_np, device=dev)).to_numpy()
+    ref = np.empty(1500, np.float32)
+    for j, v in enumerate(big_np):
+        less = int((big_np < v).sum())
+        eq = int((big_np == v).sum())
+        ref[j] = (less + 1 + less + eq) * 0.5
+    np.testing.assert_allclose(got, ref)
+    with pytest.raises(ValueError):
+        pahoe.rankdata(x, method="bad")
+    with pytest.raises(ValueError):
+        pahoe.rankdata(x, nan_policy="bad")
+
+
+def test_array_api_namespace_sort_scan(dev):
+    rng = np.random.default_rng(312)
+    x_np = rng.normal(size=(3, 5)).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    xp = x.__array_namespace__("2023.12")
+    np.testing.assert_allclose(xp.cumulative_sum(x, axis=1).to_numpy(), np.cumulative_sum(x_np, axis=1))
+    np.testing.assert_allclose(xp.cumulative_prod(x[:, :3], axis=1).to_numpy(), np.cumprod(x_np[:, :3], axis=1, dtype=np.float32), rtol=2e-3, atol=2e-3)
+    np.testing.assert_allclose(xp.sort(x, axis=1).to_numpy(), np.sort(x_np, axis=1))
+    np.testing.assert_array_equal(xp.argsort(x, axis=1).to_numpy(), np.argsort(x_np, axis=1, kind="stable"))
+    a_np = np.array([-1.0, 0.0, 2.0], np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    v_np = np.array([-2.0, 0.0, 1.0, 3.0], np.float32)
+    v = pahoe.asarray(v_np, device=dev)
+    np.testing.assert_array_equal(xp.searchsorted(a, v).to_numpy(), np.searchsorted(a_np, v_np))
+    uniq_np = np.array([3, 1, 3, 2], np.int32)
+    uniq = pahoe.asarray(uniq_np, device=dev)
+    np.testing.assert_array_equal(xp.unique_values(uniq).to_numpy(), np.unique(uniq_np))
+    uc = xp.unique_counts(uniq)
+    rv, rc = np.unique(uniq_np, return_counts=True)
+    np.testing.assert_array_equal(uc.values.to_numpy(), rv)
+    np.testing.assert_array_equal(uc.counts.to_numpy(), rc)
+    ui = xp.unique_inverse(uniq)
+    rv, rinv = np.unique(uniq_np, return_inverse=True)
+    np.testing.assert_array_equal(ui.inverse_indices.to_numpy(), rinv.reshape(uniq_np.shape))
+    ua = xp.unique_all(uniq)
+    rv, ri, rinv, rc = np.unique(uniq_np, return_index=True, return_inverse=True, return_counts=True)
+    np.testing.assert_array_equal(ua.indices.to_numpy(), ri)
+    np.testing.assert_array_equal(ua.counts.to_numpy(), rc)

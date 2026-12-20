@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import builtins
+import collections
 import math
 import struct
 import types
@@ -412,6 +413,23 @@ class Array:
             if not isinstance(x, (Array, np.ndarray)) and hasattr(x, "__array_ufunc__"):
                 if x.__array_ufunc__ is not None:
                     return NotImplemented
+        if method == "accumulate":
+            if len(inputs) != 1:
+                return NotImplemented
+            axis = kwargs.pop("axis", 0)
+            dtype = kwargs.pop("dtype", None)
+            out = kwargs.pop("out", None)
+            if kwargs or out is not None:
+                return NotImplemented
+            if ufunc is np.add:
+                return cumsum(inputs[0], axis=axis, dtype=dtype)
+            if ufunc is np.multiply:
+                return cumprod(inputs[0], axis=axis, dtype=dtype)
+            if ufunc is np.maximum:
+                return cummax(inputs[0], axis=axis, dtype=dtype)
+            if ufunc is np.minimum:
+                return cummin(inputs[0], axis=axis, dtype=dtype)
+            return NotImplemented
         if method != "__call__":
             return NotImplemented
         if _NP_VECDEC is not None and ufunc is _NP_VECDEC and len(inputs) == 2:
@@ -586,6 +604,27 @@ class Array:
 
     def argmin(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
         return argmin(self, axis=axis, keepdims=keepdims)
+
+    def cumsum(self, axis: Optional[int] = None, dtype: Optional[object] = None) -> "Array":
+        return cumsum(self, axis=axis, dtype=dtype)
+
+    def cumprod(self, axis: Optional[int] = None, dtype: Optional[object] = None) -> "Array":
+        return cumprod(self, axis=axis, dtype=dtype)
+
+    def cummax(self, axis: Optional[int] = None) -> "Array":
+        return cummax(self, axis=axis)
+
+    def cummin(self, axis: Optional[int] = None) -> "Array":
+        return cummin(self, axis=axis)
+
+    def sort(self, axis: Optional[int] = -1, *, descending: bool = False, stable: bool = True) -> "Array":
+        return sort(self, axis=axis, descending=descending, stable=stable)
+
+    def argsort(self, axis: Optional[int] = -1, *, descending: bool = False, stable: bool = True) -> "Array":
+        return argsort(self, axis=axis, descending=descending, stable=stable)
+
+    def searchsorted(self, v: Any, side: str = "left", sorter: Any = None) -> "Array":
+        return searchsorted(self, v, side=side, sorter=sorter)
 
 
 # ---------------------------------------------------------------------------
@@ -2415,6 +2454,1343 @@ def full_like(x: Array, fill_value: object, *, dtype: object = None, device: Opt
 
 
 # ---------------------------------------------------------------------------
+# Prefix scans, diff, gradient, and trapezoidal integration (GPU scan engine)
+# ---------------------------------------------------------------------------
+
+_SCAN_TILE = 1024
+_SCAN_OPS = {
+    float32: {"add": "AddF32", "mul": "MulF32", "max": "MaxF32", "min": "MinF32"},
+    int32: {"add": "AddI32", "mul": "MulI32", "max": "MaxI32", "min": "MinI32"},
+    bool_: {"max": "MaxBool", "min": "MinBool"},
+}
+
+
+def _scan_op_name(dtype: np.dtype, op: str) -> str:
+    table = _SCAN_OPS.get(dtype)
+    if table is None or op not in table:
+        raise NotImplementedError(f"scan op {op!r} is not implemented for dtype {dtype}")
+    return table[op]
+
+
+def _scan_buffer(
+    dev: Device,
+    in_buf: Buffer,
+    outer: int,
+    length: int,
+    inner: int,
+    op_name: str,
+    out_dtype: np.dtype,
+) -> Buffer:
+    ntiles = (length + _SCAN_TILE - 1) // _SCAN_TILE
+    n_elem = outer * length * inner
+    out_dtype = np.dtype(out_dtype)
+    out_buf = dev.buffer((builtins.max(1, n_elem),), out_dtype)
+    bt_buf = dev.buffer((builtins.max(1, outer * ntiles * inner),), np.uint32)
+    push = struct.pack("<4I", outer, length, inner, ntiles)
+    grid = (outer * inner * ntiles, 1, 1)
+    kern = dev.cached_specialized_kernel(
+        "array/scan.slang", entry="scan_tile", specialize=[op_name], optimize="high"
+    )
+    kern.dispatch([in_buf, out_buf, bt_buf], grid, push=push)
+    if ntiles == 1:
+        return out_buf
+    bt_scanned = _scan_buffer(dev, bt_buf, outer, ntiles, inner, op_name, np.uint32)
+    final_buf = dev.buffer((builtins.max(1, n_elem),), out_dtype)
+    apply_kern = dev.cached_specialized_kernel(
+        "array/scan.slang", entry="scan_apply_offset", specialize=[op_name], optimize="high"
+    )
+    apply_kern.dispatch([out_buf, final_buf, bt_scanned], grid, push=push)
+    return final_buf
+
+
+def _scan_impl(
+    x: Array,
+    op: str,
+    axis: Optional[int],
+    out_dtype: np.dtype,
+    *,
+    include_initial: builtins.bool = False,
+) -> Array:
+    x = _as_gpu(x)
+    dev = x.device
+    out_dtype = np.dtype(out_dtype)
+    if x.dtype == bool_ and op in ("add", "mul"):
+        x = _cast(x, int32)
+    if x.dtype not in _SCAN_OPS:
+        raise NotImplementedError(f"scan {op!r} is not implemented for dtype {x.dtype}")
+    op_name = _scan_op_name(x.dtype, op)
+    if _is_64bit_dtype(x.dtype) or _is_64bit_dtype(out_dtype):
+        raise NotImplementedError(f"scan {op!r} is not implemented for dtype {out_dtype}")
+
+    if axis is None:
+        n = x.size
+        if n == 0:
+            res = Array(_alloc_out(dev, (0,), out_dtype), (0,), dtype=out_dtype)
+        else:
+            raw = _scan_buffer(dev, x.buffer, 1, n, 1, op_name, _storage_dtype(out_dtype))
+            res = Array(raw, (n,), dtype=out_dtype)
+        if include_initial:
+            res = concat([zeros((1,), dtype=out_dtype, device=dev), res], axis=0)
+        return res
+
+    ax = _normalize_axis(axis, x.ndim)
+    if x.ndim == 0:
+        raise ValueError("axis must be specified for 0-D arrays")
+    outer = _prod(x.shape[:ax])
+    length = x.shape[ax]
+    inner = _prod(x.shape[ax + 1 :])
+    if x.size == 0 or length == 0:
+        res = Array(_alloc_out(dev, x.shape, out_dtype), x.shape, dtype=out_dtype)
+    else:
+        raw = _scan_buffer(dev, x.buffer, outer, length, inner, op_name, _storage_dtype(out_dtype))
+        res = Array(raw, x.shape, dtype=out_dtype)
+    if include_initial:
+        init_shape = list(x.shape)
+        init_shape[ax] = 1
+        res = concat([zeros(tuple(init_shape), dtype=out_dtype, device=dev), res], axis=ax)
+    return res
+
+
+def cumsum(
+    x: Array,
+    axis: Optional[int] = None,
+    dtype: Optional[object] = None,
+    *,
+    include_initial: builtins.bool = False,
+) -> Array:
+    x = _as_gpu(x)
+    if dtype is not None:
+        out_dt = _normalize_dtype(dtype)
+        if out_dt != x.dtype:
+            x = _cast(x, out_dt)
+    else:
+        out_dt = float32 if x.dtype == float32 else int32
+    if x.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"cumsum is not implemented for dtype {x.dtype}")
+    if dtype is not None and out_dt not in (float32, int32):
+        raise NotImplementedError(f"cumsum dtype {out_dt} is not supported")
+    return _scan_impl(x, "add", axis, out_dt, include_initial=include_initial)
+
+
+def cumprod(
+    x: Array,
+    axis: Optional[int] = None,
+    dtype: Optional[object] = None,
+    *,
+    include_initial: builtins.bool = False,
+) -> Array:
+    x = _as_gpu(x)
+    if dtype is not None:
+        out_dt = _normalize_dtype(dtype)
+        if out_dt != x.dtype:
+            x = _cast(x, out_dt)
+    else:
+        out_dt = float32 if x.dtype == float32 else int32
+    if x.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"cumprod is not implemented for dtype {x.dtype}")
+    if dtype is not None and out_dt not in (float32, int32):
+        raise NotImplementedError(f"cumprod dtype {out_dt} is not supported")
+    return _scan_impl(x, "mul", axis, out_dt, include_initial=include_initial)
+
+
+def _cum_extremum(
+    x: Array,
+    op: str,
+    axis: Optional[int],
+    dtype: Optional[object],
+    include_initial: builtins.bool,
+) -> Array:
+    x = _as_gpu(x)
+    if dtype is not None:
+        out_dt = _normalize_dtype(dtype)
+        if out_dt != x.dtype:
+            x = _cast(x, out_dt)
+    else:
+        out_dt = x.dtype
+    if x.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"cum{op} is not implemented for dtype {x.dtype}")
+    return _scan_impl(x, op, axis, out_dt, include_initial=include_initial)
+
+
+def cummax(
+    x: Array,
+    axis: Optional[int] = None,
+    dtype: Optional[object] = None,
+    *,
+    include_initial: builtins.bool = False,
+) -> Array:
+    return _cum_extremum(x, "max", axis, dtype, include_initial)
+
+
+def cummin(
+    x: Array,
+    axis: Optional[int] = None,
+    dtype: Optional[object] = None,
+    *,
+    include_initial: builtins.bool = False,
+) -> Array:
+    return _cum_extremum(x, "min", axis, dtype, include_initial)
+
+
+def _axis_slice(arr: Array, axis: int, sl: slice) -> Array:
+    key = [slice(None)] * arr.ndim
+    key[axis] = sl
+    return arr[tuple(key)]
+
+
+def _vec_along_axis(vec: Array, ndim: int, axis: int) -> Array:
+    shape = [1] * ndim
+    shape[axis] = vec.shape[0]
+    return vec.reshape(tuple(shape))
+
+
+def diff(
+    a,
+    n: int = 1,
+    axis: Optional[int] = -1,
+    prepend=_NO_VALUE,
+    append=_NO_VALUE,
+) -> Array:
+    x = _as_gpu(a)
+    n = int(n)
+    if n < 0:
+        raise ValueError("order must be non-negative but got negative value")
+    if n == 0:
+        return copy(x)
+    if x.dtype not in (float32, int32):
+        if x.dtype == bool_:
+            raise TypeError("diff is not supported for boolean arrays")
+        raise NotImplementedError(f"diff is not implemented for dtype {x.dtype}")
+    if axis is None:
+        x = x.reshape((x.size,))
+        ax = 0
+    else:
+        ax = _normalize_axis(axis, x.ndim)
+    dev = x.device
+
+    if prepend is not _NO_VALUE or append is not _NO_VALUE:
+        def pad_piece(v: Any) -> Array:
+            is_arr = isinstance(v, Array) or np.ndim(v) > 0
+            if is_arr:
+                va = _as_gpu(v, device=dev)
+                if va.dtype != x.dtype:
+                    va = _cast(va, x.dtype)
+                if va.size == 1:
+                    val = float(va) if x.dtype == float32 else int(va)
+                    shp = list(x.shape)
+                    shp[ax] = 1
+                    return full(tuple(shp), val, dtype=x.dtype, device=dev)
+                return va
+            shp = list(x.shape)
+            shp[ax] = 1
+            return full(tuple(shp), v, dtype=x.dtype, device=dev)
+
+        pieces = []
+        if prepend is not _NO_VALUE:
+            pieces.append(pad_piece(prepend))
+        pieces.append(x)
+        if append is not _NO_VALUE:
+            pieces.append(pad_piece(append))
+        x = concat(pieces, axis=ax)
+
+    for _ in range(n):
+        length = x.shape[ax]
+        if length <= 1:
+            shp = list(x.shape)
+            shp[ax] = 0
+            return Array(_alloc_out(dev, tuple(shp), x.dtype), tuple(shp), dtype=x.dtype)
+        hi = _axis_slice(x, ax, slice(1, None))
+        lo = _axis_slice(x, ax, slice(None, -1))
+        x = hi - lo
+    return x
+
+
+def _gradient_axis(
+    f: Array,
+    ax: int,
+    spacing: Any,
+    edge_order: int,
+    dev: Device,
+) -> Array:
+    n = f.shape[ax]
+    if n < 2:
+        raise ValueError("Shape of array too small to calculate a numerical gradient, at least 2 elements needed")
+    if edge_order == 2 and n < 3:
+        raise ValueError("Shape of array too small to calculate a numerical gradient with edge_order=2")
+    ndim = f.ndim
+    use_uniform = isinstance(spacing, (int, float, np.integer, np.floating))
+    if use_uniform:
+        h = float(spacing)
+        if h == 0.0:
+            raise ValueError("distances must be nonzero")
+        if edge_order == 2:
+            f0 = _axis_slice(f, ax, slice(0, 1))
+            f1 = _axis_slice(f, ax, slice(1, 2))
+            f2 = _axis_slice(f, ax, slice(2, 3))
+            first = (-3.0 * f0 + 4.0 * f1 - f2) / (2.0 * h)
+            fl = _axis_slice(f, ax, slice(n - 1, n))
+            fp1 = _axis_slice(f, ax, slice(n - 2, n - 1))
+            fp2 = _axis_slice(f, ax, slice(n - 3, n - 2))
+            last = (3.0 * fl - 4.0 * fp1 + fp2) / (2.0 * h)
+        else:
+            first = (_axis_slice(f, ax, slice(1, 2)) - _axis_slice(f, ax, slice(0, 1))) / h
+            last = (_axis_slice(f, ax, slice(n - 1, n)) - _axis_slice(f, ax, slice(n - 2, n - 1))) / h
+        if n == 2:
+            return concat([first, last], axis=ax)
+        interior = (_axis_slice(f, ax, slice(2, None)) - _axis_slice(f, ax, slice(None, -2))) / (2.0 * h)
+        return concat([first, interior, last], axis=ax)
+
+    coords = _as_gpu(spacing, device=dev)
+    if coords.ndim != 1 or coords.shape[0] != n:
+        raise ValueError("distances must be 1D with length matching the gradient axis")
+    if coords.dtype != float32:
+        coords = _cast(coords, float32)
+    h = diff(coords, n=1)
+    if edge_order == 2:
+        x0 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(0, 1)), float32), ndim, ax)
+        x1 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(1, 2)), float32), ndim, ax)
+        x2 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(2, 3)), float32), ndim, ax)
+        h0v = x1 - x0
+        h1v = x2 - x1
+        f0 = _axis_slice(f, ax, slice(0, 1))
+        f1 = _axis_slice(f, ax, slice(1, 2))
+        f2 = _axis_slice(f, ax, slice(2, 3))
+        first = (
+            -(2.0 * h0v + h1v) / (h0v * (h0v + h1v)) * f0
+            + (h0v + h1v) / (h0v * h1v) * f1
+            - h0v / (h1v * (h0v + h1v)) * f2
+        )
+        xm2 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 3, n - 2)), float32), ndim, ax)
+        xm1 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 2, n - 1)), float32), ndim, ax)
+        xl = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 1, n)), float32), ndim, ax)
+        bvec = xm1 - xm2
+        avec = xl - xm1
+        fm2 = _axis_slice(f, ax, slice(n - 3, n - 2))
+        fm1 = _axis_slice(f, ax, slice(n - 2, n - 1))
+        fl = _axis_slice(f, ax, slice(n - 1, n))
+        last = (
+            avec / (bvec * (avec + bvec)) * fm2
+            - (avec + bvec) / (avec * bvec) * fm1
+            + (2.0 * avec + bvec) / (avec * (avec + bvec)) * fl
+        )
+    else:
+        dx0 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(0, 1)), float32), ndim, ax)
+        dxl = _vec_along_axis(_cast(_axis_slice(h, 0, slice(n - 2, n - 1)), float32), ndim, ax)
+        first = (_axis_slice(f, ax, slice(1, 2)) - _axis_slice(f, ax, slice(0, 1))) / dx0
+        last = (_axis_slice(f, ax, slice(n - 1, n)) - _axis_slice(f, ax, slice(n - 2, n - 1))) / dxl
+    if n == 2:
+        return concat([first, last], axis=ax)
+    # Nonuniform interior: exact NumPy three-point formula (2nd-order accurate).
+    dx1 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(None, -1)), float32), ndim, ax)
+    dx2 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(1, None)), float32), ndim, ax)
+    ca = -dx2 / (dx1 * (dx1 + dx2))
+    cb = (dx2 - dx1) / (dx1 * dx2)
+    cc = dx1 / (dx2 * (dx1 + dx2))
+    interior = (
+        ca * _axis_slice(f, ax, slice(None, -2))
+        + cb * _axis_slice(f, ax, slice(1, -1))
+        + cc * _axis_slice(f, ax, slice(2, None))
+    )
+    return concat([first, interior, last], axis=ax)
+
+
+def gradient(f, *varargs, axis: Any = None, edge_order: int = 1) -> Any:
+    f = _as_gpu(f)
+    if f.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"gradient is not implemented for dtype {f.dtype}")
+    if edge_order not in (1, 2):
+        raise ValueError("'edge_order' must be 1 or 2")
+    if f.dtype != float32:
+        f = _cast(f, float32)
+    ndim = f.ndim
+    if ndim == 0:
+        raise ValueError("Shape of array too small to calculate a numerical gradient")
+    if axis is None:
+        axes = tuple(range(ndim))
+    elif isinstance(axis, (int, np.integer)):
+        axes = (_normalize_axis(int(axis), ndim),)
+    else:
+        axes = tuple(_normalize_axis(int(a), ndim) for a in axis)
+    naxes = len(axes)
+    if len(varargs) == 0:
+        spacings = [1.0] * naxes
+    elif len(varargs) == 1 and naxes > 1 and np.ndim(varargs[0]) == 0:
+        spacings = [varargs[0]] * naxes
+    elif len(varargs) == naxes:
+        spacings = list(varargs)
+    elif len(varargs) == 1 and naxes == 1:
+        spacings = [varargs[0]]
+    else:
+        raise ValueError("Number of varargs must match number of axes or be a single scalar")
+    dev = f.device
+    results = [_gradient_axis(f, axes[i], spacings[i], int(edge_order), dev) for i in range(naxes)]
+    if naxes == 1:
+        return results[0]
+    return results
+
+
+def trapezoid(y, x=None, dx: float = 1.0, axis: int = -1) -> Array:
+    y = _as_gpu(y)
+    if y.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"trapezoid is not implemented for dtype {y.dtype}")
+    if y.dtype != float32:
+        y = _cast(y, float32)
+    ax = _normalize_axis(axis, y.ndim)
+    n = y.shape[ax]
+    dev = y.device
+    if n == 0:
+        out_shape = y.shape[:ax] + y.shape[ax + 1 :]
+        return zeros(out_shape, dtype=float32, device=dev)
+    ym = moveaxis(y, ax, -1)
+    lo = _axis_slice(ym, ym.ndim - 1, slice(None, -1))
+    hi = _axis_slice(ym, ym.ndim - 1, slice(1, None))
+    avg = (lo + hi) * 0.5
+    if x is None:
+        seg = avg * float(dx)
+    else:
+        xa = _as_gpu(x, device=dev)
+        if xa.ndim != 1 or xa.shape[0] != n:
+            raise ValueError("x must be 1D with length matching the integration axis")
+        if xa.dtype != float32:
+            xa = _cast(xa, float32)
+        dxa = diff(xa, n=1)
+        # Broadcast (n-1,) along last axis of moved y.
+        seg = avg * dxa.reshape(tuple([1] * (ym.ndim - 1) + [n - 1]))
+    return sum(seg, axis=-1)
+
+
+def cumulative_trapezoid(
+    y,
+    x=None,
+    dx: float = 1.0,
+    axis: int = -1,
+    initial: Optional[float] = None,
+) -> Array:
+    y = _as_gpu(y)
+    if y.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"cumulative_trapezoid is not implemented for dtype {y.dtype}")
+    if y.dtype != float32:
+        y = _cast(y, float32)
+    ax = _normalize_axis(axis, y.ndim)
+    n = y.shape[ax]
+    dev = y.device
+    ym = moveaxis(y, ax, -1)
+    lo = _axis_slice(ym, ym.ndim - 1, slice(None, -1))
+    hi = _axis_slice(ym, ym.ndim - 1, slice(1, None))
+    avg = (lo + hi) * 0.5
+    if x is None:
+        seg = avg * float(dx)
+    else:
+        xa = _as_gpu(x, device=dev)
+        if xa.ndim != 1 or xa.shape[0] != n:
+            raise ValueError("x must be 1D with length matching the integration axis")
+        if xa.dtype != float32:
+            xa = _cast(xa, float32)
+        dxa = diff(xa, n=1)
+        seg = avg * dxa.reshape(tuple([1] * (ym.ndim - 1) + [n - 1]))
+    res = cumsum(seg, axis=-1) if n >= 1 else seg
+    if initial is not None:
+        init_shape = list(res.shape)
+        init_shape[-1] = 1
+        init_arr = full(tuple(init_shape), initial, dtype=float32, device=dev)
+        res = concat([init_arr, res], axis=-1)
+    return res
+
+
+# ---------------------------------------------------------------------------
+# GPU sort / select / rank / quantile / searchsorted / bincount / histogram
+# ---------------------------------------------------------------------------
+
+_KEY_MAPS = {float32: "KeyF32", int32: "KeyI32", bool_: "KeyBool"}
+_KEY_MAPS_EQ = {float32: "KeyF32Eq", int32: "KeyI32", bool_: "KeyBool"}
+_QUANTILE_METHODS = {"linear": 0, "lower": 1, "higher": 2, "midpoint": 3, "nearest": 4}
+_RANK_METHODS = {"average": 0, "min": 1, "max": 2, "ordinal": 3, "dense": 4}
+
+UniqueCountsResult = collections.namedtuple("UniqueCountsResult", ["values", "counts"])
+UniqueInverseResult = collections.namedtuple("UniqueInverseResult", ["values", "inverse_indices"])
+UniqueAllResult = collections.namedtuple(
+    "UniqueAllResult", ["values", "indices", "inverse_indices", "counts"]
+)
+
+
+def _key_map_name(dtype: np.dtype, *, equality: builtins.bool = False) -> str:
+    table = _KEY_MAPS_EQ if equality else _KEY_MAPS
+    name = table.get(dtype)
+    if name is None:
+        raise NotImplementedError(f"sorting/search is not implemented for dtype {dtype}")
+    return name
+
+
+def _pack_ops_pc(
+    *,
+    n: int = 0,
+    rows: int = 0,
+    row_len: int = 0,
+    method: int = 0,
+    side: int = 0,
+    use_counts: int = 0,
+    weighted: int = 0,
+    bins: int = 0,
+    q: float = 0.0,
+    lo: float = 0.0,
+    hi: float = 0.0,
+) -> bytes:
+    return struct.pack(
+        "<8I4f",
+        int(n),
+        int(rows),
+        int(row_len),
+        int(method),
+        int(side),
+        int(use_counts),
+        int(weighted),
+        int(bins),
+        float(q),
+        float(lo),
+        float(hi),
+        0.0,
+    )
+
+
+def _ops_dispatch(
+    dev: Device,
+    entry: str,
+    specialize: Sequence[str],
+    bufs: Sequence[Optional[Buffer]],
+    threads: int,
+    pc: bytes,
+) -> None:
+    if threads <= 0:
+        return
+    dummy = dev._dummy_buffer()
+    full = [b if b is not None else dummy for b in bufs]
+    while len(full) < 4:
+        full.append(dummy)
+    kern = dev.cached_specialized_kernel(
+        "array/sort_ops.slang", entry=entry, specialize=tuple(specialize), optimize="high"
+    )
+    grid = ((int(threads) + 255) // 256, 1, 1)
+    kern.dispatch(full[:4], grid, push=pc)
+
+
+def _sort_2d(
+    x2: Array,
+    *,
+    carry_indices: builtins.bool,
+    want_values: builtins.bool = True,
+    equality_keys: builtins.bool = False,
+) -> Tuple[Optional[Array], Optional[Array]]:
+    """Sort each contiguous row of a logical ``(rows, L)`` view into fresh buffers."""
+    dev = x2.device
+    rows, L = (int(x2.shape[0]), int(x2.shape[1])) if x2.ndim == 2 else (1, x2.size)
+    total = rows * L
+    key = _key_map_name(x2.dtype, equality=equality_keys)
+    if total == 0:
+        vals = Array(_alloc_out(dev, x2.shape, x2.dtype), x2.shape, dtype=x2.dtype) if want_values else None
+        idxs = Array(_alloc_out(dev, x2.shape, int32), x2.shape, dtype=int32) if carry_indices else None
+        return vals, idxs
+
+    if L <= _SCAN_TILE:
+        dummy = dev._dummy_buffer()
+        keys_out_buf = _alloc_out(dev, x2.shape, x2.dtype)
+        vals_out_buf = _alloc_out(dev, x2.shape, int32) if carry_indices else dummy
+        kern = dev.cached_specialized_kernel(
+            "array/sort_bitonic.slang",
+            entry="bitonic_rows",
+            specialize=[key, "1" if carry_indices else "0"],
+            optimize="high",
+        )
+        kern.dispatch(
+            [x2.buffer, dummy, keys_out_buf, vals_out_buf],
+            (rows, 1, 1),
+            push=struct.pack("<4I", L, rows, 0, 0),
+        )
+        vals = Array(keys_out_buf, x2.shape, dtype=x2.dtype) if want_values else None
+        idxs = Array(vals_out_buf, x2.shape, dtype=int32) if carry_indices else None
+        return vals, idxs
+
+    dummy = dev._dummy_buffer()
+    sd = _storage_dtype(x2.dtype)
+    k0 = dev.buffer((total,), sd)
+    k1 = dev.buffer((total,), sd)
+    _ops_dispatch(dev, "map_keys", [key], [x2.buffer, None, None, k0], total, _pack_ops_pc(n=total))
+    if carry_indices:
+        v0 = dev.buffer((total,), np.int32)
+        v1 = dev.buffer((total,), np.int32)
+        _ops_dispatch(
+            dev, "init_iota", [], [None, None, None, v0], total, _pack_ops_pc(n=total, row_len=L)
+        )
+    else:
+        v0 = v1 = dummy
+
+    blocks = (L + 255) // 256
+    total_blocks = rows * blocks
+    hist_kern = dev.cached_specialized_kernel(
+        "array/sort_radix.slang", entry="radix_hist", specialize=(), optimize="high"
+    )
+    scatter_kern = dev.cached_specialized_kernel(
+        "array/sort_radix.slang",
+        entry="radix_scatter",
+        specialize=[key, "1" if carry_indices else "0"],
+        optimize="high",
+    )
+    cur_k, nxt_k = k0, k1
+    cur_v, nxt_v = v0, v1
+    keep: list[Any] = []
+    for p in range(8):
+        shift = p * 4
+        hist = dev.buffer((total_blocks * 16,), np.uint32)
+        hist_kern.dispatch(
+            [cur_k, dummy, dummy, hist, dummy],
+            (total_blocks, 1, 1),
+            push=struct.pack("<4I", L, blocks, shift, 0),
+        )
+        prefix = _scan_buffer(dev, hist, rows, blocks, 16, "AddI32", np.uint32)
+        unmap = 1 if p == 7 else 0
+        scatter_kern.dispatch(
+            [cur_k, cur_v, prefix, nxt_k, nxt_v],
+            (total_blocks, 1, 1),
+            push=struct.pack("<4I", L, blocks, shift, unmap),
+        )
+        keep.extend((hist, prefix))
+        cur_k, nxt_k = nxt_k, cur_k
+        if carry_indices:
+            cur_v, nxt_v = nxt_v, cur_v
+
+    vals = Array(cur_k, x2.shape, dtype=x2.dtype) if want_values else None
+    idxs = Array(cur_v, x2.shape, dtype=int32) if carry_indices else None
+    return vals, idxs
+
+
+def _sort_axis_core(
+    x: Array, axis: Optional[int], *, carry_indices: builtins.bool, want_values: builtins.bool = True
+) -> Tuple[Optional[Array], Optional[Array]]:
+    x = _as_gpu(x)
+    if x.dtype not in _KEY_MAPS:
+        raise NotImplementedError(f"sorting is not implemented for dtype {x.dtype}")
+    if axis is None:
+        if x.size == 0:
+            vals = Array(_alloc_out(x.device, (0,), x.dtype), (0,), dtype=x.dtype) if want_values else None
+            idxs = Array(_alloc_out(x.device, (0,), int32), (0,), dtype=int32) if carry_indices else None
+            return vals, idxs
+        vals2, idxs2 = _sort_2d(x.reshape((1, x.size)), carry_indices=carry_indices, want_values=want_values)
+        vals = vals2.reshape((x.size,)) if vals2 is not None else None
+        idxs = idxs2.reshape((x.size,)) if idxs2 is not None else None
+        return vals, idxs
+
+    ax = _normalize_axis(axis, x.ndim)
+    if x.size == 0:
+        vals = Array(_alloc_out(x.device, x.shape, x.dtype), x.shape, dtype=x.dtype) if want_values else None
+        idxs = Array(_alloc_out(x.device, x.shape, int32), x.shape, dtype=int32) if carry_indices else None
+        return vals, idxs
+    L = x.shape[ax]
+    rows = x.size // L
+    permuted = x
+    inv: Optional[Tuple[int, ...]] = None
+    if ax != x.ndim - 1:
+        order = tuple(i for i in range(x.ndim) if i != ax) + (ax,)
+        permuted = permute_dims(x, order)
+        inv_list = [0] * x.ndim
+        for new_pos, old_ax in enumerate(order):
+            inv_list[old_ax] = new_pos
+        inv = tuple(inv_list)
+    x2 = permuted.reshape((rows, L))
+    vals2, idxs2 = _sort_2d(x2, carry_indices=carry_indices, want_values=want_values)
+
+    def restore(a: Optional[Array]) -> Optional[Array]:
+        if a is None:
+            return None
+        a = a.reshape(permuted.shape)
+        if inv is not None:
+            a = permute_dims(a, inv)
+        return a
+
+    return restore(vals2), restore(idxs2)
+
+
+def sort(x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = False, stable: builtins.bool = True) -> Array:
+    """GPU sort along ``axis`` (flattened for ``axis=None``); stable on ties."""
+    x = _as_gpu(x)
+    vals, _ = _sort_axis_core(x, axis, carry_indices=False, want_values=True)
+    assert vals is not None
+    if descending:
+        vals = flip(vals, axis=0 if axis is None else _normalize_axis(axis, x.ndim))
+    return vals
+
+
+def argsort(
+    x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = False, stable: builtins.bool = True
+) -> Array:
+    """GPU stable argsort along ``axis`` (flattened for ``axis=None``)."""
+    x = _as_gpu(x)
+    _, idxs = _sort_axis_core(x, axis, carry_indices=True, want_values=False)
+    assert idxs is not None
+    if descending:
+        idxs = flip(idxs, axis=0 if axis is None else _normalize_axis(axis, x.ndim))
+    return idxs
+
+
+def _validate_kth(kth: Any, n: int) -> None:
+    if n == 0:
+        return
+    seq = [kth] if isinstance(kth, (int, np.integer)) else list(kth)
+    for k in seq:
+        kk = int(k)
+        if kk < 0:
+            kk += n
+        if kk < 0 or kk >= n:
+            raise ValueError(f"kth(={int(k)}) out of bounds ({n})")
+
+
+def partition(a: Array, kth: Any, axis: Optional[int] = -1, kind: str = "introselect", order: Any = None) -> Array:
+    x = _as_gpu(a)
+    if order is not None:
+        raise NotImplementedError("structured partition order is not supported")
+    if axis is None:
+        n = x.size
+    else:
+        n = x.shape[_normalize_axis(axis, x.ndim)]
+    _validate_kth(kth, n)
+    return sort(x, axis=axis)
+
+
+def argpartition(a: Array, kth: Any, axis: Optional[int] = -1, kind: str = "introselect", order: Any = None) -> Array:
+    x = _as_gpu(a)
+    if order is not None:
+        raise NotImplementedError("structured argpartition order is not supported")
+    if axis is None:
+        n = x.size
+    else:
+        n = x.shape[_normalize_axis(axis, x.ndim)]
+    _validate_kth(kth, n)
+    return argsort(x, axis=axis)
+
+
+def topk(
+    a: Array, k: int, axis: int = -1, largest: builtins.bool = True, sorted: builtins.bool = True
+) -> Tuple[Array, Array]:
+    """Return ``(values, indices)`` of the ``k`` largest/smallest elements along ``axis``."""
+    x = _as_gpu(a)
+    ax = _normalize_axis(axis, x.ndim)
+    L = x.shape[ax]
+    k = int(k)
+    if k < 0 or k > L:
+        raise ValueError(f"k ({k}) must be between 0 and axis length ({L})")
+    vals = sort(x, axis=ax)
+    idxs = argsort(x, axis=ax)
+    if largest:
+        start, stop = L - k, L
+    else:
+        start, stop = 0, k
+    vals = _axis_slice(vals, ax, slice(start, stop))
+    idxs = _axis_slice(idxs, ax, slice(start, stop))
+    if largest and k > 1:
+        vals = flip(vals, axis=ax)
+        idxs = flip(idxs, axis=ax)
+    return vals, idxs
+
+
+def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Array:
+    a = _as_gpu(a)
+    if a.ndim != 1:
+        raise ValueError("searchsorted requires a 1-D sorted array")
+    if side not in ("left", "right"):
+        raise ValueError("side must be 'left' or 'right'")
+    if sorter is not None:
+        raise NotImplementedError("searchsorted sorter is not supported")
+    if a.dtype not in _KEY_MAPS:
+        raise NotImplementedError(f"searchsorted is not implemented for dtype {a.dtype}")
+    dev = a.device
+    key = _key_map_name(a.dtype, equality=True)
+    scalar_in = not isinstance(v, Array) and np.ndim(v) == 0
+    v_arr = asarray(v, dtype=a.dtype, device=dev) if not isinstance(v, Array) or v.dtype != a.dtype else v
+    if not isinstance(v, Array) and v_arr.dtype != a.dtype:
+        v_arr = _cast(v_arr, a.dtype)
+    n_v = v_arr.size
+    if scalar_in:
+        out_arr = zeros((1,), dtype=int32, device=dev)
+    else:
+        out_arr = zeros(v_arr.shape, dtype=int32, device=dev)
+    if n_v > 0:
+        v_flat = v_arr.reshape((n_v,))
+        out_buf = _alloc_out(dev, (n_v,), int32)
+        _ops_dispatch(
+            dev,
+            "searchsorted",
+            [key],
+            [a.buffer, v_flat.buffer, None, out_buf],
+            n_v,
+            _pack_ops_pc(n=n_v, row_len=a.size, side=0 if side == "left" else 1),
+        )
+        res = Array(out_buf, v_arr.shape if not scalar_in else (1,), dtype=int32)
+    else:
+        res = out_arr
+    if scalar_in:
+        return Array(res.buffer, (), dtype=int32)
+    return res
+
+
+def _unique_core(
+    x: Array, *, want_counts: builtins.bool, want_indices: builtins.bool, want_inverse: builtins.bool
+) -> Tuple[Array, Optional[Array], Optional[Array], Optional[Array]]:
+    x = _as_gpu(x)
+    if x.dtype not in _KEY_MAPS:
+        raise NotImplementedError(f"unique is not implemented for dtype {x.dtype}")
+    dev = x.device
+    n = x.size
+    keymap = _key_map_name(x.dtype, equality=True)
+    if n == 0:
+        vals = Array(_alloc_out(dev, (0,), x.dtype), (0,), dtype=x.dtype)
+        counts = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_counts else None
+        indices = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_indices else None
+        inverse = Array(_alloc_out(dev, x.shape, int32), x.shape, dtype=int32) if want_inverse else None
+        return vals, counts, indices, inverse
+    flat = x.reshape((1, n))
+    sorted_vals, sorted_idx = _sort_2d(flat, carry_indices=True, want_values=True, equality_keys=True)
+    assert sorted_vals is not None and sorted_idx is not None
+    mapped = dev.buffer((n,), np.uint32)
+    _ops_dispatch(dev, "map_keys", [keymap], [sorted_vals.buffer, None, None, mapped], n, _pack_ops_pc(n=n))
+    flags_buf = _alloc_out(dev, (n,), int32)
+    _ops_dispatch(dev, "adjacent_flags", [], [mapped, None, None, flags_buf], n, _pack_ops_pc(n=n))
+    flags = Array(flags_buf, (n,), dtype=int32)
+    rank = _scan_impl(flags, "add", None, int32)
+    n_unique = int(sum(flags).to_numpy())
+    vals_buf = _alloc_out(dev, (n_unique,), x.dtype)
+    if n_unique > 0:
+        _ops_dispatch(
+            dev,
+            "compact_unique",
+            [keymap],
+            [mapped, rank.buffer, None, vals_buf],
+            n,
+            _pack_ops_pc(n=n),
+        )
+    values = Array(vals_buf, (n_unique,), dtype=x.dtype)
+    counts = None
+    if want_counts:
+        counts = zeros((n_unique,), dtype=int32, device=dev)
+        if n_unique > 0:
+            _ops_dispatch(
+                dev,
+                "unique_counts",
+                [],
+                [rank.buffer, None, None, counts.buffer],
+                n,
+                _pack_ops_pc(n=n),
+            )
+    indices = None
+    if want_indices:
+        idx_buf = _alloc_out(dev, (n_unique,), int32)
+        if n_unique > 0:
+            _ops_dispatch(
+                dev,
+                "unique_first_indices",
+                [],
+                [rank.buffer, sorted_idx.buffer, None, idx_buf],
+                n,
+                _pack_ops_pc(n=n),
+            )
+        indices = Array(idx_buf, (n_unique,), dtype=int32)
+    inverse = None
+    if want_inverse:
+        inv_buf = _alloc_out(dev, (n,), int32)
+        _ops_dispatch(
+            dev,
+            "scatter_inverse",
+            [],
+            [sorted_idx.buffer, rank.buffer, None, inv_buf],
+            n,
+            _pack_ops_pc(n=n),
+        )
+        inverse = Array(inv_buf, x.shape, dtype=int32)
+    return values, counts, indices, inverse
+
+
+def unique_values(x: Array) -> Array:
+    x = _as_gpu(x)
+    vals, _, _, _ = _unique_core(x, want_counts=False, want_indices=False, want_inverse=False)
+    return vals
+
+
+def unique_counts(x: Array) -> UniqueCountsResult:
+    x = _as_gpu(x)
+    vals, counts, _, _ = _unique_core(x, want_counts=True, want_indices=False, want_inverse=False)
+    return UniqueCountsResult(vals, counts)
+
+
+def unique_inverse(x: Array) -> UniqueInverseResult:
+    x = _as_gpu(x)
+    vals, _, _, inverse = _unique_core(x, want_counts=False, want_indices=False, want_inverse=True)
+    return UniqueInverseResult(vals, inverse)
+
+
+def unique_all(x: Array) -> UniqueAllResult:
+    x = _as_gpu(x)
+    vals, counts, indices, inverse = _unique_core(x, want_counts=True, want_indices=True, want_inverse=True)
+    return UniqueAllResult(vals, indices, inverse, counts)
+
+
+def unique(
+    ar: Any,
+    return_index: builtins.bool = False,
+    return_inverse: builtins.bool = False,
+    return_counts: builtins.bool = False,
+    axis: Optional[int] = None,
+    *,
+    equal_nan: builtins.bool = True,
+    sorted: builtins.bool = True,
+) -> Any:
+    x = _as_gpu(ar)
+    if axis is not None:
+        raise NotImplementedError("unique with axis is not supported yet")
+    if not equal_nan:
+        raise NotImplementedError("unique(equal_nan=False) is not supported")
+    vals, counts, indices, inverse = _unique_core(
+        x,
+        want_counts=return_counts,
+        want_indices=return_index,
+        want_inverse=return_inverse,
+    )
+    out: list[Any] = [vals]
+    if return_index:
+        out.append(indices)
+    if return_inverse:
+        out.append(inverse)
+    if return_counts:
+        out.append(counts)
+    return out[0] if len(out) == 1 else tuple(out)
+
+
+def _axis_rows_setup(x: Array, axis: Any) -> Tuple[Any, Tuple[int, ...], int, int, Tuple[int, ...], Tuple[int, ...], Optional[Tuple[int, ...]]]:
+    """Return (rows_view_factory, axes, R, L, reduced_shape, kept_shape, perm)."""
+    ndim = x.ndim
+    if axis is None:
+        reduced_shape = ()
+        kept_shape = (1,) * ndim
+        perm = None
+        R = 1
+        L = x.size
+
+        def rows_of(a: Array) -> Array:
+            return a.reshape((1, a.size))
+
+        return rows_of, None, R, L, reduced_shape, kept_shape, perm
+
+    if isinstance(axis, (int, np.integer)):
+        axes = (_normalize_axis(int(axis), ndim),)
+    else:
+        axes = tuple(_normalize_axis(int(a), ndim) for a in axis)
+        if len(set(axes)) != len(axes):
+            raise ValueError("duplicate value in axis")
+        axes = tuple(sorted(axes))
+    reduced_shape = tuple(x.shape[i] for i in range(ndim) if i not in axes)
+    kept_shape = tuple(1 if i in axes else x.shape[i] for i in range(ndim))
+    R = _prod(reduced_shape)
+    L = _prod([x.shape[i] for i in axes])
+    perm: Optional[Tuple[int, ...]]
+    if len(axes) == ndim or axes == (ndim - 1,):
+        perm = None
+    else:
+        perm = tuple(i for i in range(ndim) if i not in axes) + axes
+
+    def rows_of2(a: Array) -> Array:
+        if perm is not None:
+            a = permute_dims(a, perm)
+        return a.reshape((R, L))
+
+    return rows_of2, axes, R, L, reduced_shape, kept_shape, perm
+
+
+def _quantile_impl(
+    a: Any,
+    q: Any,
+    *,
+    axis: Any = None,
+    method: str = "linear",
+    keepdims: builtins.bool = False,
+    nan_aware: builtins.bool = False,
+    scale_q: float = 1.0,
+    empty_raises: builtins.bool = False,
+) -> Array:
+    x = _as_gpu(a)
+    if x.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"quantile is not implemented for dtype {x.dtype}")
+    if method not in _QUANTILE_METHODS:
+        raise NotImplementedError(f"quantile method {method!r} is not supported")
+    q_raw = np.asarray(q)
+    if np.iscomplexobj(q_raw):
+        raise TypeError("q cannot be complex")
+    q_vals = q_raw.astype(np.float64) * float(scale_q)
+    if np.any(q_vals < 0.0) or np.any(q_vals > 1.0):
+        raise ValueError("Quantiles must be in the range [0, 1]" if scale_q == 1.0 else "Percentiles must be in [0, 100]")
+    dev = x.device
+    rows_of, axes, R, L, reduced_shape, kept_shape, perm = _axis_rows_setup(x, axis)
+    scalar_shape = kept_shape if keepdims else reduced_shape
+    if R == 0:
+        out_shape = tuple(q_vals.shape) + scalar_shape if q_vals.ndim > 0 else scalar_shape
+        return zeros(out_shape, dtype=float32, device=dev)
+    if L == 0:
+        if empty_raises:
+            raise IndexError("index -1 is out of bounds for axis with size 0")
+        out_shape = tuple(q_vals.shape) + scalar_shape if q_vals.ndim > 0 else scalar_shape
+        return full(out_shape, math.nan, dtype=float32, device=dev)
+
+    x_float = x if x.dtype == float32 else _cast(x, float32)
+    rows_float = rows_of(x_float)
+    sorted_rows, _ = _sort_2d(rows_float, carry_indices=False, want_values=True)
+    assert sorted_rows is not None
+
+    counts_buf: Optional[Buffer] = None
+    use_counts = 0
+    if nan_aware and x.dtype == float32:
+        mask = logical_not(isnan(x))
+        if axes is None:
+            counts_arr = sum(mask)
+        elif len(axes) == 1:
+            counts_arr = sum(mask, axis=axes[0])
+        else:
+            counts_arr = sum(mask, axis=axes)
+        counts_arr = counts_arr.reshape((R,))
+        if counts_arr.dtype != int32:
+            counts_arr = _cast(counts_arr, int32)
+        counts_buf = counts_arr.buffer
+        use_counts = 1
+
+    method_code = _QUANTILE_METHODS[method]
+
+    def run_scalar(qv: float) -> Array:
+        if np.isnan(qv):
+            return full(scalar_shape, math.nan, dtype=float32, device=dev)
+        out_buf = _alloc_out(dev, (R,), float32)
+        _ops_dispatch(
+            dev,
+            "quantile_rows",
+            [],
+            [sorted_rows.buffer, counts_buf if use_counts else None, None, out_buf],
+            R,
+            _pack_ops_pc(rows=R, row_len=L, method=method_code, use_counts=use_counts, q=float(qv)),
+        )
+        res = Array(out_buf, (R,), dtype=float32)
+        return res.reshape(scalar_shape)
+
+    if q_vals.ndim == 0:
+        return run_scalar(float(q_vals.reshape(())))
+    flat_q = q_vals.reshape(-1)
+    if flat_q.size == 0:
+        out_shape = tuple(q_vals.shape) + scalar_shape
+        return zeros(out_shape, dtype=float32, device=dev)
+    parts = [expand_dims(run_scalar(float(v)), 0) for v in flat_q]
+    stacked = concat(parts, axis=0) if len(parts) > 1 else parts[0]
+    return stacked.reshape(tuple(q_vals.shape) + scalar_shape)
+
+
+def quantile(
+    a: Any,
+    q: Any,
+    axis: Any = None,
+    out: Any = None,
+    overwrite_input: builtins.bool = False,
+    method: str = "linear",
+    keepdims: builtins.bool = False,
+    *,
+    weights: Any = None,
+) -> Array:
+    if out is not None or weights is not None:
+        raise NotImplementedError("quantile out=/weights= are not supported")
+    return _quantile_impl(a, q, axis=axis, method=method, keepdims=keepdims, empty_raises=True)
+
+
+def percentile(
+    a: Any,
+    q: Any,
+    axis: Any = None,
+    out: Any = None,
+    overwrite_input: builtins.bool = False,
+    method: str = "linear",
+    keepdims: builtins.bool = False,
+    *,
+    weights: Any = None,
+) -> Array:
+    if out is not None or weights is not None:
+        raise NotImplementedError("percentile out=/weights= are not supported")
+    return _quantile_impl(a, q, axis=axis, method=method, keepdims=keepdims, scale_q=0.01, empty_raises=True)
+
+
+def median(a: Any, axis: Any = None, out: Any = None, overwrite_input: builtins.bool = False, keepdims: builtins.bool = False) -> Array:
+    if out is not None:
+        raise NotImplementedError("median out= is not supported")
+    return _quantile_impl(a, 0.5, axis=axis, method="linear", keepdims=keepdims)
+
+
+def nanquantile(
+    a: Any,
+    q: Any,
+    axis: Any = None,
+    out: Any = None,
+    overwrite_input: builtins.bool = False,
+    method: str = "linear",
+    keepdims: builtins.bool = False,
+    *,
+    weights: Any = None,
+) -> Array:
+    if out is not None or weights is not None:
+        raise NotImplementedError("nanquantile out=/weights= are not supported")
+    return _quantile_impl(a, q, axis=axis, method=method, keepdims=keepdims, nan_aware=True)
+
+
+def nanpercentile(
+    a: Any,
+    q: Any,
+    axis: Any = None,
+    out: Any = None,
+    overwrite_input: builtins.bool = False,
+    method: str = "linear",
+    keepdims: builtins.bool = False,
+    *,
+    weights: Any = None,
+) -> Array:
+    if out is not None or weights is not None:
+        raise NotImplementedError("nanpercentile out=/weights= are not supported")
+    return _quantile_impl(a, q, axis=axis, method=method, keepdims=keepdims, nan_aware=True, scale_q=0.01)
+
+
+def nanmedian(a: Any, axis: Any = None, out: Any = None, overwrite_input: builtins.bool = False, keepdims: builtins.bool = False) -> Array:
+    if out is not None:
+        raise NotImplementedError("nanmedian out= is not supported")
+    return _quantile_impl(a, 0.5, axis=axis, method="linear", keepdims=keepdims, nan_aware=True)
+
+
+def bincount(x: Any, weights: Any = None, minlength: int = 0) -> Array:
+    x = _as_gpu(x)
+    if x.dtype not in (int32, bool_):
+        raise TypeError("bincount requires an integer or boolean array")
+    if x.ndim != 1:
+        raise ValueError("bincount requires a 1-D array")
+    dev = x.device
+    minlength = int(minlength)
+    if minlength < 0:
+        raise ValueError("minlength must be non-negative")
+    x_int = x if x.dtype == int32 else _cast(x, int32)
+    n = x_int.size
+    weighted = weights is not None
+    w_arr: Optional[Array] = None
+    if weighted:
+        w_arr = _as_gpu(weights, device=dev)
+        if w_arr.shape != x_int.shape:
+            raise ValueError("The weights and list don't have the same length.")
+        if w_arr.dtype != float32:
+            w_arr = _cast(w_arr, float32)
+    if n == 0:
+        return zeros((minlength,), dtype=float32 if weighted else int32, device=dev)
+    mn = int(min(x_int).to_numpy())
+    if mn < 0:
+        raise ValueError("'list' argument must have no negative elements")
+    mx = int(max(x_int).to_numpy())
+    out_len = builtins.max(mx + 1, minlength)
+    out = zeros((out_len,), dtype=float32 if weighted else int32, device=dev)
+    _ops_dispatch(
+        dev,
+        "bincount_kernel",
+        [],
+        [x_int.buffer, w_arr.buffer if w_arr is not None else None, None, out.buffer],
+        n,
+        _pack_ops_pc(n=n, weighted=1 if weighted else 0),
+    )
+    return out
+
+
+def histogram(
+    a: Any,
+    bins: Any = 10,
+    range: Optional[Tuple[float, float]] = None,
+    density: Optional[builtins.bool] = None,
+    weights: Any = None,
+) -> Tuple[Array, Array]:
+    a = _as_gpu(a)
+    if a.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"histogram is not implemented for dtype {a.dtype}")
+    dev = a.device
+    x = a if a.dtype == float32 else _cast(a, float32)
+    x_flat = x.reshape((x.size,))
+    n = x_flat.size
+
+    if isinstance(bins, (int, np.integer)):
+        nb = int(bins)
+        if nb < 1:
+            raise ValueError("bins must be positive")
+        if range is None:
+            if n == 0:
+                lo, hi = 0.0, 1.0
+            else:
+                lo = float(min(x_flat).to_numpy())
+                hi = float(max(x_flat).to_numpy())
+                if lo == hi:
+                    lo -= 0.5
+                    hi += 0.5
+        else:
+            lo, hi = float(range[0]), float(range[1])
+            if lo > hi:
+                raise ValueError("max must be larger than min in range parameter.")
+            if lo == hi:
+                lo -= 0.5
+                hi += 0.5
+        edges_np = np.linspace(lo, hi, nb + 1, dtype=np.float32)
+        edges = asarray(edges_np, device=dev)
+        widths = diff(edges, n=1)
+    else:
+        edges = _as_gpu(bins, device=dev)
+        if edges.ndim != 1 or edges.size < 2:
+            raise ValueError("bins must be an integer or a 1-D array of bin edges")
+        if edges.dtype != float32:
+            edges = _cast(edges, float32)
+        edge_np = edges.to_numpy()
+        if np.any(np.diff(edge_np) < 0):
+            raise ValueError("bins must increase monotonically.")
+        nb = edges.size - 1
+        widths = diff(edges, n=1)
+
+    weighted = weights is not None
+    w_arr: Optional[Array] = None
+    if weighted:
+        w_arr = _as_gpu(weights, device=dev)
+        if w_arr.shape != a.shape:
+            raise ValueError("weights should have the same shape as a.")
+        if w_arr.dtype != float32:
+            w_arr = _cast(w_arr, float32)
+    out = zeros((nb,), dtype=float32 if weighted else int32, device=dev)
+    if n > 0:
+        _ops_dispatch(
+            dev,
+            "histogram_edges_kernel",
+            [],
+            [x_flat.buffer, w_arr.buffer if w_arr is not None else None, edges.buffer, out.buffer],
+            n,
+            _pack_ops_pc(n=n, weighted=1 if weighted else 0, bins=nb),
+        )
+    if density:
+        if weighted:
+            total = float(sum(w_arr).to_numpy())
+        else:
+            total = float(n)
+        h = _cast(out, float32) if out.dtype != float32 else out
+        if total != 0.0:
+            h = h / (float(total) * widths)
+        else:
+            h = zeros((nb,), dtype=float32, device=dev)
+        return h, edges
+    return out, edges
+
+
+def digitize(x: Any, bins: Any, right: builtins.bool = False) -> Array:
+    if isinstance(x, Array):
+        dev = x.device
+    elif isinstance(bins, Array):
+        dev = bins.device
+    else:
+        dev = default_device()
+    bins_arr = _as_gpu(bins, device=dev)
+    x_arr = _as_gpu(x, device=bins_arr.device)
+    return searchsorted(bins_arr, x_arr, side="left" if right else "right")
+
+
+def rankdata(
+    a: Any,
+    method: str = "average",
+    *,
+    axis: Optional[int] = None,
+    nan_policy: str = "propagate",
+) -> Array:
+    x = _as_gpu(a)
+    if method not in _RANK_METHODS:
+        raise ValueError(f"unknown method {method!r}")
+    if nan_policy not in ("propagate", "omit"):
+        raise ValueError("nan_policy must be 'propagate' or 'omit'")
+    if x.dtype not in (float32, int32, bool_):
+        raise NotImplementedError(f"rankdata is not implemented for dtype {x.dtype}")
+    dev = x.device
+    n_total = x.size
+    if axis is None:
+        if x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0 and nan_policy == "propagate":
+            return full((n_total,), math.nan, dtype=float32, device=dev)
+        rows, L = 1, n_total
+        x2 = x.reshape((rows, L)) if L > 0 else x.reshape((1, 0))
+        restore_perm = None
+        permuted_shape = (L,)
+        out_shape = (L,)
+        has_nan = x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0
+        nan_count = int(count_nonzero(isnan(x)).to_numpy()) if has_nan else 0
+    else:
+        ax = _normalize_axis(axis, x.ndim)
+        has_nan = x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0
+        nan_count = int(count_nonzero(isnan(x)).to_numpy()) if has_nan else 0
+        if has_nan and nan_policy == "propagate":
+            return full(x.shape, math.nan, dtype=float32, device=dev)
+        L = x.shape[ax]
+        rows = x.size // L if L else 0
+        permuted = x
+        inv = None
+        if ax != x.ndim - 1:
+            order = tuple(i for i in range(x.ndim) if i != ax) + (ax,)
+            permuted = permute_dims(x, order)
+            inv_list = [0] * x.ndim
+            for new_pos, old_ax in enumerate(order):
+                inv_list[old_ax] = new_pos
+            inv = tuple(inv_list)
+        permuted_shape = permuted.shape
+        x2 = permuted.reshape((rows, L))
+        restore_perm = inv
+        out_shape = x.shape
+    if n_total == 0:
+        if axis is None:
+            return Array(_alloc_out(dev, (0,), float32), (0,), dtype=float32)
+        return Array(_alloc_out(dev, x.shape, float32), x.shape, dtype=float32)
+
+    valid_len = L
+    if has_nan and nan_policy == "omit":
+        if rows != 1:
+            raise NotImplementedError("rankdata nan_policy='omit' with multi-row axis is not supported")
+        valid_len = L - nan_count
+    if rows == 0 or L == 0:
+        if axis is None:
+            return Array(_alloc_out(dev, (0,), float32), (0,), dtype=float32)
+        return Array(_alloc_out(dev, x.shape, float32), x.shape, dtype=float32)
+
+    sorted_vals, sorted_idx = _sort_2d(x2, carry_indices=True, want_values=True, equality_keys=True)
+    assert sorted_vals is not None and sorted_idx is not None
+    n_all = rows * L
+    keymap = _key_map_name(x.dtype, equality=True)
+    mapped = dev.buffer((n_all,), np.uint32)
+    _ops_dispatch(dev, "map_keys", [keymap], [sorted_vals.buffer, None, None, mapped], n_all, _pack_ops_pc(n=n_all))
+    flags_buf = _alloc_out(dev, (rows, L), int32)
+    _ops_dispatch(dev, "adjacent_flags", [], [mapped, None, None, flags_buf], n_all, _pack_ops_pc(n=n_all))
+    flags = Array(flags_buf, (rows, L), dtype=int32)
+    dense_buf: Optional[Buffer] = None
+    if _RANK_METHODS[method] == 4:
+        dense = _scan_impl(flags, "add", -1, int32)
+        dense_buf = dense.buffer
+    if has_nan and nan_policy == "omit":
+        out = full((rows, L), math.nan, dtype=float32, device=dev)
+        out_buf = out.buffer
+    else:
+        out_buf = _alloc_out(dev, (rows, L), float32)
+    _ops_dispatch(
+        dev,
+        "rank_assign",
+        [],
+        [mapped, sorted_idx.buffer, dense_buf, out_buf],
+        n_all,
+        _pack_ops_pc(n=valid_len, rows=rows, row_len=L, method=_RANK_METHODS[method]),
+    )
+    res = Array(out_buf, (rows, L), dtype=float32)
+    if axis is None:
+        return res.reshape(out_shape)
+    res = res.reshape(permuted_shape)
+    if restore_perm is not None:
+        res = permute_dims(res, restore_perm)
+    return res
+
+
+# ---------------------------------------------------------------------------
 # NEP-18 __array_function__ dispatch registrations
 # ---------------------------------------------------------------------------
 
@@ -2783,6 +4159,187 @@ def _np_angle(z, deg=False):
     return res * (180.0 / math.pi) if deg else res
 
 
+# Scan / sort / order-statistics / search / histogram NEP-18 bridges
+@_implements(np.cumsum)
+def _np_cumsum(a, axis=None, dtype=None, out=None):
+    if out is not None:
+        return NotImplemented
+    return cumsum(a, axis=axis, dtype=dtype)
+
+
+@_implements(np.cumprod)
+def _np_cumprod(a, axis=None, dtype=None, out=None):
+    if out is not None:
+        return NotImplemented
+    return cumprod(a, axis=axis, dtype=dtype)
+
+
+@_implements(getattr(np, "cumulative_sum", None))
+def _np_cumulative_sum(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
+    if out is not None:
+        return NotImplemented
+    return cumsum(x, axis=axis, dtype=dtype, include_initial=include_initial)
+
+
+@_implements(getattr(np, "cumulative_prod", None))
+def _np_cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
+    if out is not None:
+        return NotImplemented
+    return cumprod(x, axis=axis, dtype=dtype, include_initial=include_initial)
+
+
+@_implements(np.diff)
+def _np_diff(a, n=1, axis=-1, prepend=_NO_VALUE, append=_NO_VALUE):
+    return diff(a, n=n, axis=axis, prepend=prepend, append=append)
+
+
+@_implements(np.gradient)
+def _np_gradient(f, *varargs, axis=None, edge_order=1):
+    return gradient(f, *varargs, axis=axis, edge_order=edge_order)
+
+
+@_implements(np.trapezoid, getattr(np, "trapz", None))
+def _np_trapezoid(y, x=None, dx=1.0, axis=-1):
+    return trapezoid(y, x=x, dx=dx, axis=axis)
+
+
+@_implements(np.sort)
+def _np_sort(a, axis=-1, kind=None, order=None, *, stable=None, descending=_NO_VALUE):
+    if order is not None:
+        return NotImplemented
+    desc = False if descending is _NO_VALUE else bool(descending)
+    return sort(a, axis=axis, descending=desc, stable=True if stable is None else bool(stable))
+
+
+@_implements(np.argsort)
+def _np_argsort(a, axis=-1, kind=None, order=None, *, stable=None, descending=_NO_VALUE):
+    if order is not None:
+        return NotImplemented
+    desc = False if descending is _NO_VALUE else bool(descending)
+    return argsort(a, axis=axis, descending=desc, stable=True if stable is None else bool(stable))
+
+
+@_implements(np.partition)
+def _np_partition(a, kth, axis=-1, kind="introselect", order=None):
+    if order is not None:
+        return NotImplemented
+    return partition(a, kth, axis=axis, kind=kind)
+
+
+@_implements(np.argpartition)
+def _np_argpartition(a, kth, axis=-1, kind="introselect", order=None):
+    if order is not None:
+        return NotImplemented
+    return argpartition(a, kth, axis=axis, kind=kind)
+
+
+@_implements(np.searchsorted)
+def _np_searchsorted(a, v, side="left", sorter=None):
+    return searchsorted(a, v, side=side, sorter=sorter)
+
+
+@_implements(np.unique)
+def _np_unique(
+    ar,
+    return_index=False,
+    return_inverse=False,
+    return_counts=False,
+    axis=None,
+    *,
+    equal_nan=True,
+    sorted=True,
+):
+    return unique(
+        ar,
+        return_index=return_index,
+        return_inverse=return_inverse,
+        return_counts=return_counts,
+        axis=axis,
+        equal_nan=equal_nan,
+        sorted=sorted,
+    )
+
+
+@_implements(getattr(np, "unique_values", None))
+def _np_unique_values(x):
+    return unique_values(x)
+
+
+@_implements(getattr(np, "unique_counts", None))
+def _np_unique_counts(x):
+    return unique_counts(x)
+
+
+@_implements(getattr(np, "unique_inverse", None))
+def _np_unique_inverse(x):
+    return unique_inverse(x)
+
+
+@_implements(getattr(np, "unique_all", None))
+def _np_unique_all(x):
+    return unique_all(x)
+
+
+@_implements(np.quantile)
+def _np_quantile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=False, *, weights=None):
+    if out is not None or weights is not None:
+        return NotImplemented
+    return quantile(a, q, axis=axis, method=method, keepdims=keepdims)
+
+
+@_implements(np.percentile)
+def _np_percentile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=False, *, weights=None):
+    if out is not None or weights is not None:
+        return NotImplemented
+    return percentile(a, q, axis=axis, method=method, keepdims=keepdims)
+
+
+@_implements(np.median)
+def _np_median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
+    if out is not None:
+        return NotImplemented
+    return median(a, axis=axis, keepdims=keepdims)
+
+
+@_implements(np.nanmedian)
+def _np_nanmedian(a, axis=None, out=None, overwrite_input=False, keepdims=_NO_VALUE):
+    if out is not None:
+        return NotImplemented
+    kd = False if keepdims is _NO_VALUE else bool(keepdims)
+    return nanmedian(a, axis=axis, keepdims=kd)
+
+
+@_implements(np.nanquantile)
+def _np_nanquantile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=_NO_VALUE, *, weights=None):
+    if out is not None or weights is not None:
+        return NotImplemented
+    kd = False if keepdims is _NO_VALUE else bool(keepdims)
+    return nanquantile(a, q, axis=axis, method=method, keepdims=kd)
+
+
+@_implements(np.nanpercentile)
+def _np_nanpercentile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=_NO_VALUE, *, weights=None):
+    if out is not None or weights is not None:
+        return NotImplemented
+    kd = False if keepdims is _NO_VALUE else bool(keepdims)
+    return nanpercentile(a, q, axis=axis, method=method, keepdims=kd)
+
+
+@_implements(np.bincount)
+def _np_bincount(x, /, weights=None, minlength=0):
+    return bincount(x, weights=weights, minlength=minlength)
+
+
+@_implements(np.histogram)
+def _np_histogram(a, bins=10, range=None, density=None, weights=None):
+    return histogram(a, bins=bins, range=range, density=density, weights=weights)
+
+
+@_implements(np.digitize)
+def _np_digitize(x, bins, right=False):
+    return digitize(x, bins, right=right)
+
+
 def _register_fft_nep18() -> None:
     def _make_fft_handler(name: str):
         def handler(*args, **kwargs):
@@ -2966,6 +4523,41 @@ array_api = types.SimpleNamespace(
     diag=diag,
     diagonal=diagonal,
     trace=trace,
+    # Prefix scans & cumulative ops
+    cumulative_sum=cumsum,
+    cumulative_prod=cumprod,
+    cumulative_max=cummax,
+    cumulative_min=cummin,
+    cumsum=cumsum,
+    cumprod=cumprod,
+    cummax=cummax,
+    cummin=cummin,
+    diff=diff,
+    gradient=gradient,
+    trapezoid=trapezoid,
+    cumulative_trapezoid=cumulative_trapezoid,
+    # Sorting, selection, set ops & order statistics
+    sort=sort,
+    argsort=argsort,
+    partition=partition,
+    argpartition=argpartition,
+    topk=topk,
+    searchsorted=searchsorted,
+    unique=unique,
+    unique_values=unique_values,
+    unique_counts=unique_counts,
+    unique_inverse=unique_inverse,
+    unique_all=unique_all,
+    quantile=quantile,
+    percentile=percentile,
+    median=median,
+    nanquantile=nanquantile,
+    nanpercentile=nanpercentile,
+    nanmedian=nanmedian,
+    bincount=bincount,
+    histogram=histogram,
+    digitize=digitize,
+    rankdata=rankdata,
 )
 
 # NEP-13 NumPy ufunc dispatch tables (used by Array.__array_ufunc__).
