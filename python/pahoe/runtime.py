@@ -14,8 +14,8 @@ from typing import Iterable, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .cache import CompileResult, compile_slang, repo_root
-from .slang_rt import Reflection, RuntimeCompileResult, compile_source_inprocess
+from .cache import CompileResult, compile_slang, repo_root, shader_path
+from .slang_rt import Reflection, RuntimeCompileResult, _normalize_opt_level, compile_source_inprocess
 
 
 class _PahoeDeviceInfoC(ctypes.Structure):
@@ -258,7 +258,8 @@ class Kernel:
         parts: list[str] = []
         for bb in r.buffers:
             mode = "rw" if bb.writable else "ro"
-            parts.append(f"{bb.name}: {mode}[{bb.binding}]")
+            unused = "" if bb.used else " (unused)"
+            parts.append(f"{bb.name}: {mode}[{bb.binding}]{unused}")
         auto_fields = {"n", "width", "height"}
         for pf in r.push_fields:
             tname = pf.dtype if pf.count == 1 else f"{pf.dtype}[{pf.count}]"
@@ -298,6 +299,9 @@ class Kernel:
         target_buf: object | None = None
         for bb in self.reflection.buffers:
             if bb.name not in kwargs:
+                if not bb.used:
+                    bufs.append(self._device._dummy_buffer())
+                    continue
                 raise KeyError(f"Missing required buffer argument {bb.name!r} (binding {bb.binding})")
             arg = kwargs[bb.name]
             bufs.append(arg)
@@ -414,7 +418,14 @@ class Device:
         self._lock = threading.RLock()
         self._kernel_cache: dict[tuple, Kernel] = {}
         self._live_buffers: weakref.WeakSet[Buffer] = weakref.WeakSet()
+        self._dummy_buf: Optional[Buffer] = None
         _LIVE_DEVICES.add(self)
+
+    def _dummy_buffer(self) -> Buffer:
+        with self._lock:
+            if self._dummy_buf is None or not self._dummy_buf._ptr:
+                self._dummy_buf = self.buffer((1,), np.uint32)
+            return self._dummy_buf
 
     def sync(self) -> None:
         """Flush any queued dispatches in the batch command buffer and wait for completion."""
@@ -565,10 +576,17 @@ class Device:
         entry: str = "main",
         module_name: str = "live_shader",
         search_paths: Optional[Iterable[str | Path]] = None,
+        specialize: Optional[Sequence[str]] = None,
+        optimize: str | int = "default",
     ) -> Kernel:
         """Compile Slang source in-process via libslang-compiler.so with full reflection."""
         res = compile_source_inprocess(
-            source_code, entry=entry, module_name=module_name, search_paths=search_paths
+            source_code,
+            entry=entry,
+            module_name=module_name,
+            search_paths=search_paths,
+            specialize=specialize,
+            optimize=optimize,
         )
         if not res.ok or res.reflection is None:
             raise RuntimeError(f"In-process Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
@@ -605,11 +623,41 @@ class Device:
                 runtime_compile_info=res,
             )
 
+    def cached_specialized_kernel(
+        self,
+        rel_path: str | Path,
+        *,
+        entry: str = "main",
+        specialize: Sequence[str] = (),
+        optimize: str | int = "high",
+    ) -> Kernel:
+        """Compile and cache a link-time-specialized Slang kernel from a shader file."""
+        spec_key = tuple(str(s) for s in specialize)
+        opt_key = _normalize_opt_level(optimize)
+        key = ("__spec_file__", str(rel_path), entry, spec_key, opt_key)
+        with self._lock:
+            kern = self._kernel_cache.get(key)
+            if kern is None:
+                p = Path(rel_path) if Path(rel_path).is_file() else shader_path(str(rel_path))
+                kern = self.load_slang_source(
+                    p.read_text(encoding="utf-8"),
+                    entry=entry,
+                    module_name=p.stem,
+                    search_paths=[p.parent],
+                    specialize=spec_key,
+                    optimize=opt_key,
+                )
+                self._kernel_cache[key] = kern
+            return kern
+
     def close(self) -> None:
         if self._ptr:
             with self._lock:
                 if not self._ptr:
                     return
+                if self._dummy_buf is not None:
+                    self._dummy_buf.close()
+                    self._dummy_buf = None
                 for buf in list(self._live_buffers):
                     buf.close()
                 self._live_buffers.clear()
@@ -633,7 +681,7 @@ class Device:
 
 
 _COMPUTE_ENTRY_RE = re.compile(
-    r'\[shader\("compute"\)\][^{]*?\bvoid\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(',
+    r'\[shader\("compute"\)\][^{]*?\bvoid\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(',
     re.DOTALL,
 )
 
@@ -644,12 +692,14 @@ def compile_kernel(
     entry: Optional[str] = None,
     device: Optional[Device] = None,
     search_paths: Optional[Iterable[str | Path]] = None,
+    specialize: Optional[Sequence[str]] = None,
+    optimize: str | int = "default",
 ) -> Kernel:
     """Compile a Slang compute kernel in-process with reflection, caching, and auto-grid dispatch.
 
     If ``entry`` is omitted, the first ``[shader("compute")]`` entry point in ``source_code``
     is selected automatically (falling back to ``"main"``). Compiled pipelines are cached on
-    the target ``Device`` by ``(sha256(source_code), entry)``.
+    the target ``Device`` by ``(sha256(source_code), entry, specialize, optimize)``.
     """
     from .array import default_device
 
@@ -658,8 +708,10 @@ def compile_kernel(
         m = _COMPUTE_ENTRY_RE.search(source_code)
         entry = m.group(1) if m else "main"
 
+    spec_key = tuple(str(s) for s in (specialize or ()))
+    opt_key = _normalize_opt_level(optimize)
     src_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()[:24]
-    cache_key = ("__source__", src_hash, entry)
+    cache_key = ("__source__", src_hash, entry, spec_key, opt_key)
     kern = dev._kernel_cache.get(cache_key)
     if kern is None:
         kern = dev.load_slang_source(
@@ -667,6 +719,8 @@ def compile_kernel(
             entry=entry,
             module_name=f"kern_{src_hash[:12]}",
             search_paths=search_paths,
+            specialize=spec_key,
+            optimize=opt_key,
         )
         dev._kernel_cache[cache_key] = kern
     return kern

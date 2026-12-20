@@ -9,6 +9,7 @@
 #include <slang-com-ptr.h>
 #include <slang.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -74,12 +75,77 @@ std::string scalar_type_name(slang::TypeReflection::ScalarType st) {
     }
 }
 
-std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name) {
+template <typename AttrOwner>
+void append_user_attributes_json(std::ostringstream &os, AttrOwner *owner) {
+    os << "[";
+    if (!owner) {
+        os << "]";
+        return;
+    }
+    unsigned acount = owner->getUserAttributeCount();
+    for (unsigned a = 0; a < acount; ++a) {
+        auto *attr = owner->getUserAttributeByIndex(a);
+        if (!attr) continue;
+        if (a > 0) os << ",";
+        const char *aname = attr->getName();
+        os << "{\"name\":\"" << json_escape(aname ? aname : "") << "\",\"args\":[";
+        uint32_t argc = attr->getArgumentCount();
+        for (uint32_t k = 0; k < argc; ++k) {
+            if (k > 0) os << ",";
+            auto *at = attr->getArgumentType(k);
+            if (at && at->getKind() == slang::TypeReflection::Kind::Scalar) {
+                auto st = at->getScalarType();
+                if (st == slang::TypeReflection::ScalarType::Float32 ||
+                    st == slang::TypeReflection::ScalarType::Float64 ||
+                    st == slang::TypeReflection::ScalarType::Float16) {
+                    float fv = 0.0f;
+                    if (SLANG_SUCCEEDED(attr->getArgumentValueFloat(k, &fv)) && std::isfinite(fv)) {
+                        os << fv;
+                    } else {
+                        os << "0.0";
+                    }
+                } else {
+                    int iv = 0;
+                    if (SLANG_SUCCEEDED(attr->getArgumentValueInt(k, &iv))) {
+                        os << iv;
+                    } else {
+                        os << "null";
+                    }
+                }
+            } else {
+                size_t slen = 0;
+                const char *sv = attr->getArgumentValueString(k, &slen);
+                if (sv != nullptr) {
+                    os << "\"" << json_escape(std::string(sv, slen)) << "\"";
+                } else {
+                    float fv = 0.0f;
+                    int iv = 0;
+                    if (SLANG_SUCCEEDED(attr->getArgumentValueFloat(k, &fv)) && std::isfinite(fv)) {
+                        os << fv;
+                    } else if (SLANG_SUCCEEDED(attr->getArgumentValueInt(k, &iv))) {
+                        os << iv;
+                    } else {
+                        os << "null";
+                    }
+                }
+            }
+        }
+        os << "]}";
+    }
+    os << "]";
+}
+
+std::string reflect_to_json(
+    slang::ProgramLayout *layout,
+    slang::IMetadata *metadata,
+    const char *entry_name
+) {
     std::ostringstream os;
     os << "{";
 
-    // Entry point threadgroup size
+    // Entry point threadgroup size & user attributes
     SlangUInt tg[3] = {1, 1, 1};
+    slang::FunctionReflection *ep_fn = nullptr;
     if (layout) {
         auto *ep = layout->findEntryPointByName(entry_name);
         if (!ep && layout->getEntryPointCount() > 0) {
@@ -87,16 +153,22 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
         }
         if (ep) {
             ep->getComputeThreadGroupSize(3, tg);
+            ep_fn = ep->getFunction();
         }
     }
     os << "\"entry\":\"" << json_escape(entry_name ? entry_name : "main") << "\","
-       << "\"threadgroup\":[" << tg[0] << "," << tg[1] << "," << tg[2] << "],";
+       << "\"threadgroup\":[" << tg[0] << "," << tg[1] << "," << tg[2] << "],"
+       << "\"attributes\":";
+    append_user_attributes_json(os, ep_fn);
+    os << ",";
 
     struct BufInfo {
         std::string name;
         unsigned binding;
         unsigned set;
         bool writable;
+        bool used;
+        slang::VariableReflection *var;
     };
     struct PushField {
         std::string name;
@@ -104,11 +176,13 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
         unsigned count;
         size_t offset;
         size_t size;
+        slang::VariableReflection *var;
     };
 
     std::vector<BufInfo> buffers;
     std::vector<PushField> push_fields;
     size_t push_bytes = 0;
+    bool push_used = false;
 
     if (layout) {
         unsigned pcount = layout->getParameterCount();
@@ -124,6 +198,7 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
                 auto *elem = tlayout->getElementTypeLayout();
                 if (elem) {
                     push_bytes = elem->getSize(slang::ParameterCategory::Uniform);
+                    push_used = (push_bytes > 0);
                     unsigned fcount = elem->getFieldCount();
                     for (unsigned f = 0; f < fcount; ++f) {
                         auto *fld = elem->getFieldByIndex(f);
@@ -136,6 +211,7 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
                         pf.size = ft ? ft->getSize(slang::ParameterCategory::Uniform) : 0;
                         pf.count = 1;
                         pf.dtype = "unknown";
+                        pf.var = fld->getVariable();
                         if (ftype) {
                             auto kind = ftype->getKind();
                             if (kind == slang::TypeReflection::Kind::Scalar) {
@@ -147,6 +223,10 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
                         }
                         push_fields.push_back(pf);
                     }
+                    // Slang's SPIR-V IMetadata currently returns false for PushConstantBuffer even
+                    // when push fields are actively read (only descriptor-table bindings are tracked
+                    // reliably in Slang 2026.x direct SPIR-V emit), so keep push_used conservative.
+                    push_used = (push_bytes > 0);
                 }
             } else if (
                 cat == slang::ParameterCategory::DescriptorTableSlot ||
@@ -158,10 +238,26 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
                 bi.binding = param->getBindingIndex();
                 bi.set = param->getBindingSpace();
                 bi.writable = false;
+                bi.used = true;
+                bi.var = param->getVariable();
                 auto *t = tlayout->getType();
                 if (t) {
                     auto access = t->getResourceAccess();
                     bi.writable = (access == SLANG_RESOURCE_ACCESS_READ_WRITE || access == SLANG_RESOURCE_ACCESS_WRITE);
+                }
+                if (metadata) {
+                    bool u = true;
+                    SlangResult rc = metadata->isParameterLocationUsed(
+                        static_cast<SlangParameterCategory>(cat), bi.set, bi.binding, u
+                    );
+                    if (SLANG_FAILED(rc)) {
+                        rc = metadata->isParameterLocationUsed(
+                            SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT, bi.set, bi.binding, u
+                        );
+                    }
+                    if (SLANG_SUCCEEDED(rc)) {
+                        bi.used = u;
+                    }
                 }
                 buffers.push_back(bi);
             }
@@ -174,16 +270,25 @@ std::string reflect_to_json(slang::ProgramLayout *layout, const char *entry_name
         os << "{\"name\":\"" << json_escape(buffers[i].name) << "\","
            << "\"binding\":" << buffers[i].binding << ","
            << "\"set\":" << buffers[i].set << ","
-           << "\"writable\":" << (buffers[i].writable ? "true" : "false") << "}";
+           << "\"writable\":" << (buffers[i].writable ? "true" : "false") << ","
+           << "\"used\":" << (buffers[i].used ? "true" : "false") << ","
+           << "\"attributes\":";
+        append_user_attributes_json(os, buffers[i].var);
+        os << "}";
     }
-    os << "],\"push_bytes\":" << push_bytes << ",\"push_fields\":[";
+    os << "],\"push_bytes\":" << push_bytes
+       << ",\"push_used\":" << (push_used ? "true" : "false")
+       << ",\"push_fields\":[";
     for (size_t i = 0; i < push_fields.size(); ++i) {
         if (i) os << ",";
         os << "{\"name\":\"" << json_escape(push_fields[i].name) << "\","
            << "\"dtype\":\"" << json_escape(push_fields[i].dtype) << "\","
            << "\"count\":" << push_fields[i].count << ","
            << "\"offset\":" << push_fields[i].offset << ","
-           << "\"size\":" << push_fields[i].size << "}";
+           << "\"size\":" << push_fields[i].size << ","
+           << "\"attributes\":";
+        append_user_attributes_json(os, push_fields[i].var);
+        os << "}";
     }
     os << "]}";
     return os.str();
@@ -197,12 +302,15 @@ void append_diag(std::string &dst, slang::IBlob *blob) {
 
 } // namespace
 
-extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
+extern "C" PahoeSlangOutput *pahoe_slang_compile_source_ex(
     const char *module_name,
     const char *source_code,
     const char *entry_name,
     const char *const *search_paths,
-    uint32_t num_search_paths
+    uint32_t num_search_paths,
+    const char *const *specialize_args,
+    uint32_t num_specialize_args,
+    int32_t opt_level
 ) {
     auto *res = static_cast<PahoeSlangOutput *>(std::calloc(1, sizeof(PahoeSlangOutput)));
     if (!res) return nullptr;
@@ -215,6 +323,11 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
         res->diagnostics = dup_cstr("Failed to create Slang global session");
         return res;
     }
+
+    int slang_opt = SLANG_OPTIMIZATION_LEVEL_NONE;
+    if (opt_level == 1) slang_opt = SLANG_OPTIMIZATION_LEVEL_DEFAULT;
+    else if (opt_level == 2) slang_opt = SLANG_OPTIMIZATION_LEVEL_HIGH;
+    else if (opt_level >= 3) slang_opt = SLANG_OPTIMIZATION_LEVEL_MAXIMAL;
 
     slang::TargetDesc target = {};
     target.format = SLANG_SPIRV;
@@ -231,7 +344,7 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
 
     opts[2].name = slang::CompilerOptionName::Optimization;
     opts[2].value.kind = slang::CompilerOptionValueKind::Int;
-    opts[2].value.intValue0 = SLANG_OPTIMIZATION_LEVEL_NONE;
+    opts[2].value.intValue0 = slang_opt;
 
     slang::SessionDesc sdesc = {};
     sdesc.targets = &target;
@@ -292,9 +405,39 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
     }
     append_diag(diag_str, diag.get());
 
+    Slang::ComPtr<slang::IComponentType> to_link = program;
+    if (specialize_args && num_specialize_args > 0) {
+        std::vector<slang::SpecializationArg> spec_vec;
+        spec_vec.reserve(num_specialize_args);
+        auto *pre_layout = program->getLayout();
+        for (uint32_t i = 0; i < num_specialize_args; ++i) {
+            const char *arg_s = specialize_args[i] ? specialize_args[i] : "";
+            slang::TypeReflection *ty = pre_layout ? pre_layout->findTypeByName(arg_s) : nullptr;
+            if (ty != nullptr) {
+                spec_vec.push_back(slang::SpecializationArg::fromType(ty));
+            } else {
+                spec_vec.push_back(slang::SpecializationArg::fromExpr(arg_s));
+            }
+        }
+        Slang::ComPtr<slang::IComponentType> specialized;
+        diag = nullptr;
+        if (SLANG_FAILED(program->specialize(
+                spec_vec.data(),
+                static_cast<SlangInt>(spec_vec.size()),
+                specialized.writeRef(),
+                diag.writeRef()
+            )) || !specialized) {
+            append_diag(diag_str, diag.get());
+            res->diagnostics = dup_cstr(diag_str.empty() ? "Slang specialize failed" : diag_str);
+            return res;
+        }
+        append_diag(diag_str, diag.get());
+        to_link = specialized;
+    }
+
     Slang::ComPtr<slang::IComponentType> linked;
     diag = nullptr;
-    if (SLANG_FAILED(program->link(linked.writeRef(), diag.writeRef()))) {
+    if (SLANG_FAILED(to_link->link(linked.writeRef(), diag.writeRef()))) {
         append_diag(diag_str, diag.get());
         res->diagnostics = dup_cstr(diag_str);
         return res;
@@ -310,7 +453,11 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
     }
     append_diag(diag_str, diag.get());
 
-    std::string refl = reflect_to_json(linked->getLayout(), ename);
+    Slang::ComPtr<slang::IMetadata> metadata;
+    diag = nullptr;
+    linked->getEntryPointMetadata(0, 0, metadata.writeRef(), diag.writeRef());
+
+    std::string refl = reflect_to_json(linked->getLayout(), metadata.get(), ename);
 
     res->spv_size = code->getBufferSize();
     if (res->spv_size > 0) {
@@ -326,6 +473,25 @@ extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
     res->diagnostics = dup_cstr(diag_str);
     res->ok = 1;
     return res;
+}
+
+extern "C" PahoeSlangOutput *pahoe_slang_compile_source(
+    const char *module_name,
+    const char *source_code,
+    const char *entry_name,
+    const char *const *search_paths,
+    uint32_t num_search_paths
+) {
+    return pahoe_slang_compile_source_ex(
+        module_name,
+        source_code,
+        entry_name,
+        search_paths,
+        num_search_paths,
+        nullptr,
+        0,
+        SLANG_OPTIMIZATION_LEVEL_NONE
+    );
 }
 
 extern "C" void pahoe_slang_free_output(PahoeSlangOutput *out) {

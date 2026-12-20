@@ -32,6 +32,23 @@ PahoeSlangOutput *pahoe_slang_compile_source(
     uint32_t num_search_paths
 );
 
+/*
+ * Extended compile API adding runtime generic specialization (`specialize_args`,
+ * resolved via ProgramLayout::findTypeByName when matching a type name or as a
+ * Slang expression otherwise) and explicit optimization level (0=none, 1=default,
+ * 2=high, 3=maximal).
+ */
+PahoeSlangOutput *pahoe_slang_compile_source_ex(
+    const char *module_name,
+    const char *source_code,
+    const char *entry_name,
+    const char *const *search_paths,
+    uint32_t num_search_paths,
+    const char *const *specialize_args,
+    uint32_t num_specialize_args,
+    int32_t opt_level
+);
+
 void pahoe_slang_free_output(PahoeSlangOutput *out);
 
 #ifdef __cplusplus

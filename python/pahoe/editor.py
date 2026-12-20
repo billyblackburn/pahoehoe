@@ -22,6 +22,7 @@ from typing import Any, Optional
 import numpy as np
 
 from .runtime import Device
+from .slang_rt import Reflection
 
 _SLIDER_HINT_RE = re.compile(
     r"\b(?:float|half)\s+([A-Za-z_]\w*)\s*;\s*//\s*@slider\(\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*(?:,\s*([-+0-9.eE]+)\s*)?\)"
@@ -282,8 +283,11 @@ SHADER_PRESETS: dict[str, str] = {
 }
 
 
-def parse_slider_hints(source_code: str) -> dict[str, tuple[float, float, float]]:
-    """Parse ``// @slider(min, max, default)`` hints from Slang source code."""
+def parse_slider_hints(
+    source_code: str,
+    reflection: Optional[Reflection] = None,
+) -> dict[str, tuple[float, float, float]]:
+    """Parse ``// @slider(min, max, default)`` comments and reflected ``[Slider(...)]`` attributes."""
     hints: dict[str, tuple[float, float, float]] = {}
     for m in _SLIDER_HINT_RE.finditer(source_code):
         name = m.group(1)
@@ -291,6 +295,14 @@ def parse_slider_hints(source_code: str) -> dict[str, tuple[float, float, float]
         hi = float(m.group(3))
         default = float(m.group(4)) if m.group(4) is not None else 0.5 * (lo + hi)
         hints[name] = (lo, hi, default)
+    if reflection is not None:
+        for fld in reflection.push_fields:
+            attr = fld.find_attribute("Slider") or fld.find_attribute("slider")
+            if attr is not None and len(attr.args) >= 2:
+                lo = float(attr.args[0])
+                hi = float(attr.args[1])
+                default = float(attr.args[2]) if len(attr.args) >= 3 else 0.5 * (lo + hi)
+                hints[fld.name] = (lo, hi, default)
     return hints
 
 
@@ -304,7 +316,7 @@ def render_shader_rgba(
     uniforms: Optional[dict[str, Any]] = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Compile a 2D Slang shader in-process, dispatch on Vulkan, and return ``(rgba_u8, info)``."""
-    kern = dev.load_slang_source(source_code, entry=entry, module_name="live_editor")
+    kern = dev.load_slang_source(source_code, entry=entry, module_name="live_editor", optimize="none")
     refl = kern.reflection
     assert refl is not None
 
@@ -313,7 +325,7 @@ def render_shader_rgba(
         raise RuntimeError("Shader must declare at least one RWStructuredBuffer<uint> output binding.")
     out_name = refl.buffers[0].name
 
-    hints = parse_slider_hints(source_code)
+    hints = parse_slider_hints(source_code, reflection=refl)
     vals: dict[str, Any] = {"width": int(width), "height": int(height)}
     for fld in refl.push_fields:
         if fld.name in vals:

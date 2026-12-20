@@ -9,7 +9,7 @@ import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence, Union
 
 from .cache import repo_root, shader_dir
 
@@ -25,11 +25,29 @@ class _PahoeSlangOutput(ctypes.Structure):
 
 
 @dataclass(frozen=True)
+class UserAttribute:
+    name: str
+    args: tuple[Any, ...] = ()
+
+
+def _find_attr(attrs: tuple[UserAttribute, ...], name: str) -> Optional[UserAttribute]:
+    for attr in attrs:
+        if attr.name == name:
+            return attr
+    return None
+
+
+@dataclass(frozen=True)
 class BufferBinding:
     name: str
     binding: int
     set: int
     writable: bool
+    used: bool = True
+    attributes: tuple[UserAttribute, ...] = ()
+
+    def find_attribute(self, name: str) -> Optional[UserAttribute]:
+        return _find_attr(self.attributes, name)
 
 
 @dataclass(frozen=True)
@@ -39,6 +57,10 @@ class PushField:
     count: int
     offset: int
     size: int
+    attributes: tuple[UserAttribute, ...] = ()
+
+    def find_attribute(self, name: str) -> Optional[UserAttribute]:
+        return _find_attr(self.attributes, name)
 
 
 @dataclass(frozen=True)
@@ -48,6 +70,11 @@ class Reflection:
     buffers: tuple[BufferBinding, ...]
     push_bytes: int
     push_fields: tuple[PushField, ...]
+    push_used: bool = True
+    attributes: tuple[UserAttribute, ...] = ()
+
+    def find_attribute(self, name: str) -> Optional[UserAttribute]:
+        return _find_attr(self.attributes, name)
 
     def pack_push(self, values: dict[str, Any], *, strict: bool = False) -> bytes:
         """Pack keyword arguments into push-constant bytes using reflected offsets."""
@@ -153,10 +180,49 @@ def _slang_lib() -> ctypes.CDLL:
         ctypes.c_uint32,
     ]
     lib.pahoe_slang_compile_source.restype = ctypes.POINTER(_PahoeSlangOutput)
+    lib.pahoe_slang_compile_source_ex.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_uint32,
+        ctypes.c_int32,
+    ]
+    lib.pahoe_slang_compile_source_ex.restype = ctypes.POINTER(_PahoeSlangOutput)
     lib.pahoe_slang_free_output.argtypes = [ctypes.POINTER(_PahoeSlangOutput)]
     lib.pahoe_slang_free_output.restype = None
     _SLANG_LIB = lib
     return lib
+
+
+_OPT_LEVELS = {"none": 0, "default": 1, "high": 2, "maximal": 3}
+
+
+def _normalize_opt_level(optimize: Union[str, int]) -> int:
+    if isinstance(optimize, bool):
+        return 1 if optimize else 0
+    if isinstance(optimize, int):
+        if 0 <= optimize <= 3:
+            return optimize
+        raise ValueError(f"Optimization level int must be in 0..3 (got {optimize})")
+    if isinstance(optimize, str):
+        lvl = _OPT_LEVELS.get(optimize.lower())
+        if lvl is not None:
+            return lvl
+    raise ValueError(
+        f"Invalid optimize level {optimize!r}; expected 'none', 'default', 'high', 'maximal', or 0..3"
+    )
+
+
+def _parse_attrs(raw_list: Any) -> tuple[UserAttribute, ...]:
+    if not raw_list:
+        return ()
+    return tuple(
+        UserAttribute(name=str(a["name"]), args=tuple(a.get("args", ())))
+        for a in raw_list
+    )
 
 
 def compile_source_inprocess(
@@ -165,9 +231,21 @@ def compile_source_inprocess(
     entry: str = "main",
     module_name: str = "live_shader",
     search_paths: Optional[Iterable[str | Path]] = None,
+    specialize: Optional[Sequence[str]] = None,
+    optimize: Union[str, int] = "default",
 ) -> RuntimeCompileResult:
-    """Compile a Slang source string in-process to SPIR-V and reflect its layout."""
+    """Compile a Slang source string in-process to SPIR-V and reflect its layout.
+
+    Parameters
+    ----------
+    specialize:
+        Optional sequence of Slang type names (e.g. ``"DoubleOp"``) or compile-time
+        value expressions (e.g. ``"64"``) bound via ``IComponentType::specialize``.
+    optimize:
+        ``"none"`` (0), ``"default"`` (1), ``"high"`` (2), or ``"maximal"`` (3).
+    """
     lib = _slang_lib()
+    opt_level = _normalize_opt_level(optimize)
     incs: list[Path] = [shader_dir() / "core", shader_dir()]
     if search_paths:
         incs.extend(Path(p).resolve() for p in search_paths)
@@ -181,17 +259,24 @@ def compile_source_inprocess(
     arr_t = ctypes.c_char_p * len(uniq)
     c_paths = arr_t(*uniq) if uniq else None
 
+    spec_list = [str(s).encode("utf-8") for s in (specialize or ())]
+    spec_t = ctypes.c_char_p * len(spec_list)
+    c_specs = spec_t(*spec_list) if spec_list else None
+
     t0 = time.perf_counter()
-    ptr = lib.pahoe_slang_compile_source(
+    ptr = lib.pahoe_slang_compile_source_ex(
         module_name.encode("utf-8"),
         source_code.encode("utf-8"),
         entry.encode("utf-8"),
         c_paths,
         len(uniq),
+        c_specs,
+        len(spec_list),
+        opt_level,
     )
     elapsed_ms = (time.perf_counter() - t0) * 1e3
     if not ptr:
-        return RuntimeCompileResult(False, b"", None, "Out of memory in pahoe_slang_compile_source", elapsed_ms)
+        return RuntimeCompileResult(False, b"", None, "Out of memory in pahoe_slang_compile_source_ex", elapsed_ms)
 
     try:
         out = ptr.contents
@@ -212,6 +297,8 @@ def compile_source_inprocess(
                             binding=int(b["binding"]),
                             set=int(b["set"]),
                             writable=bool(b["writable"]),
+                            used=bool(b.get("used", True)),
+                            attributes=_parse_attrs(b.get("attributes")),
                         )
                         for b in raw.get("buffers", [])
                     ),
@@ -225,6 +312,7 @@ def compile_source_inprocess(
                     count=int(f["count"]),
                     offset=int(f["offset"]),
                     size=int(f["size"]),
+                    attributes=_parse_attrs(f.get("attributes")),
                 )
                 for f in raw.get("push_fields", [])
             )
@@ -234,6 +322,8 @@ def compile_source_inprocess(
                 buffers=bufs,
                 push_bytes=int(raw.get("push_bytes", 0)),
                 push_fields=pfs,
+                push_used=bool(raw.get("push_used", True)),
+                attributes=_parse_attrs(raw.get("attributes")),
             )
         return RuntimeCompileResult(True, spv, refl_obj, diag, elapsed_ms)
     finally:

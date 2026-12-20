@@ -195,3 +195,169 @@ def test_runtime_safety_validation_and_pool_trim():
         bad_ep = pahoe.compile_source_inprocess(src, entry="does_not_exist", module_name="bad_ep_mod")
         assert not bad_ep.ok
         assert "fill_gain" in bad_ep.diagnostics
+
+
+def test_runtime_generic_specialization_types_and_values():
+    generic_src = """
+    [[vk::binding(0, 0)]] StructuredBuffer<float> x_in;
+    [[vk::binding(1, 0)]] RWStructuredBuffer<float> y_out;
+    struct Params { uint n; };
+    [[vk::push_constant]] ConstantBuffer<Params> pc;
+
+    interface IUnaryOp {
+        static float apply(float x);
+    }
+    struct DoubleOp : IUnaryOp {
+        static float apply(float x) { return x * 2.0f; }
+    }
+    struct SquareOp : IUnaryOp {
+        static float apply(float x) { return x * x; }
+    }
+
+    [shader("compute")]
+    [numthreads(WG, 1, 1)]
+    void apply_generic<T : IUnaryOp, let WG : int>(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x < pc.n) {
+            y_out[tid.x] = T::apply(x_in[tid.x]);
+        }
+    }
+    """
+    x_np = np.linspace(-2.0, 3.0, 256, dtype=np.float32)
+    with pahoe.Device(0) as dev:
+        k_dbl = pahoe.compile_kernel(generic_src, device=dev, specialize=["DoubleOp", "64"], optimize="high")
+        k_sq = pahoe.compile_kernel(generic_src, device=dev, specialize=["SquareOp", "128"], optimize="high")
+        assert k_dbl is not k_sq
+        assert k_dbl is pahoe.compile_kernel(generic_src, device=dev, specialize=["DoubleOp", "64"], optimize="high")
+        assert k_dbl.reflection is not None and k_dbl.reflection.threadgroup == (64, 1, 1)
+        assert k_sq.reflection is not None and k_sq.reflection.threadgroup == (128, 1, 1)
+
+        bx = pahoe.asarray(x_np, device=dev)
+        out_dbl = pahoe.zeros((256,), device=dev)
+        out_sq = pahoe.zeros((256,), device=dev)
+        k_dbl(x_in=bx, y_out=out_dbl)
+        k_sq(x_in=bx, y_out=out_sq)
+        np.testing.assert_allclose(out_dbl.to_numpy(), x_np * 2.0, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(out_sq.to_numpy(), x_np * x_np, rtol=1e-5, atol=1e-5)
+
+        bad = pahoe.compile_source_inprocess(
+            generic_src, entry="apply_generic", module_name="bad_spec_mod", specialize=["NoSuchType", "64"]
+        )
+        assert bad.ok is False
+        assert len(bad.diagnostics) > 0
+
+
+def test_used_parameter_metadata_and_unused_buffer_dispatch():
+    src = """
+    [[vk::binding(0, 0)]] StructuredBuffer<float> active_buf;
+    [[vk::binding(1, 0)]] StructuredBuffer<float> unused_buf;
+    [[vk::binding(2, 0)]] RWStructuredBuffer<float> out_buf;
+    struct Params { uint n; float gain; };
+    [[vk::push_constant]] ConstantBuffer<Params> pc;
+
+    [shader("compute")]
+    [numthreads(64, 1, 1)]
+    void used_meta_main(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x < pc.n) {
+            out_buf[tid.x] = active_buf[tid.x] * pc.gain;
+        }
+    }
+    """
+    rng = np.random.default_rng(42)
+    x_np = rng.normal(size=128).astype(np.float32)
+    with pahoe.Device(0) as dev:
+        kern = pahoe.compile_kernel(src, device=dev, optimize="default")
+        refl = kern.reflection
+        assert refl is not None
+        by_name = {b.name: b for b in refl.buffers}
+        assert by_name["active_buf"].used is True
+        assert by_name["unused_buf"].used is False
+        assert by_name["out_buf"].used is True
+        assert refl.push_used is True
+        assert "(unused)" in kern.describe()
+
+        out = pahoe.zeros((128,), device=dev)
+        # Omitting unused_buf must succeed via dummy buffer binding
+        kern(active_buf=pahoe.asarray(x_np, device=dev), out_buf=out, gain=3.0)
+        np.testing.assert_allclose(out.to_numpy(), x_np * 3.0, rtol=1e-5, atol=1e-5)
+
+        # Omitting a used buffer must still raise KeyError loudly
+        with pytest.raises(KeyError, match="active_buf"):
+            kern(out_buf=out, gain=3.0)
+
+
+def test_user_attribute_reflection_and_slider_hints():
+    src = """
+    [__AttributeUsage(_AttributeTargets.Var)]
+    struct SliderAttribute {
+        float lo;
+        float hi;
+        float def;
+    };
+
+    [__AttributeUsage(_AttributeTargets.Function)]
+    struct KernelTagAttribute {
+        string label;
+        int version;
+    };
+
+    [[vk::binding(0, 0)]] RWStructuredBuffer<float> out_buf;
+    struct Params {
+        uint n;
+        [Slider(0.25, 4.0, 1.5)]
+        float gain;
+    };
+    [[vk::push_constant]] ConstantBuffer<Params> pc;
+
+    [KernelTag("demo", 2)]
+    [shader("compute")]
+    [numthreads(64, 1, 1)]
+    void attr_main(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x < pc.n) out_buf[tid.x] = pc.gain;
+    }
+    """
+    res = pahoe.compile_source_inprocess(src, entry="attr_main", module_name="attr_mod")
+    assert res.ok, res.diagnostics
+    refl = res.reflection
+    assert refl is not None
+    tag = refl.find_attribute("KernelTag")
+    assert tag is not None
+    assert tag.args == ("demo", 2)
+
+    gain_fld = next(f for f in refl.push_fields if f.name == "gain")
+    slider = gain_fld.find_attribute("Slider")
+    assert slider is not None
+    assert slider.args == pytest.approx((0.25, 4.0, 1.5))
+
+    # Zero // @slider comments needed when reflection carries [Slider(...)]
+    hints = pahoe.parse_slider_hints(src, reflection=refl)
+    assert hints["gain"] == pytest.approx((0.25, 4.0, 1.5))
+
+
+def test_cached_specialized_kernel_from_file(tmp_path):
+    shader = tmp_path / "generic_file.slang"
+    shader.write_text(
+        """
+        [[vk::binding(0, 0)]] StructuredBuffer<float> inp;
+        [[vk::binding(1, 0)]] RWStructuredBuffer<float> outp;
+        struct Params { uint n; };
+        [[vk::push_constant]] ConstantBuffer<Params> pc;
+
+        interface IOp { static float fn(float v); }
+        struct TripleOp : IOp { static float fn(float v) { return v * 3.0f; } }
+
+        [shader("compute")]
+        [numthreads(64, 1, 1)]
+        void run_file<T : IOp>(uint3 tid : SV_DispatchThreadID) {
+            if (tid.x < pc.n) outp[tid.x] = T::fn(inp[tid.x]);
+        }
+        """,
+        encoding="utf-8",
+    )
+    x_np = np.arange(64, dtype=np.float32)
+    with pahoe.Device(0) as dev:
+        k1 = dev.cached_specialized_kernel(shader, entry="run_file", specialize=["TripleOp"], optimize="high")
+        k2 = dev.cached_specialized_kernel(shader, entry="run_file", specialize=["TripleOp"], optimize="high")
+        assert k1 is k2
+        out = pahoe.zeros((64,), device=dev)
+        k1(inp=pahoe.asarray(x_np, device=dev), outp=out)
+        np.testing.assert_allclose(out.to_numpy(), x_np * 3.0, rtol=1e-5, atol=1e-5)

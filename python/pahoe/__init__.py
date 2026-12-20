@@ -55,6 +55,7 @@ from .slang_rt import (
     PushField,
     Reflection,
     RuntimeCompileResult,
+    UserAttribute,
     compile_source_inprocess,
     is_inprocess_slang_available,
 )
@@ -134,6 +135,7 @@ __all__ = [
     "PushField",
     "Reflection",
     "RuntimeCompileResult",
+    "UserAttribute",
     "cache_dir",
     "clear_cache",
     "compile_slang",
