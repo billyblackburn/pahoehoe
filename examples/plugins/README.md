@@ -14,6 +14,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
 - [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
 - [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
+- [`sklearn_example.py`](sklearn_example.py) — GPU FFT features → NumPy handoff → native sklearn estimator
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load and HF loader note
@@ -33,6 +34,7 @@ pip install pahoehoe                 # numpy + Vulkan/Slang runtime
 pip install scipy torch pandas       # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
+pip install scikit-learn             # optional GPU prep -> NumPy -> sklearn handoff
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 ```
 
@@ -373,7 +375,51 @@ y.sum().backward()
 
 ---
 
-## scikit-learn-style preprocessing
+## scikit-learn
+
+Scikit-learn stays the ML entry point on CPU while `pahoehoe` handles the heavy array work on
+Vulkan. There are two tiers:
+
+### Today — GPU feature prep → NumPy → sklearn (recommended)
+
+**Stepping in for:** the CPU NumPy preprocessing step before `estimator.fit(...)` (FFT
+magnitudes, log scaling, or a fitted `FeaturePipeline`), while scikit-learn owns the estimator
+on CPU. Works with **every** scikit-learn estimator, not only the 22 tagged for Array API
+dispatch, and requires no `array_api_dispatch=True` or `SCIPY_ARRAY_API=1` flag.
+
+Requires `pip install scikit-learn` (plus `polars pyarrow` for the FeaturePipeline variant).
+
+```python
+import numpy as np
+import pahoe
+from sklearn.linear_model import Ridge
+
+x_gpu = pahoe.asarray(raw_signals, device=dev)       # (n_samples, seq_len) on Vulkan
+features_gpu = np.log1p(np.abs(np.fft.rfft(x_gpu, axis=1)))
+features = features_gpu.to_numpy()                  # explicit GPU -> NumPy handoff
+
+model = Ridge(alpha=0.1).fit(features, y)           # ordinary sklearn on CPU
+```
+
+Or hand off a fitted Arrow/GPU `FeaturePipeline` as a 2D NumPy matrix:
+
+```python
+from pahoe import features as feat
+
+pipe = feat.FeaturePipeline([
+    feat.NumericImputer(["mw"], strategy="mean", add_indicator=True),
+    feat.StandardScaler(["mw"]),
+    feat.TopKOneHot(["fuel"], k=2, include_other=True, drop_original=True),
+])
+pipe.fit(train_df, device=dev)
+X_train = pipe.transform(train_df, as_type="numpy", device=dev)  # 2D float64 NumPy
+X_test = pipe.transform(test_df, as_type="numpy", device=dev)
+```
+
+Runnable: [`sklearn_example.py`](sklearn_example.py) — GPU FFT/log feature prep followed by
+CPU `StandardScaler` + `Ridge`, verified against R².
+
+### `pahoe.features` — sklearn-style preprocessing without scikit-learn
 
 **Stepping in for:** `SimpleImputer(strategy="mean", add_indicator=True)`, `StandardScaler`,
 top-k `OneHotEncoder`-style category encoding, and `Pipeline` fit/transform usage. scikit-learn
@@ -395,6 +441,18 @@ transformed = pipe.transform(test_df, as_type="polars", device=dev)  # or "panda
 receipt_json = pipe.to_json()
 restored = feat.FeaturePipeline.from_json(receipt_json)
 ```
+
+Runnable: [`sklearn_style_example.py`](sklearn_style_example.py).
+
+### Native Array API dispatch — deferred
+
+Our Array API 2023.12 namespace now provides the small conformance layer
+(`__array_namespace__`, hashable module-like `__name__`, `__array_namespace_info__`,
+`asarray(copy=...)`, and safe Ellipsis slicing), so `sklearn.config_context(array_api_dispatch=True)`
+can discover the namespace. Full native dispatch is still deferred: only 22/182 sklearn
+estimators are tagged, and common paths need in-place mutation/boolean indexing, complete
+float64/int64 arithmetic, and `xp.linalg` (`svd`, `solve`, `diagonal`) for PCA/Ridge/covariance.
+Keep using the NumPy handoff above until GPU dense linalg is worth a dedicated core project.
 
 ---
 
