@@ -4,9 +4,13 @@
 
 These stay in ordinary NumPy / SciPy APIs; `pahoehoe` only supplies the GPU backend.
 
+- [`python_tooling.py`](python_tooling.py) — NumPy, PyArrow, Polars (`polars_expr` LazyFrame plugin), and DuckDB (`register_duckdb_udf` SQL UDF) working together on one `cf` pipeline (CI-tested).
 - [`quickstart.py`](quickstart.py) — `np.exp`, `np.cumsum`, `np.argsort`, `np.quantile`, `np.fft.rfft2` on `pahoe.Array` (NumPy-only, CI-tested).
 - [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
 - [`scipy_lbfgs_photonics.py`](scipy_lbfgs_photonics.py) — 2D Maxwell FDTD inverse beam splitter using `scipy.optimize.minimize`, `pahoe.scipy_objective`, and the reusable `pahoe.photonic_fdtd(...)` handle (requires optional SciPy).
+
+Full recipes for SciPy, Polars, DuckDB, PyArrow, pandas, PyTorch, scikit-learn-style preprocessing,
+ArviZ, GeoPandas/Lonboard, and IPython live in [`docs/plugins.md`](../docs/plugins.md).
 
 ## Custom kernels — no pluggable Python/Vulkan library
 

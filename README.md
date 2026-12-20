@@ -100,8 +100,51 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for a minimal standard
 `scipy.optimize.minimize` example, and
 [`examples/scipy_lbfgs_photonics.py`](examples/scipy_lbfgs_photonics.py) for standard SciPy
-`minimize` driving a Slang `[Differentiable]` FDTD adjoint. For custom fused kernels, use
-`pahoe.compile_kernel(...)` (see `llms.txt` / [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py)).
+`minimize` driving a Slang `[Differentiable]` FDTD adjoint.
+
+## Plugin cookbook — stay in your existing Python tooling
+
+Full copy-paste recipes for **NumPy, SciPy, Polars, DuckDB, PyArrow/GeoArrow, pandas, PyTorch,
+scikit-learn-style preprocessing, ArviZ, Jupyter/IPython, and HuggingFace `.safetensors`**:
+[`docs/plugins.md`](docs/plugins.md). Runnable verified plugins: [`examples/python_tooling.py`](examples/python_tooling.py).
+
+```python
+# Polars: inline GPU plugin expression inside a normal LazyFrame
+import polars as pl, pahoe
+from pahoe import arrow as pa_gpu, eda
+
+audit = (
+    plants.lazy()
+    .with_columns(
+        pa_gpu.polars_expr(
+            lambda g, c: eda.capacity_factor(g, c),
+            "gen_gwh", "cap_mw", return_dtype=pl.Float64, device=dev,
+        ).alias("capacity_factor")
+    )
+    .filter(pl.col("capacity_factor") > 1.0)
+    .collect()
+)
+```
+
+```python
+# DuckDB: register a GPU Arrow UDF, then call it from normal SQL
+import duckdb, pahoe
+from pahoe import arrow as pa_gpu, eda
+
+con = duckdb.connect()
+pa_gpu.register_duckdb_udf(
+    con, "gpu_cf", lambda g, c: eda.capacity_factor(g, c),
+    ["DOUBLE", "DOUBLE"], "DOUBLE", device=dev,
+)
+con.execute("SELECT plant, gpu_cf(gen_gwh, cap_mw) FROM plants").fetchall()
+```
+
+- **pandas:** `df["ratio"] = pahoe.arrow.pandas_apply(pahoe.arrow.div, df["a"], df["b"])`
+- **PyTorch:** `pahoe.torch.torch_rmsnorm_module(dim)` / `pahoe.torch_slang_op(fwd, bwd)`
+- **scikit-learn-style:** `pahoe.features.FeaturePipeline([...]).fit(train, device=dev).transform(test, as_type="polars")`
+- **ArviZ:** `pahoe.mcmc.sample_hmc("linear_regression", x=x, y=y).to_arviz()`
+
+For custom fused kernels, use `pahoe.compile_kernel(...)` (see `llms.txt` / [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py)).
 
 ## More Reactive marimo Apps & Examples
 

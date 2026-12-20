@@ -3,6 +3,7 @@
 > Bridge-first Slang + Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
 > Stay in the Python tools you already use (`scipy`, `torch`, `polars`, `duckdb`, `pandas`, `pyarrow`, `sklearn`, `arviz`) — offload only the hot inner kernels that benefit from the GPU.
 > Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
+> Full copy-paste recipes for every plugin (NumPy, SciPy, Polars, DuckDB, PyArrow, pandas, PyTorch, scikit-learn-style, ArviZ, GeoPandas/Lonboard, IPython): `docs/plugins.md`; runnable tooling demo: `examples/python_tooling.py`.
 
 ## Install & Agent CLI
 ```bash
