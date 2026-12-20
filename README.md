@@ -1,8 +1,8 @@
 # pahoehoe (`import pahoe`)
 
-**Write typed, differentiable GPU kernels in pure Slang and run them on any Vulkan GPU from Python — zero CUDA, zero PyTorch, zero `struct.pack`.**
+**The 1-dep (`numpy`) Vulkan + Slang GPU bridge for Python — stay in NumPy, SciPy, PyTorch, Polars, DuckDB, pandas, sklearn & ArviZ, and offload only the hot kernels that benefit from the GPU. Zero CUDA, zero LLVM, zero rewrite.**
 
-> *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json` so every edit closes the loop in seconds. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
+> *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
 | 2D Maxwell FDTD Inverse Silicon-Photonics Beam Splitter (`12.5×` optical power gain via Slang `bwd_diff`) |
 | :---: |
@@ -34,19 +34,24 @@
 | ![Zero-PyTorch Mini-Llama on Vulkan — Loss Curve and 4-Step Live Generation Progression](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/mini_llama.png) |
 | `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` (F32/F16/BF16) loading & checkpointing. |
 
-## Where `pahoehoe` sits
+## Where `pahoehoe` sits — the 1-dep bridge
 
-`pahoehoe` is a **bridge-first Vulkan + Slang GPU kernel layer** — keep using the Python tools you already know and offload only the hot inner kernels that actually benefit from the GPU (no full-stack GPU migration):
+`pahoehoe` isn't a framework replacement — you don't need to keep your whole app on the GPU. Keep calling the Python libraries you already know and plug in a pure-Slang Vulkan kernel only where GPU speed or `bwd_diff()` autodiff pays off:
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg" alt="pahoehoe architecture" width="540" />
 </p>
 
-Named after *pāhoehoe* — smooth, low-viscosity lava — it requires **only `numpy`** and plugs into your existing stack without replacing it:
-
-- **Pure Slang + C11 Vulkan (`shaders/`, `csrc/`):** generics, `[Differentiable]` `bwd_diff()`, in-process `libslang-compiler.so` reflection, SHA-256 `.spv` cache, and automatic `HOST_CACHED` DMA staging on discrete GPUs (zero-copy on APUs).
-- **Columnar & Geo (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`):** zero-copy Arrow C Data Interface, native 64-bit `float64`/`int64`, Kleene nulls, inline **DuckDB SQL UDFs**, **Polars `LazyFrame`** expressions, **GeoArrow / GeoParquet / Lonboard**, GPU Welford EDA + drift (`to_arrow()` / `to_polars()` / `to_pandas()`, pandas & `__arrow_c_stream__` ingestion), and sklearn-compatible leakage-safe `FeaturePipeline`.
-- **Tensors, Autodiff & MCMC (`pahoe.Array`, `nn`, `mini_llama`, `mcmc`):** Python Array API 2023.12, **DLPack** (`from_dlpack`), **`.safetensors`** I/O with zero-dependency **BF16/F16→float32** decoding, **`MiniLlama.save_safetensors()`/`load_safetensors()`** pickle-free checkpoints, and **`MiniLlama.from_hf_llama_safetensors()`** loading HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, transposes, tied embeddings) directly onto Vulkan — no PyTorch or `transformers`. Plus **`pahoe.torch_bridge`** (`torch_slang_op` + drop-in PyTorch `RMSNorm` / `LayerNorm` / `FusedAttention` modules & functional wrappers), **`pahoe.scipy_objective` / `minimize_slang`** (`scipy.optimize.minimize(..., method="L-BFGS-B", jac=True)`), **`pahoe.scipy_residuals` / `least_squares_slang`** (`scipy.optimize.least_squares`), **`pahoe.linear_operator`** (`scipy.sparse.linalg`: `cg`, `gmres`, `eigsh`), **`pahoe.ode_rhs` / `solve_ivp_slang`** (`scipy.integrate.solve_ivp`), tiled FlashAttention, pure-Slang `MiniLlama`, and parallel-chain GPU HMC with custom Slang `logp` (`pahoe.mcmc.sample_slang_hmc`) + **ArviZ** (`to_arviz()`).
+| Package you already use | Bridge in `pahoehoe` |
+| --- | --- |
+| **NumPy** | `__array_ufunc__` (`np.exp`, `np.add`, … float4 `Load4`/`Store4`), Array API 2023.12, DLPack |
+| **SciPy** | `minimize_slang` (`L-BFGS-B`), `least_squares_slang` (`trf`/`lm`), `linear_operator` (`cg`/`gmres`/`eigsh`), `solve_ivp_slang` (`RK45`/`BDF`) |
+| **PyTorch** | `torch_slang_op` (`autograd.Function` via `bwd_diff`), drop-in `RMSNorm`/`LayerNorm`/`FusedAttention` modules & functional layers |
+| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `eda` `.to_arrow()`/`.to_polars()`/`.to_pandas()` + `__arrow_c_stream__` |
+| **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
+| **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
+| **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer` |
+| **HuggingFace** | Zero-dep `.safetensors` (F32/F16/BF16) + `MiniLlama.from_hf_llama_safetensors()` (GQA, tied embeddings) |
 
 ## Quickstart
 
