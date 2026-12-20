@@ -2,25 +2,7 @@
 
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _pkg_version
-
-from . import (
-    array,
-    arrow,
-    bench,
-    cache,
-    eda,
-    features,
-    fft,
-    mcmc,
-    mini_llama,
-    nn,
-    runtime,
-    slang_rt,
-    testing,
-    torch_bridge,
-)
+from . import array, cache, runtime, slang_rt
 from .array import (
     Array,
     arange,
@@ -33,23 +15,8 @@ from .array import (
     ones,
     zeros,
 )
-from .bench import gpu_slug, save_benchmark_json, time_ms, time_stats_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
 from .runtime import Buffer, Device, DeviceInfo, Kernel, compile_kernel, sync_all_devices
-from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
-from .scipy_bridge import (
-    ScipyObjective,
-    SlangLinearOperator,
-    SlangOdeRhs,
-    SlangResiduals,
-    least_squares_slang,
-    linear_operator,
-    minimize_slang,
-    ode_rhs,
-    scipy_objective,
-    scipy_residuals,
-    solve_ivp_slang,
-)
 from .slang_rt import (
     BufferBinding,
     PushField,
@@ -59,24 +26,94 @@ from .slang_rt import (
     compile_source_inprocess,
     is_inprocess_slang_available,
 )
-from .torch_bridge import torch_slang_op
 
-try:
-    __version__ = _pkg_version("pahoehoe")
-except PackageNotFoundError:
-    __version__ = "0.1.2"
+_LAZY_SUBMODULES = frozenset(
+    {
+        "arrow",
+        "bench",
+        "eda",
+        "editor",
+        "features",
+        "fft",
+        "magic",
+        "mcmc",
+        "mini_llama",
+        "nn",
+        "safetensors",
+        "scipy",
+        "scipy_bridge",
+        "testing",
+        "torch",
+        "torch_bridge",
+    }
+)
+
+_LAZY_SYMBOLS = {
+    # Benchmarking
+    "gpu_slug": ("bench", "gpu_slug"),
+    "save_benchmark_json": ("bench", "save_benchmark_json"),
+    "time_ms": ("bench", "time_ms"),
+    "time_stats_ms": ("bench", "time_stats_ms"),
+    # Safetensors I/O
+    "load_safetensors": ("safetensors", "load_safetensors"),
+    "read_safetensors_metadata": ("safetensors", "read_safetensors_metadata"),
+    "save_safetensors": ("safetensors", "save_safetensors"),
+    # SciPy protocol bridges
+    "ScipyObjective": ("scipy_bridge", "ScipyObjective"),
+    "SlangLinearOperator": ("scipy_bridge", "SlangLinearOperator"),
+    "SlangOdeRhs": ("scipy_bridge", "SlangOdeRhs"),
+    "SlangResiduals": ("scipy_bridge", "SlangResiduals"),
+    "least_squares_slang": ("scipy_bridge", "least_squares_slang"),
+    "linear_operator": ("scipy_bridge", "linear_operator"),
+    "minimize_slang": ("scipy_bridge", "minimize_slang"),
+    "ode_rhs": ("scipy_bridge", "ode_rhs"),
+    "scipy_objective": ("scipy_bridge", "scipy_objective"),
+    "scipy_residuals": ("scipy_bridge", "scipy_residuals"),
+    "solve_ivp_slang": ("scipy_bridge", "solve_ivp_slang"),
+    # PyTorch protocol bridge
+    "torch_slang_op": ("torch_bridge", "torch_slang_op"),
+    # Live editor helpers
+    "DEFAULT_LIVE_SHADER": ("editor", "DEFAULT_LIVE_SHADER"),
+    "SHADER_PRESETS": ("editor", "SHADER_PRESETS"),
+    "live_editor": ("editor", "live_editor"),
+    "parse_slider_hints": ("editor", "parse_slider_hints"),
+    "render_shader_rgba": ("editor", "render_shader_rgba"),
+}
 
 
 def __getattr__(name: str):
-    """Lazy access to optional notebook editor helpers and flat array/nn aliases."""
-    if name in ("DEFAULT_LIVE_SHADER", "SHADER_PRESETS", "live_editor", "parse_slider_hints", "render_shader_rgba"):
-        from . import editor
-        return getattr(editor, name)
-    if hasattr(nn, name):
-        return getattr(nn, name)
+    """Lazily resolve optional submodules, bridge symbols, and flat aliases (PEP 562)."""
+    if name == "__version__":
+        try:
+            from importlib.metadata import PackageNotFoundError
+            from importlib.metadata import version as _pkg_version
+            value = _pkg_version("pahoehoe")
+        except PackageNotFoundError:
+            value = "0.1.2"
+        globals()["__version__"] = value
+        return value
+    if name in _LAZY_SUBMODULES:
+        from importlib import import_module
+        value = import_module(f".{name}", __name__)
+        globals()[name] = value
+        return value
+    if name in _LAZY_SYMBOLS:
+        module_name, attr = _LAZY_SYMBOLS[name]
+        from importlib import import_module
+        value = getattr(import_module(f".{module_name}", __name__), attr)
+        globals()[name] = value
+        return value
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    # Flat aliases: nn helpers (pahoe.softmax, pahoe.rmsnorm) and array helpers (pahoe.sum, ...).
+    from . import nn as _nn
+    if hasattr(_nn, name):
+        value = getattr(_nn, name)
+        globals()[name] = value
+        return value
     if hasattr(array, name):
         return getattr(array, name)
-    raise AttributeError(f"module 'pahoe' has no attribute {name!r}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
@@ -94,8 +131,10 @@ __all__ = [
     "mini_llama",
     "nn",
     "runtime",
+    "scipy",
     "slang_rt",
     "testing",
+    "torch",
     "torch_bridge",
     # Core runtime
     "Buffer",
