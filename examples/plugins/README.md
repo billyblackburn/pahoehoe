@@ -5,6 +5,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
 - [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
+- [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
@@ -35,6 +36,7 @@ pip install scipy torch pandas       # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
 pip install scikit-learn             # optional GPU prep -> NumPy -> sklearn handoff
+pip install xarray scipy             # optional labeled arrays + NetCDF I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 ```
 
@@ -148,6 +150,47 @@ Shortcut wrappers `pahoe.minimize_slang`, `pahoe.least_squares_slang`, and
 
 Run [`../scipy_quickstart.py`](../scipy_quickstart.py) or
 [`../scipy_lbfgs_photonics.py`](../scipy_lbfgs_photonics.py) for complete scripts.
+
+---
+
+## Xarray
+
+**Stepping in for:** NumPy-backed `xr.DataArray` compute — labeled arithmetic, reductions, and
+`xr.apply_ufunc` kernels such as FFTs. Xarray keeps dims, coordinates, alignment, and
+NetCDF/Zarr I/O; `DataArray.data` stays a `pahoe.Array` while GPU ops run on Vulkan, crossing to
+host only at `.values` / `.to_numpy()` and file-I/O boundaries.
+
+Requires `pip install xarray scipy` (`scipy` supplies a NetCDF backend; `netCDF4` / `h5netcdf`
+also work, and Zarr needs `zarr`).
+
+```python
+import numpy as np
+import pahoe
+import xarray as xr
+
+da = xr.DataArray(
+    pahoe.asarray(temp_np, device=dev),
+    dims=("time", "lat", "lon"),
+    coords={"time": times, "lat": lats, "lon": lons},
+)
+anomaly = da - da.mean(dim="time")          # labeled reduction/broadcast on Vulkan
+assert isinstance(anomaly.data, pahoe.Array)
+
+spectrum = xr.apply_ufunc(
+    lambda block: np.fft.rfft(block, axis=-1),  # runs on Vulkan pahoe.Array
+    da,
+    input_core_dims=[["lon"]],
+    output_core_dims=[["freq"]],
+    dask="forbidden",
+    output_dtypes=[np.complex64],
+).assign_coords(freq=np.fft.rfftfreq(len(lons), d=5.0))
+
+da.to_dataset(name="temperature").to_netcdf("temperature.nc")  # coords + dims preserved
+```
+
+The runnable [`xarray_example.py`](xarray_example.py) covers labeled mean/anomaly arithmetic,
+`xr.apply_ufunc` with `pahoe.tanh`, GPU FFT along a named dimension, and a NetCDF write/read
+verification.
 
 ---
 
