@@ -120,11 +120,8 @@ class DatasetProfile:
     def to_json(self, *, indent: int = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent, allow_nan=False)
 
-    def to_arrow(self) -> Any:
-        """Export per-column summary table as a PyArrow Table."""
-        import pyarrow as pa
-
-        rows = []
+    def _summary_rows(self) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
         for c in self.columns.values():
             rows.append({
                 "name": c.name,
@@ -140,7 +137,37 @@ class DatasetProfile:
                 "distinct_count": c.distinct_count,
                 "warnings": "; ".join(c.warnings),
             })
-        return pa.Table.from_pylist(rows)
+        return rows
+
+    def to_arrow(self) -> Any:
+        """Export per-column summary table as a PyArrow Table."""
+        try:
+            import pyarrow as pa
+        except ImportError as exc:
+            raise ImportError(
+                "to_arrow() requires optional dependency 'pyarrow'. Install with: pip install pyarrow"
+            ) from exc
+        return pa.Table.from_pylist(self._summary_rows())
+
+    def to_polars(self) -> Any:
+        """Export per-column summary table as a Polars DataFrame."""
+        try:
+            import polars as pl
+        except ImportError as exc:
+            raise ImportError(
+                "to_polars() requires optional dependency 'polars'. Install with: pip install polars"
+            ) from exc
+        return pl.DataFrame(self._summary_rows())
+
+    def to_pandas(self) -> Any:
+        """Export per-column summary table as a pandas DataFrame."""
+        try:
+            import pandas as pd
+        except ImportError as exc:
+            raise ImportError(
+                "to_pandas() requires optional dependency 'pandas'. Install with: pip install pandas"
+            ) from exc
+        return pd.DataFrame(self._summary_rows())
 
     def to_markdown(self) -> str:
         r = self.receipt
@@ -220,6 +247,62 @@ class DriftReport:
 
     def to_json(self, *, indent: int = 2) -> str:
         return json.dumps(self.to_dict(), indent=indent, allow_nan=False)
+
+    def _alert_rows(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "severity": a.severity,
+                "column": a.column,
+                "kind": a.kind,
+                "metric": a.metric if (a.metric is not None and math.isfinite(a.metric)) else None,
+                "message": a.message,
+            }
+            for a in self.alerts
+        ]
+
+    def to_arrow(self) -> Any:
+        """Export drift alerts as a typed PyArrow Table (even when 0 alerts)."""
+        try:
+            import pyarrow as pa
+        except ImportError as exc:
+            raise ImportError(
+                "to_arrow() requires optional dependency 'pyarrow'. Install with: pip install pyarrow"
+            ) from exc
+        schema = pa.schema([
+            ("severity", pa.string()),
+            ("column", pa.string()),
+            ("kind", pa.string()),
+            ("metric", pa.float64()),
+            ("message", pa.string()),
+        ])
+        return pa.Table.from_pylist(self._alert_rows(), schema=schema)
+
+    def to_polars(self) -> Any:
+        """Export drift alerts as a typed Polars DataFrame (even when 0 alerts)."""
+        try:
+            import polars as pl
+        except ImportError as exc:
+            raise ImportError(
+                "to_polars() requires optional dependency 'polars'. Install with: pip install polars"
+            ) from exc
+        schema = {
+            "severity": pl.String,
+            "column": pl.String,
+            "kind": pl.String,
+            "metric": pl.Float64,
+            "message": pl.String,
+        }
+        return pl.DataFrame(self._alert_rows(), schema=schema)
+
+    def to_pandas(self) -> Any:
+        """Export drift alerts as a pandas DataFrame (with fixed columns even when 0 alerts)."""
+        try:
+            import pandas as pd
+        except ImportError as exc:
+            raise ImportError(
+                "to_pandas() requires optional dependency 'pandas'. Install with: pip install pandas"
+            ) from exc
+        return pd.DataFrame(self._alert_rows(), columns=["severity", "column", "kind", "metric", "message"])
 
     def to_markdown(self) -> str:
         status = "PASS" if self.passed else "DRIFT DETECTED"

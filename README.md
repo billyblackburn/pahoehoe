@@ -45,7 +45,7 @@
 Named after *pāhoehoe* — smooth, low-viscosity lava — it requires **only `numpy`** and plugs into your existing stack without replacing it:
 
 - **Pure Slang + C11 Vulkan (`shaders/`, `csrc/`):** generics, `[Differentiable]` `bwd_diff()`, in-process `libslang-compiler.so` reflection, SHA-256 `.spv` cache, and automatic `HOST_CACHED` DMA staging on discrete GPUs (zero-copy on APUs).
-- **Columnar & Geo (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`):** zero-copy Arrow C Data Interface, native 64-bit `float64`/`int64`, Kleene nulls, inline **DuckDB SQL UDFs**, **Polars `LazyFrame`** expressions, **GeoArrow / GeoParquet / Lonboard**, GPU Welford EDA + drift, and sklearn-compatible leakage-safe `FeaturePipeline`.
+- **Columnar & Geo (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`):** zero-copy Arrow C Data Interface, native 64-bit `float64`/`int64`, Kleene nulls, inline **DuckDB SQL UDFs**, **Polars `LazyFrame`** expressions, **GeoArrow / GeoParquet / Lonboard**, GPU Welford EDA + drift (`to_arrow()` / `to_polars()` / `to_pandas()`, pandas & `__arrow_c_stream__` ingestion), and sklearn-compatible leakage-safe `FeaturePipeline`.
 - **Tensors, Autodiff & MCMC (`pahoe.Array`, `nn`, `mini_llama`, `mcmc`):** Python Array API 2023.12, **DLPack** (`from_dlpack`), **`.safetensors`** I/O with zero-dependency **BF16/F16→float32** decoding, **`MiniLlama.save_safetensors()`/`load_safetensors()`** pickle-free checkpoints, and **`MiniLlama.from_hf_llama_safetensors()`** loading HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, transposes, tied embeddings) directly onto Vulkan — no PyTorch or `transformers`. Plus **`pahoe.torch_bridge`** (`torch_slang_op` + drop-in PyTorch `RMSNorm` / `LayerNorm` / `FusedAttention` modules & functional wrappers), **`pahoe.scipy_objective` / `minimize_slang`** (`scipy.optimize.minimize(..., method="L-BFGS-B", jac=True)`), **`pahoe.scipy_residuals` / `least_squares_slang`** (`scipy.optimize.least_squares`), **`pahoe.linear_operator`** (`scipy.sparse.linalg`: `cg`, `gmres`, `eigsh`), **`pahoe.ode_rhs` / `solve_ivp_slang`** (`scipy.integrate.solve_ivp`), tiled FlashAttention, pure-Slang `MiniLlama`, and parallel-chain GPU HMC with custom Slang `logp` (`pahoe.mcmc.sample_slang_hmc`) + **ArviZ** (`to_arviz()`).
 
 ## Quickstart
@@ -61,7 +61,7 @@ From source (with `pixi` toolchain):
 
 ```bash
 pixi install && pixi run build && pixi run install-editable
-pixi run test-vvl              # Full 91-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
+pixi run test-vvl              # Full 92-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
 
@@ -106,7 +106,7 @@ pahoehoe/
 ├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 91 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 92 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 

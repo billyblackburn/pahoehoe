@@ -182,3 +182,94 @@ def test_eda_drift_compare_detects_schema_crs_null_and_distribution_shifts(devic
     j = json.loads(rep.to_json())
     assert j["passed"] is False
     assert "DRIFT DETECTED" in rep.to_markdown()
+
+
+def test_eda_dataframe_bridges_polars_pandas_arrow_and_stream(device, monkeypatch):
+    """Verify to_arrow/to_polars/to_pandas exports and pandas/__arrow_c_stream__ ingestion."""
+    import sys
+    import types
+
+    base_df = pl.DataFrame({"x": [1.0, 2.0, 3.0, 4.0], "y": [10.0, 20.0, 30.0, 40.0]})
+    cand_df = pl.DataFrame({"x": [100.0, 110.0, 120.0, 130.0], "z": [1, 2, 3, 4]})
+
+    prof = eda.profile(base_df, device=device)
+    drift = eda.compare(base_df, cand_df, device=device)
+    clean_drift = eda.compare(base_df, base_df, device=device)
+
+    expected_drift_cols = ["severity", "column", "kind", "metric", "message"]
+
+    # PyArrow Table exports (non-empty and typed 0-row clean drift)
+    p_pa = prof.to_arrow()
+    assert p_pa.num_rows == 2 and "name" in p_pa.column_names and "mean" in p_pa.column_names
+    d_pa = drift.to_arrow()
+    assert d_pa.num_rows == len(drift.alerts) and d_pa.column_names == expected_drift_cols
+    c_pa = clean_drift.to_arrow()
+    assert c_pa.num_rows == 0 and c_pa.column_names == expected_drift_cols
+
+    # Polars DataFrame exports (real Polars)
+    p_pl = prof.to_polars()
+    assert isinstance(p_pl, pl.DataFrame) and p_pl.height == 2
+    assert p_pl["name"].to_list() == ["x", "y"]
+    d_pl = drift.to_polars()
+    assert isinstance(d_pl, pl.DataFrame) and d_pl.height == len(drift.alerts) and d_pl.columns == expected_drift_cols
+    c_pl = clean_drift.to_polars()
+    assert isinstance(c_pl, pl.DataFrame) and c_pl.height == 0 and c_pl.columns == expected_drift_cols
+
+    # Generic __arrow_c_stream__ tabular producer ingestion
+    tbl = base_df.to_arrow()
+
+    class _StreamWrapper:
+        def __arrow_c_stream__(self, requested_schema=None):
+            return tbl.__arrow_c_stream__(requested_schema=requested_schema)
+
+    p_stream = eda.profile(_StreamWrapper(), device=device)
+    assert p_stream.columns["x"].mean == prof.columns["x"].mean
+    assert p_stream.columns["y"].mean == prof.columns["y"].mean
+
+    # Missing pandas -> actionable ImportError
+    monkeypatch.setitem(sys.modules, "pandas", None)
+    with pytest.raises(ImportError, match="pip install pandas"):
+        prof.to_pandas()
+    with pytest.raises(ImportError, match="pip install pandas"):
+        drift.to_pandas()
+
+    # pandas.DataFrame ingestion (with pandas absent so fallback numpy path is exercised)
+    class _FakeSeries:
+        def __init__(self, vals):
+            self._vals = np.asarray(vals)
+
+        def to_numpy(self):
+            return self._vals
+
+    _FakePandasDF = type(
+        "DataFrame",
+        (),
+        {
+            "__module__": "pandas.core.frame",
+            "__init__": lambda self, cols: setattr(self, "_cols", cols) or setattr(self, "columns", list(cols.keys())),
+            "__getitem__": lambda self, key: self._cols[key],
+        },
+    )
+    fake_pdf = _FakePandasDF({"x": _FakeSeries([1.0, 2.0, 3.0, 4.0]), "y": _FakeSeries([10.0, 20.0, 30.0, 40.0])})
+    p_pd_in = eda.profile(fake_pdf, device=device)
+    assert p_pd_in.receipt.source_kind == "pandas.DataFrame"
+    assert p_pd_in.columns["x"].mean == prof.columns["x"].mean
+    assert p_pd_in.columns["y"].mean == prof.columns["y"].mean
+
+    # to_pandas() export contract via lightweight stub
+    captured = []
+    fake_pd = types.ModuleType("pandas")
+
+    def _fake_df(rows, columns=None):
+        captured.append((rows, columns))
+        return {"rows": rows, "columns": columns}
+
+    fake_pd.DataFrame = _fake_df
+    monkeypatch.setitem(sys.modules, "pandas", fake_pd)
+
+    out_prof_pd = prof.to_pandas()
+    assert len(out_prof_pd["rows"]) == 2
+    out_drift_pd = drift.to_pandas()
+    assert len(out_drift_pd["rows"]) == len(drift.alerts) and out_drift_pd["columns"] == expected_drift_cols
+    out_clean_pd = clean_drift.to_pandas()
+    assert out_clean_pd["rows"] == [] and out_clean_pd["columns"] == expected_drift_cols

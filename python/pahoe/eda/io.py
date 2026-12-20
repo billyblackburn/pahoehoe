@@ -74,7 +74,33 @@ def ingest_table(data: Any, *, device: Optional[Device] = None) -> Tuple[List[Tu
             cols.append((fld.name, col))
         return cols, f"pyarrow.{cls_name}"
 
-    # 5. Mapping of column_name -> Column / Arrow array / NumPy array
+    # 5. pandas DataFrame (zero hard dep; prefer Arrow conversion when available)
+    if cls_mod.startswith("pandas") and (
+        cls_name == "DataFrame" or (hasattr(data, "columns") and hasattr(data, "__getitem__"))
+    ):
+        try:
+            import pyarrow as pa
+
+            pa_tbl = pa.Table.from_pandas(data, preserve_index=False)
+            cols, _ = ingest_table(pa_tbl, device=device)
+            return cols, "pandas.DataFrame"
+        except (ImportError, TypeError, AttributeError):
+            cols = []
+            for name in data.columns:
+                col_obj = data[name]
+                arr = np.asarray(col_obj.to_numpy() if hasattr(col_obj, "to_numpy") else col_obj)
+                cols.append((str(name), Column.from_numpy(arr, name=str(name), device=device)))
+            return cols, "pandas.DataFrame"
+
+    # 6. Generic Arrow C Stream tabular producer (__arrow_c_stream__)
+    if hasattr(data, "__arrow_c_stream__"):
+        import pyarrow as pa
+
+        pa_tbl = pa.table(data)
+        cols, _ = ingest_table(pa_tbl, device=device)
+        return cols, f"{cls_mod}.{cls_name}"
+
+    # 7. Mapping of column_name -> Column / Arrow array / NumPy array
     if isinstance(data, Mapping):
         cols = []
         for name, val in data.items():
@@ -101,5 +127,6 @@ def ingest_table(data: Any, *, device: Optional[Device] = None) -> Tuple[List[Tu
 
     raise TypeError(
         f"Unsupported tabular input of type {cls_mod}.{cls_name}. "
-        f"Pass a Polars DataFrame/LazyFrame, PyArrow Table, DuckDB Relation, or dict of Columns."
+        f"Pass a Polars DataFrame/LazyFrame, pandas DataFrame, PyArrow Table, DuckDB Relation, "
+        f"__arrow_c_stream__ producer, or dict of Columns."
     )
