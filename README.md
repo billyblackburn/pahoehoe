@@ -37,7 +37,7 @@
 | **NumPy** | `__array_ufunc__` / `__array_function__` (`np.exp`, `np.fft.*`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted`, …), Array API 2023.12, DLPack |
 | **SciPy** | `pahoe.scipy_objective` → `scipy.optimize.minimize` (`L-BFGS-B`), `pahoe.scipy_residuals` → `least_squares`, `pahoe.linear_operator` → `scipy.sparse.linalg` (`cg`, `gmres`, `eigsh`), `pahoe.ode_rhs` → `solve_ivp`, `pahoe.fft.scipy_backend()` → `scipy.fft` (plus `pahoe.minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts) |
 | **PyTorch** | `torch_slang_op` (`autograd.Function` via `bwd_diff`), drop-in `RMSNorm`/`LayerNorm`/`FusedAttention` modules & functional layers |
-| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply`, `eda` `.to_arrow()`/`.to_polars()`/`.to_pandas()` + `__arrow_c_stream__` |
+| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply`, GeoArrow/GeoParquet; EDA stays in Polars/DuckDB over Parquet |
 | **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
 | **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
@@ -102,14 +102,13 @@ handoff/preprocessing, ArviZ, Jupyter/IPython, marimo, and HuggingFace `.safeten
 
 Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`):
 
-- **Power Plants EDA** (`pixi run app-eda`, [`apps/power_plants_eda.py`](apps/power_plants_eda.py)) — Polars/Parquet profiling, era drift (PSI), native capacity-factor audit, DuckDB SQL, and `pahoe.features` GPU preprocessing.
 - **Live Slang Studio** (`pixi run app-slang`, [`apps/slang_studio.py`](apps/slang_studio.py)) — 60 FPS interactive shader editor with auto-reflected UI sliders and live SPIR-V hot-reload.
 
 CI-tested headless scripts live in [`examples/`](examples/):
 
-- **Existing-library drop-ins:** `quickstart.py` (plain NumPy ufuncs / `np.fft` / sort / scan / quantile), `scipy_quickstart.py` (standard `scipy.optimize.minimize` + Slang `bwd_diff`), `eda_power_plants.py` (Polars/Parquet EDA, drift, capacity factor + DuckDB SQL).
+- **Existing-library drop-ins:** `quickstart.py` (plain NumPy ufuncs / `np.fft` / sort / scan / quantile), `scipy_quickstart.py` (standard `scipy.optimize.minimize` + Slang `bwd_diff`).
 
-**Out of scope — leave domain runtimes and solvers upstream:** photonics FDTD/inverse design belongs to FDTDX/Tidy3D/Meep; Llama training/inference belongs to PyTorch/Transformers, llama.cpp, or ExecuTorch; custom shader tooling belongs to Slang/SlangPy. `pahoehoe` stays lean and bridge-first; remaining kernel workloads (`pahoe.mini_llama`, `pahoe.photonic_fdtd`) are internal reference tests, not competing replacement APIs.
+**Out of scope — leave domain runtimes and solvers upstream:** photonics FDTD/inverse design belongs to FDTDX/Tidy3D/Meep; Llama training/inference belongs to PyTorch/Transformers, llama.cpp, or ExecuTorch; EDA belongs to Polars/DuckDB over Parquet; custom shader tooling belongs to Slang/SlangPy. `pahoehoe` stays lean and bridge-first; remaining kernel workloads (`pahoe.mini_llama`, `pahoe.photonic_fdtd`, `pahoe.eda`) are internal reference tests/optional CLI helpers, not competing replacement APIs.
 
 <details>
 <summary>Repository layout & environment variables</summary>
@@ -119,7 +118,7 @@ pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
 ├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, features/, safetensors, gguf, scipy_bridge, torch_bridge
-├── apps/         # 6 reactive marimo apps (runnable as scripts or web apps)
+├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/        # 139 pytest VVL tests (RADV, Blackwell, Lavapipe)

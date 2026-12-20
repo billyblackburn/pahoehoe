@@ -96,10 +96,7 @@ lf.with_columns(pa_gpu.polars_expr(gpu_fn, "a", "b", return_dtype=pl.Float64).al
 res = pahoe.mcmc.sample_slang_hmc(logp_src, ["mu", "sigma"], data=obs, n_chains=256, n_draws=160)
 idata = res.to_arviz()
 
-# 5. EDA stays in Polars/DuckDB over Parquet (see examples/eda_power_plants.py);
-#    optional custom GPU helpers accept Polars/pandas/PyArrow/DuckDB/__arrow_c_stream__:
-prof = pahoe.eda.profile(df)
-drift_df = pahoe.eda.compare(base_df, cur_df).to_polars()
+# 5. EDA stays in Polars/DuckDB over Parquet (out of scope for pahoehoe)
 
 # 6. Zero-dependency checkpoint format I/O (.safetensors / GGUF v2-v3)
 path = pahoe.save_safetensors({"weight": w_gpu}, "model.safetensors", metadata={"format": "pt"})
@@ -114,7 +111,6 @@ dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> fl
 - `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`, `isdtype`, `astype`, `result_type`, `finfo`, `iinfo`) + DLPack (`__dlpack__`, `pahoe.from_dlpack`), `float32`/`int32`/`bool`
 - `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention` (tiled online-softmax, zero NxM VRAM)
 - `pahoe.arrow` — Zero-copy Arrow C Data Interface GPU `Column`, Kleene 3-valued logic, `register_duckdb_udf`, `polars_expr`, `polars_batch_fn`, `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`
-- `pahoe.eda` — `profile(df)` (GPU Welford stats, histograms, GeoArrow bbox/CRS, SHA-256 receipts), `compare(base, cur)` (PSI/drift), and `capacity_factor(generation_col, capacity_col)` (GPU-derived Arrow Column); ingests Polars, pandas, PyArrow, DuckDB, and `__arrow_c_stream__`, exports via `.to_arrow()` / `.to_polars()` / `.to_pandas()`
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
 - `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
 - `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0) — format I/O only; use PyTorch/Transformers/llama.cpp/ExecuTorch for full LLM runtimes
@@ -122,5 +118,5 @@ dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> fl
 - `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
 - `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
-- Reference-only workloads (internal tests, not recommended replacement APIs): `pahoe.mini_llama` (use PyTorch/Transformers/llama.cpp/ExecuTorch) and `pahoe.photonic_fdtd` (use FDTDX/Tidy3D/Meep)
-- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `power_plants_map.py`, `power_plants_eda.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`
+- Reference-only workloads (internal tests/optional CLI helpers, not recommended replacement APIs): `pahoe.mini_llama` (use PyTorch/Transformers/llama.cpp/ExecuTorch), `pahoe.photonic_fdtd` (use FDTDX/Tidy3D/Meep), and `pahoe.eda` (use Polars/DuckDB over Parquet)
+- `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `power_plants_map.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`

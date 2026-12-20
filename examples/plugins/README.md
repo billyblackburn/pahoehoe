@@ -7,7 +7,6 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
-- [`../eda_power_plants.py`](../eda_power_plants.py) — real-world Polars/Parquet EDA, drift, and native capacity-factor audit + DuckDB SQL
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
 - [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
@@ -209,7 +208,6 @@ Requires `pip install polars` (plus `pyarrow` for the Arrow C Data handoff).
 import polars as pl
 import pahoe
 from pahoe import arrow as pa_gpu
-from pahoe import eda
 
 df = pl.DataFrame({
     "name": ["a", "b", "c"],
@@ -245,19 +243,13 @@ lf.with_columns(
 # Column-level handoff Polars <-> GPU Arrow Column
 col = pa_gpu.Column.from_arrow(df["x"], device=dev)
 series = col.to_polars("x")
-
-# Optional custom GPU EDA/drift helpers (Polars handles EDA natively; prefer
-# native lazy expressions/Parquet as in ../eda_power_plants.py unless a kernel is hot)
-prof = eda.profile(df, device=dev)
-drift = eda.compare(base_df, cur_df, device=dev)
-drift_polars = drift.to_polars()
 ```
 
 Your Polars query planner, joins, filters, and I/O stay in Polars; only the columns passed to
 `polars_expr` / `polars_batch_fn` run on Vulkan. Polars' native
-`collect(engine="gpu")` engine is CUDA/ROCm only (cuDF/hipDF), not Vulkan. Real-world EDA
-(profiling, drift/PSI, capacity-factor derived columns over Parquet) should stay in Polars/DuckDB;
-see [`../eda_power_plants.py`](../eda_power_plants.py).
+`collect(engine="gpu")` engine is CUDA/ROCm only (cuDF/hipDF), not Vulkan. EDA workflows
+(profiling, drift/PSI, derived capacity-factor columns, Parquet I/O) stay in Polars/DuckDB;
+`pahoe.eda` remains an optional internal reference helper, not a recommended EDA path.
 
 ---
 
@@ -273,7 +265,6 @@ Requires `pip install duckdb` plus `pyarrow`.
 import duckdb
 import pahoe
 from pahoe import arrow as pa_gpu
-from pahoe import eda
 
 con = duckdb.connect()
 pa_gpu.register_duckdb_udf(
@@ -299,7 +290,6 @@ rows = con.execute("""
 
 NULLs flow through DuckDB's Arrow UDF path into GPU validity bitmaps, so SQL NULL semantics are
 preserved. The same pattern works with any `Column -> Column` function.
-`pahoe.eda.profile()` also accepts a DuckDB relation directly.
 
 ---
 
@@ -391,7 +381,6 @@ col = pa_gpu.Column.from_pandas(df["ratio"], device=dev)
 series = col.to_pandas(name="ratio")
 ```
 
-`pahoe.eda.profile(df)` / `compare(...)` accept pandas DataFrames and export `.to_pandas()`;
 `FeaturePipeline.transform(..., as_type="pandas")` returns a pandas DataFrame.
 
 ---
@@ -585,7 +574,7 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
 - **PyTorch** and **SciPy** GPU calls require those optional packages to be installed; without
   them the corresponding bridge functions raise an actionable `ImportError`.
 - **Out-of-scope domain runtimes** are left to upstream tools: use FDTDX/Tidy3D/Meep for
-  photonics FDTD and PyTorch/Transformers, llama.cpp, or ExecuTorch for LLM training/inference.
-  EDA workflows stay in Polars/DuckDB over Parquet unless a specific kernel earns GPU offload
-  through `pahoe.arrow`. `pahoe.mini_llama` and `pahoe.photonic_fdtd` remain internal reference
-  workloads for kernel/bridge tests, not recommended replacement APIs.
+  photonics FDTD, PyTorch/Transformers, llama.cpp, or ExecuTorch for LLM training/inference,
+  and Polars/DuckDB over Parquet for EDA. `pahoe.mini_llama`, `pahoe.photonic_fdtd`, and
+  `pahoe.eda` remain internal reference workloads for kernel/bridge tests, not recommended
+  replacement APIs.

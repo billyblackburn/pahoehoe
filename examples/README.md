@@ -7,7 +7,6 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`python_tooling.py`](python_tooling.py) — NumPy, PyArrow, Polars (`polars_expr` LazyFrame plugin), and DuckDB (`register_duckdb_udf` SQL UDF) working together on one simple NULL-preserving `x / y` ratio example (CI-tested).
 - [`quickstart.py`](quickstart.py) — `np.exp`, `np.cumsum`, `np.argsort`, `np.quantile`, `np.fft.rfft2` on `pahoe.Array` (NumPy-only, CI-tested).
 - [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
-- [`eda_power_plants.py`](eda_power_plants.py) — real-world WRI Global Power Plant EDA kept fully in Polars/Parquet + DuckDB: lazy Parquet scans, null-aware profiles/drift with PSI, native Polars capacity-factor expressions written to Parquet, and DuckDB SQL.
 
 Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) (guide:
 [`plugins/README.md`](plugins/README.md)): NumPy, SciPy, Xarray, Polars, DuckDB,
@@ -24,5 +23,5 @@ them where useful:
 |---|---|
 | Photonics FDTD / inverse design | FDTDX, BeamZ, TorchFDTD, Meep, Ceviche, Tidy3D |
 | Transformer training / LLM inference | PyTorch + Transformers/PEFT, ExecuTorch (`.pte` + Vulkan delegate), llama.cpp; Hierarchos-Native |
-| Dataframe EDA | Polars + Parquet, DuckDB (or cuDF/hipDF for CUDA/ROCm-native GPU engines) |
+| Dataframe EDA | Polars + Parquet, DuckDB (or cuDF/hipDF for CUDA/ROCm-native GPU engines; `pahoe.eda` is reference-only) |
 | Custom shader authoring | Slang / SlangPy and native graphics/compute toolchains |
