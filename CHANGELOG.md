@@ -2,6 +2,15 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [Unreleased]
+
+### Added
+- **SciPy GPU bridges (`python/pahoe/scipy_bridge.py`, `examples/scipy_lbfgs_photonics.py`):** zero-dep bridges letting SciPy drive Vulkan/Slang inner kernels directly — `scipy_objective`/`minimize_slang` (`scipy.optimize.minimize`, verified `4,081×` Maxwell FDTD gain in 8 `L-BFGS-B` iters / `0.35 s`), `scipy_residuals`/`least_squares_slang` (`scipy.optimize.least_squares` with `fwd_diff` Jacobians), `linear_operator` (`scipy.sparse.linalg`: `cg`/`gmres`/`eigsh`), and `ode_rhs`/`solve_ivp_slang` (`scipy.integrate.solve_ivp`).
+- **PyTorch `nn.Module` & functional drop-in wrappers (`python/pahoe/torch_bridge.py`):** added `torch_softmax`, `torch_log_softmax`, `torch_rmsnorm`, `torch_layernorm`, `torch_fused_attention`, and lazy `torch_*_module` (`torch.nn.Module`) factories over DLPack alongside `torch_slang_op`.
+- **Custom Slang `logp` GPU HMC (`pahoe.mcmc.sample_slang_hmc`):** run parallel-chain Vulkan HMC over any user-supplied `[Differentiable] float logp(float q[DIM], no_diff uint n_data)` (1–32 dims) with direct `InferenceResult.to_posterior_dict()` / `.to_arviz()` handoff.
+- **EDA DataFrame bridges (`python/pahoe/eda/models.py`, `python/pahoe/eda/io.py`):** added `DatasetProfile.to_polars()` / `.to_pandas()`, typed `DriftReport.to_arrow()` / `.to_polars()` / `.to_pandas()`, and `pandas.DataFrame` + generic `__arrow_c_stream__` ingestion.
+- **README hero cards (`docs/assets/bayesian_hmc.png`, `docs/assets/mini_llama.png`):** added real Vulkan-rendered hero visuals for Bayesian HMC and 4-step Mini-Llama training, removed the verbose benchmarks table, and placed concise captions directly under each hero image.
+
 ## [0.1.1] - 2026-12-19
 
 ### Changed

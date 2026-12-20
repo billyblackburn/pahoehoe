@@ -1,7 +1,7 @@
 # AGENTS.md — Operating Guide for `pahoehoe`
 
 This file is the canonical map of the `pahoehoe` repository for coding agents and human contributors.
-**Design philosophy:** 1 required dependency (`numpy`), maximum protocol-level pluggability (Arrow C Data Interface, Array API 2023.12, DLPack, `.safetensors`, and lazy optional adapters for DuckDB, Polars, PyTorch, scikit-learn, ArviZ, GeoParquet/Lonboard, and marimo).
+**Design philosophy:** 1 required dependency (`numpy`), **bridge-first** GPU acceleration — stay in the Python packages you already use (`scipy`, `torch`, `polars`, `duckdb`, `pandas`, `pyarrow`, `scikit-learn`, `arviz`, `lonboard`, `marimo`) and offload only the hot inner kernels that benefit from Vulkan/Slang instead of migrating your whole stack to the GPU.
 
 ## Verified Commands
 
@@ -33,11 +33,11 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
   - `domains/` — Physics & simulation kernels (`maxwell_fdtd_*`, `gray_scott`, `nbody`).
 - `python/pahoe/` — Thin Python package (only `numpy` required; everything else is lazy/optional):
   - Core: `runtime.py`, `array.py` (Array API 2023.12 + DLPack), `nn.py`, `cache.py`, `slang_rt.py`, `testing.py`, `bench.py`, `__main__.py`.
-  - Pluggable interop: `safetensors.py` (zero-dep, F32/F16/BF16 decode), `torch_bridge.py` (`torch_slang_op`), `arrow/interop.py` (`register_duckdb_udf`, `polars_expr`, `polars_batch_fn`), `arrow/geo.py` (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
-  - Higher-level modules: `arrow/`, `eda/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc` + `to_arviz()`), `mini_llama.py` (`save_safetensors`/`load_safetensors`, `from_hf_llama_safetensors` for HuggingFace F32/F16/BF16 Llama checkpoints), `editor.py` (lazy).
+  - Pluggable bridges: `scipy_bridge.py` (`scipy_objective`/`minimize_slang`, `scipy_residuals`/`least_squares_slang`, `linear_operator`, `ode_rhs`/`solve_ivp_slang`), `torch_bridge.py` (`torch_slang_op`, `torch_softmax`/`log_softmax`/`rmsnorm`/`layernorm`/`fused_attention` + `*_module`), `safetensors.py` (zero-dep, F32/F16/BF16 decode), `arrow/interop.py` (`register_duckdb_udf`, `polars_expr`, `polars_batch_fn`), `arrow/geo.py` (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
+  - Higher-level modules: `arrow/`, `eda/` (`to_arrow`/`to_polars`/`to_pandas` + pandas/`__arrow_c_stream__` ingestion), `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc`, `sample_slang_hmc` for custom `[Differentiable]` Slang `logp` + `to_arviz()`), `mini_llama.py` (`save_safetensors`/`load_safetensors`, `from_hf_llama_safetensors` for HuggingFace F32/F16/BF16 Llama checkpoints), `editor.py` (lazy).
 - `apps/` — Reactive **marimo** Python apps (`nbody.py`, `gray_scott.py`, `maxwell_photonics.py`, `power_plants_map.py`, `slang_studio.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`) — runnable as both web apps (`marimo run`) and plain Python scripts (`python apps/<name>.py`). Shared live MJPEG streaming + HUD/JPEG helpers live in `apps/_stream.py`.
-- `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`, `eda_power_plants.py`).
-- `tests/` — Fast pytest suite (~10 s, 79 tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
+- `examples/` — CI-tested plain Python scripts (`quickstart.py`, `maxwell_photonics.py`, `scipy_lbfgs_photonics.py`, `eda_power_plants.py`, `mini_llama.py`).
+- `tests/` — Fast pytest suite (~13 s, 92 tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
 - `repros/` — Minimal standalone `.slang` reproducers for upstream `shader-slang/slang` issues.
 
 ## Hard Invariants (Do Not Break)

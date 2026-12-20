@@ -1,6 +1,7 @@
 # pahoehoe (`import pahoe`) — Concise API & Recipe Reference
 
-> Pluggable Slang-first Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
+> Bridge-first Slang + Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
+> Stay in the Python tools you already use (`scipy`, `torch`, `polars`, `duckdb`, `pandas`, `pyarrow`, `sklearn`, `arviz`) — offload only the hot inner kernels that benefit from the GPU.
 > Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
 
 ## Install & Agent CLI
@@ -39,34 +40,39 @@ saxpy(x=x, y=y, out=out, a=3.0)
 pahoe.testing.assert_allclose(out, np.full(4096, 5.0, np.float32))
 ```
 
-## Recipe 2: Plug Inline Into DuckDB SQL, Polars LazyFrames, PyTorch, & ArviZ
+## Recipe 2: Bridge Hot GPU Kernels Into SciPy, PyTorch, DuckDB, Polars, pandas & ArviZ
 ```python
 import pahoe
 from pahoe import arrow as pa_gpu
+from pahoe import torch_bridge as tb
 
-# 1. DuckDB SQL inline GPU Arrow UDF (preserves NULLs via GPU validity bitmaps)
+# 1. SciPy optimize (L-BFGS-B), nonlinear least squares (trf/lm), Krylov (cg/eigsh), ODE/PDE (RK45/BDF)
+res = pahoe.minimize_slang(loss_and_grad_gpu, x0, method="L-BFGS-B", bounds=bounds)
+fit = pahoe.least_squares_slang(res_and_jac_gpu, x0, method="trf", bounds=bounds)
+A = pahoe.linear_operator(stencil_matvec_gpu, shape=(N, N), grid_shape=(H, W), symmetric=True)
+sol = pahoe.solve_ivp_slang(rhs_gpu, (0.0, 2.0), u0, method="RK45")
+
+# 2. PyTorch autograd.Function (Slang bwd_diff) + drop-in nn.Module / functional layers via DLPack
+slang_op = pahoe.torch_slang_op(fwd_fn, bwd_fn)
+rms = tb.torch_rmsnorm_module(dim)
+out = tb.torch_fused_attention(q, k, v, causal=True)
+
+# 3. DuckDB SQL inline GPU Arrow UDF & Polars LazyFrame inline GPU expression
 pa_gpu.register_duckdb_udf(con, "gpu_div", lambda a, b: pa_gpu.div(a, b), ["DOUBLE", "DOUBLE"], "DOUBLE")
-
-# 2. Polars LazyFrame inline GPU expression
 lf.with_columns(pa_gpu.polars_expr(gpu_fn, "a", "b", return_dtype=pl.Float64).alias("out"))
 
-# 3. Drop-in PyTorch autograd.Function backed by Slang bwd_diff() via DLPack
-slang_op = pahoe.torch_slang_op(fwd_fn, bwd_fn)
-
-# 4. Parallel-chain GPU Bayesian HMC -> ArviZ InferenceData
-res = pahoe.mcmc.sample_hmc("linear_regression", x=x, y=y, n_chains=256, n_draws=160)
+# 4. Parallel-chain GPU Bayesian HMC (built-in or custom [Differentiable] Slang logp) -> ArviZ
+res = pahoe.mcmc.sample_slang_hmc(logp_src, ["mu", "sigma"], data=obs, n_chains=256, n_draws=160)
 idata = res.to_arviz()
 
-# 5. Zero-dependency .safetensors & DLPack tensor handoff (BF16/F16 decode to float32 on GPU)
-pahoe.save_safetensors({"w": w_gpu}, "weights.safetensors")
-w_gpu = pahoe.load_safetensors("weights.safetensors")["w"]
-w_np = np.from_dlpack(w_gpu)
+# 5. GPU EDA & drift bridges (accept Polars/pandas/PyArrow/DuckDB/__arrow_c_stream__, export to any)
+prof = pahoe.eda.profile(df)
+drift_df = pahoe.eda.compare(base_df, cur_df).to_polars()  # or .to_arrow() / .to_pandas()
 
-# 6. HuggingFace LlamaForCausalLM weights (F32/F16/BF16, GQA, tied embeddings) & pickle-free checkpoints
+# 6. Zero-dependency .safetensors & HuggingFace LlamaForCausalLM weights (F32/F16/BF16, GQA)
 from pahoe.mini_llama import MiniLlama
-model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")  # config.json + *.safetensors
+model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")
 model.save_safetensors("mini_llama.safetensors")
-model = MiniLlama.load_safetensors("mini_llama.safetensors")
 ```
 
 ## Core API Surface
@@ -75,11 +81,12 @@ model = MiniLlama.load_safetensors("mini_llama.safetensors")
 - `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`, `isdtype`, `astype`, `result_type`, `finfo`, `iinfo`) + DLPack (`__dlpack__`, `pahoe.from_dlpack`), `float32`/`int32`/`bool`
 - `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention` (tiled online-softmax, zero NxM VRAM)
 - `pahoe.arrow` — Zero-copy Arrow C Data Interface GPU `Column`, Kleene 3-valued logic, `register_duckdb_udf`, `polars_expr`, `polars_batch_fn`, `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`
-- `pahoe.eda` — `profile(df)` (GPU Welford stats, histograms, GeoArrow bbox/CRS, SHA-256 receipts) & `compare(base, cur)` (PSI/drift)
+- `pahoe.eda` — `profile(df)` (GPU Welford stats, histograms, GeoArrow bbox/CRS, SHA-256 receipts) & `compare(base, cur)` (PSI/drift); ingests Polars, pandas, PyArrow, DuckDB, and `__arrow_c_stream__`, exports via `.to_arrow()` / `.to_polars()` / `.to_pandas()`
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
-- `pahoe.mcmc` — `sample_hmc(...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
+- `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
 - `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, and `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`)
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
-- `pahoe.torch_slang_op` — Optional `torch.autograd.Function` wrapper over DLPack
+- `pahoe.scipy_bridge` — `scipy_objective`/`minimize_slang` (`L-BFGS-B`), `scipy_residuals`/`least_squares_slang` (`trf`/`lm`), `linear_operator` (`cg`/`gmres`/`eigsh`), `ode_rhs`/`solve_ivp_slang` (`RK45`/`BDF`); also exported on top-level `pahoe`
+- `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
 - `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `maxwell_photonics.py`, `power_plants_map.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`

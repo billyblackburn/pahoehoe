@@ -36,7 +36,7 @@
 
 ## Where `pahoehoe` sits
 
-`pahoehoe` is a **portable Vulkan + Slang GPU kernel layer** — not a new DataFrame or ML framework. It plugs underneath your existing tools via zero-copy **Arrow** and **Array API** contracts:
+`pahoehoe` is a **bridge-first Vulkan + Slang GPU kernel layer** — keep using the Python tools you already know and offload only the hot inner kernels that actually benefit from the GPU (no full-stack GPU migration):
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg" alt="pahoehoe architecture" width="540" />
@@ -102,7 +102,7 @@ CI-tested headless scripts live in [`examples/`](examples/) (`quickstart.py`, `m
 pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
-├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, eda/, features/, mcmc, mini_llama, safetensors, torch_bridge
+├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, eda/, features/, mcmc, mini_llama, safetensors, scipy_bridge, torch_bridge
 ├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
