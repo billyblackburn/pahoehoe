@@ -3,8 +3,9 @@
 Demonstrates:
   1. Polars CSV -> Arrow + GeoArrow EPSG:4326 point column -> `pahoe.eda.profile()` on Vulkan GPU.
   2. Era drift analysis with `pahoe.eda.compare()` (pre-2000 legacy grid vs post-2010 renewables).
-  3. GPU capacity-factor audit via `pahoe.eda.capacity_factor()` (custom Slang kernels, zero
-     pluggable Python/Vulkan equivalent) to flag physical impossibilities (>100% or <0%).
+  3. Inline Polars GPU plugin expression via `pahoe.eda.capacity_factor_expr()` (runs the
+     custom Slang capacity-factor kernel inside a Polars LazyFrame) to flag physical
+     impossibilities (>100% or <0%).
   4. DuckDB SQL fuel-mix summary over the exact same Arrow table.
 """
 
@@ -19,7 +20,6 @@ import numpy as np
 import pahoe
 import polars as pl
 import pyarrow as pa
-from pahoe import arrow as pa_gpu
 from pahoe import eda
 
 DATA_URL = (
@@ -134,23 +134,28 @@ def main() -> None:
         else:
             print("\nWhat this means: no numeric histogram PSI >= 0.2 alert fired for this split.")
 
-        # 4. GPU capacity-factor audit (no pluggable Python/Vulkan library; custom Slang bridge)
-        col_gen = pa_gpu.from_arrow(sub["estimated_generation_gwh_2017"], device=dev)
-        col_cap = pa_gpu.from_arrow(sub["capacity_mw"], device=dev)
-        cf_col = eda.capacity_factor(col_gen, col_cap, name="capacity_factor_2017")
-        cf_prof = eda.profile({"capacity_factor_2017": cf_col}, device=dev).columns["capacity_factor_2017"]
-        cf_series = cf_col.to_polars("cf")
-        over_100 = sub.with_columns(cf_series).filter(pl.col("cf") > 1.0)
-        neg_cf = sub.with_columns(cf_series).filter(pl.col("cf") < 0.0)
-        print("\n--- Custom Slang GPU Audit: Estimated 2017 Capacity Factor ---")
+        # 4. Inline Polars GPU plugin expression: capacity-factor audit over the LazyFrame
+        audit = (
+            sub.lazy()
+            .with_columns(
+                eda.capacity_factor_expr(
+                    "estimated_generation_gwh_2017", "capacity_mw", device=dev
+                ).alias("capacity_factor_2017")
+            )
+            .collect()
+        )
+        cf_prof = eda.profile(audit.select("capacity_factor_2017"), device=dev).columns["capacity_factor_2017"]
+        over_100 = audit.filter(pl.col("capacity_factor_2017") > 1.0)
+        neg_cf = audit.filter(pl.col("capacity_factor_2017") < 0.0)
+        print("\n--- Polars GPU Plugin Audit: Estimated 2017 Capacity Factor ---")
         print(
             f"Valid={cf_prof.count:,}, Null={cf_prof.null_count:,}, "
             f"Mean={cf_prof.mean:.3f}, Std={cf_prof.std:.3f}, Min={cf_prof.min:.3f}, Max={cf_prof.max:.3f}"
         )
         print(f"Physical anomalies flagged on GPU: {len(over_100):,} plants with CF > 1.0 (>100%), {len(neg_cf):,} with CF < 0.0")
         if len(over_100) > 0:
-            cf_min = float(over_100["cf"].min())
-            cf_max = float(over_100["cf"].max())
+            cf_min = float(over_100["capacity_factor_2017"].min())
+            cf_max = float(over_100["capacity_factor_2017"].max())
             fuels_txt = ", ".join(sorted(str(v) for v in over_100["primary_fuel"].unique().to_list()))
             countries_txt = ", ".join(sorted(str(v) for v in over_100["country"].unique().to_list()))
             near_constant = (cf_max - cf_min) < 1e-3
@@ -165,8 +170,17 @@ def main() -> None:
             )
             print("Top 5 CF > 1.0 anomalies:")
             print(
-                over_100.sort("cf", descending=True)
-                .select(["country", "name", "primary_fuel", "capacity_mw", "estimated_generation_gwh_2017", "cf"])
+                over_100.sort("capacity_factor_2017", descending=True)
+                .select(
+                    [
+                        "country",
+                        "name",
+                        "primary_fuel",
+                        "capacity_mw",
+                        "estimated_generation_gwh_2017",
+                        "capacity_factor_2017",
+                    ]
+                )
                 .head(5)
             )
 

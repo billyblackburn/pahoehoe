@@ -248,17 +248,18 @@ def _(active_df, dev, eda, legacy_before, mo, modern_from, pl):
 
 
 @app.cell
-def _(active_df, dev, eda, mo, pa_gpu, pl):
-    cf_col = eda.capacity_factor(
-        pa_gpu.from_arrow(active_df["estimated_generation_gwh_2017"], device=dev),
-        pa_gpu.from_arrow(active_df["capacity_mw"], device=dev),
-        name="cf_2017",
-    )
+def _(active_df, dev, eda, mo, pl):
     anomalies_df = (
-        active_df.with_columns(cf_col.to_polars("cf_2017"))
+        active_df.lazy()
+        .with_columns(
+            eda.capacity_factor_expr(
+                "estimated_generation_gwh_2017", "capacity_mw", device=dev
+            ).alias("cf_2017")
+        )
         .filter(pl.col("cf_2017") > 1.0)
         .sort("cf_2017", descending=True)
         .select(["country", "name", "primary_fuel", "capacity_mw", "estimated_generation_gwh_2017", "cf_2017"])
+        .collect()
     )
     if len(anomalies_df):
         cf_min = float(anomalies_df["cf_2017"].min())

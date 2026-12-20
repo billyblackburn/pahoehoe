@@ -15,7 +15,7 @@ zero-CUDA Vulkan backend** to plug into (as of Dec 2026). They are deliberately 
 kernels in `pahoehoe`, behind reusable functions rather than raw shader boilerplate:
 
 - [`maxwell_photonics.py`](maxwell_photonics.py) — Adam topology optimization using `pahoe.photonic_fdtd(...)` (Slang `bwd_diff` FDTD kernels, CI-tested).
-- [`eda_power_plants.py`](eda_power_plants.py) — Polars/Arrow/DuckDB EDA with GPU profiling, drift, and `pahoe.eda.capacity_factor(...)`.
+- [`eda_power_plants.py`](eda_power_plants.py) — Polars/Arrow/DuckDB EDA with **Polars plugin path** (`eda.capacity_factor_expr(...)` inline in a `LazyFrame`), GPU profiling, and drift. The Polars plugin is already pluggable; only the Vulkan kernel behind it is custom.
 - [`mini_llama.py`](mini_llama.py) — pure-Slang Llama training without PyTorch.
 
 Pluggable alternatives outside the zero-CUDA Vulkan path:
