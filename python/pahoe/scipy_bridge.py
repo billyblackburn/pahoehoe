@@ -32,6 +32,16 @@ def _import_scipy_optimize() -> Any:
     return optimize
 
 
+def _import_scipy_integrate() -> Any:
+    try:
+        from scipy import integrate
+    except ImportError as exc:
+        raise ImportError(
+            "solve_ivp_slang() requires optional dependency 'scipy'. Install with: pip install scipy"
+        ) from exc
+    return integrate
+
+
 def _to_scalar_float(val: Any) -> float:
     if isinstance(val, Array):
         arr = val.to_numpy()
@@ -478,3 +488,142 @@ def linear_operator(
             self._inner.reset_stats()
 
     return _PahoeScipyLinearOperator(core)
+
+
+class SlangOdeRhs:
+    """Zero-dependency ODE/PDE right-hand-side wrapper ``dy/dt = f(t, y)`` for ``scipy.integrate.solve_ivp``.
+
+    Converts SciPy's flat ``float64`` state vector to an N-D Vulkan :class:`Array`, calls
+    a user Slang kernel, and returns a contiguous 1-D ``float64`` derivative vector.
+    """
+
+    def __init__(
+        self,
+        rhs_fn: Callable[[float, Array], Any],
+        *,
+        shape: Optional[Tuple[int, ...]] = None,
+        dtype: Any = np.float32,
+        out_dtype: Any = np.float64,
+        device: Optional[Device] = None,
+        check_finite: bool = True,
+    ) -> None:
+        self._rhs_fn = rhs_fn
+        self._shape = tuple(int(d) for d in shape) if shape is not None else None
+        self._gpu_dtype = np.dtype(dtype)
+        self.dtype = np.dtype(out_dtype)
+        self._device = device
+        self._check_finite = bool(check_finite)
+        self.n_evals: int = 0
+        self.total_ms: float = 0.0
+        self.last_t: Optional[float] = None
+
+    def _resolve_device(self) -> Device:
+        if self._device is None:
+            self._device = default_device()
+        return self._device
+
+    def reset_stats(self) -> None:
+        """Clear recorded evaluation count, timing, and last timestamp."""
+        self.n_evals = 0
+        self.total_ms = 0.0
+        self.last_t = None
+
+    def __call__(self, t: float, y: Union[np.ndarray, Sequence[float]]) -> np.ndarray:
+        """Evaluate ``dy/dt = f(t, y)`` on the Vulkan GPU and return a 1-D ``float64`` array."""
+        y_arr = np.ascontiguousarray(np.asarray(y, dtype=np.float64))
+        flat = y_arr.reshape(-1)
+        target_shape = self._shape if self._shape is not None else y_arr.shape
+        expected_size = int(np.prod(target_shape)) if target_shape else 1
+        if flat.size != expected_size:
+            raise ValueError(
+                f"State size {flat.size} does not match configured shape {target_shape} (size {expected_size})"
+            )
+
+        y_gpu = asarray(
+            flat.astype(self._gpu_dtype, copy=False).reshape(target_shape),
+            dtype=self._gpu_dtype,
+            device=self._resolve_device(),
+        )
+        t_val = float(t)
+        t0 = time.perf_counter()
+        raw = self._rhs_fn(t_val, y_gpu)
+        dydt_arr = raw.to_numpy() if isinstance(raw, Array) else np.asarray(raw)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+
+        if dydt_arr.size != flat.size:
+            raise ValueError(
+                f"RHS output size {dydt_arr.size} (shape {dydt_arr.shape}) does not match state size {flat.size}"
+            )
+        dydt = np.ascontiguousarray(dydt_arr.reshape(-1), dtype=self.dtype)
+        if self._check_finite and not np.all(np.isfinite(dydt)):
+            raise FloatingPointError(
+                f"Non-finite dy/dt returned by Slang ODE RHS at t={t_val} (eval #{self.n_evals + 1})"
+            )
+
+        self.n_evals += 1
+        self.total_ms += dt_ms
+        self.last_t = t_val
+        return dydt
+
+
+def ode_rhs(
+    rhs_fn: Callable[[float, Array], Any],
+    *,
+    shape: Optional[Tuple[int, ...]] = None,
+    dtype: Any = np.float32,
+    out_dtype: Any = np.float64,
+    device: Optional[Device] = None,
+    check_finite: bool = True,
+) -> SlangOdeRhs:
+    """Wrap a Vulkan/Slang ``rhs_fn(t, y_gpu) -> dy_dt`` for ``scipy.integrate.solve_ivp``.
+
+    Example
+    -------
+    ```python
+    from scipy.integrate import solve_ivp
+    import pahoe
+
+    rhs = pahoe.ode_rhs(heat_rhs, shape=(H, W))
+    sol = solve_ivp(rhs, (0.0, 2.0), u0.ravel(), method="RK45", rtol=1e-4, atol=1e-6)
+    ```
+    """
+    return SlangOdeRhs(
+        rhs_fn,
+        shape=shape,
+        dtype=dtype,
+        out_dtype=out_dtype,
+        device=device,
+        check_finite=check_finite,
+    )
+
+
+def solve_ivp_slang(
+    rhs_fn: Callable[[float, Array], Any],
+    t_span: Tuple[float, float],
+    y0: Union[np.ndarray, Sequence[float]],
+    *,
+    method: str = "RK45",
+    t_eval: Any = None,
+    dtype: Any = np.float32,
+    device: Optional[Device] = None,
+    **solve_ivp_kwargs: Any,
+) -> Any:
+    """Integrate a Vulkan/Slang ODE/PDE ``dy/dt = f(t, y)`` with ``scipy.integrate.solve_ivp``.
+
+    Lazily imports ``scipy.integrate``. Attaches ``res.y_shaped`` with shape
+    ``(*y0.shape, len(res.t))`` and the underlying :class:`SlangOdeRhs` as ``res.rhs``.
+    """
+    integrate = _import_scipy_integrate()
+    y0_arr = np.asarray(y0, dtype=np.float64)
+    rhs = ode_rhs(rhs_fn, shape=y0_arr.shape, dtype=dtype, device=device)
+    res = integrate.solve_ivp(
+        rhs,
+        t_span,
+        y0_arr.reshape(-1),
+        method=method,
+        t_eval=t_eval,
+        **solve_ivp_kwargs,
+    )
+    res.y_shaped = np.asarray(res.y, dtype=np.float64).reshape(*y0_arr.shape, res.y.shape[1])
+    res.rhs = rhs
+    return res

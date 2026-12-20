@@ -255,3 +255,106 @@ def test_linear_operator_validation_errors():
 
     with pytest.raises(ValueError, match="Vector size"):
         op.matvec(np.ones(3))
+
+
+SLANG_HEAT_2D = """
+[[vk::binding(0, 0)]] StructuredBuffer<float> u;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> dudt;
+struct P { uint w; uint h; float alpha; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
+
+[shader("compute")] [numthreads(16, 16, 1)]
+void heat_rhs(uint3 tid : SV_DispatchThreadID) {
+    uint x = tid.x;
+    uint y = tid.y;
+    if (x >= pc.w || y >= pc.h) return;
+    uint idx = y * pc.w + x;
+    float lap = -4.0 * u[idx];
+    if (x > 0) lap += u[idx - 1];
+    if (x + 1 < pc.w) lap += u[idx + 1];
+    if (y > 0) lap += u[idx - pc.w];
+    if (y + 1 < pc.h) lap += u[idx + pc.w];
+    dudt[idx] = pc.alpha * lap;
+}
+"""
+
+
+@pytest.mark.vulkan
+def test_ode_rhs_heat_pde_and_optional_scipy():
+    dev = pahoe.default_device()
+    kern = pahoe.compile_kernel(SLANG_HEAT_2D, entry="heat_rhs", device=dev)
+    H, W = 16, 16
+    alpha = 1.0
+    t_end = 2.0
+
+    yy, xx = np.mgrid[0:H, 0:W]
+    u0 = np.sin(np.pi * (xx + 1) / (W + 1)) * np.sin(np.pi * (yy + 1) / (H + 1))
+    eig = 4.0 - 2.0 * np.cos(np.pi / (W + 1)) - 2.0 * np.cos(np.pi / (H + 1))
+    u_exact = np.exp(-alpha * eig * t_end) * u0
+
+    def heat_rhs(t: float, y_gpu: pahoe.Array) -> pahoe.Array:
+        _ = t
+        out = pahoe.zeros((H, W), dtype=np.float32, device=dev)
+        kern(u=y_gpu, dudt=out, w=W, h=H, alpha=alpha, grid=(W, H, 1))
+        return out
+
+    rhs = pahoe.ode_rhs(heat_rhs, shape=(H, W), device=dev)
+    dy0 = rhs(0.0, u0.ravel())
+    assert dy0.dtype == np.float64
+    assert dy0.flags["C_CONTIGUOUS"]
+    assert dy0.shape == (H * W,)
+    np.testing.assert_allclose(dy0, -alpha * eig * u0.ravel(), atol=1e-4)
+    assert rhs.n_evals == 1
+    assert rhs.last_t == 0.0
+    rhs.reset_stats()
+    assert rhs.n_evals == 0
+    assert rhs.last_t is None
+
+    if importlib.util.find_spec("scipy") is not None:
+        res = pahoe.solve_ivp_slang(
+            heat_rhs,
+            (0.0, t_end),
+            u0,
+            method="RK45",
+            rtol=1e-4,
+            atol=1e-6,
+            device=dev,
+        )
+        assert res.success
+        assert res.y_shaped.shape == (H, W, len(res.t))
+        assert res.rhs.n_evals > 0
+        np.testing.assert_allclose(res.y_shaped[:, :, -1], u_exact, atol=2e-3)
+    else:
+        with pytest.raises(ImportError, match="pip install scipy"):
+            pahoe.solve_ivp_slang(heat_rhs, (0.0, t_end), u0, device=dev)
+
+        # Classical RK4 verifying zero-dep protocol compatibility
+        u = u0.ravel().astype(np.float64)
+        n_steps = 40
+        dt = t_end / n_steps
+        t = 0.0
+        for _ in range(n_steps):
+            k1 = rhs(t, u)
+            k2 = rhs(t + 0.5 * dt, u + 0.5 * dt * k1)
+            k3 = rhs(t + 0.5 * dt, u + 0.5 * dt * k2)
+            k4 = rhs(t + dt, u + dt * k3)
+            u = u + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            t += dt
+        np.testing.assert_allclose(u, u_exact.ravel(), atol=2e-3)
+
+
+@pytest.mark.vulkan
+def test_ode_rhs_validation_errors():
+    dev = pahoe.default_device()
+
+    rhs_ok = pahoe.ode_rhs(lambda t, y: y, shape=(4,), device=dev)
+    with pytest.raises(ValueError, match="State size"):
+        rhs_ok(0.0, np.ones(3, np.float64))
+
+    rhs_bad_out = pahoe.ode_rhs(lambda t, y: np.zeros(2, np.float32), shape=(4,), device=dev)
+    with pytest.raises(ValueError, match="RHS output size"):
+        rhs_bad_out(0.0, np.ones(4, np.float64))
+
+    rhs_nan = pahoe.ode_rhs(lambda t, y: np.full(y.size, np.nan, np.float32), shape=(4,), device=dev)
+    with pytest.raises(FloatingPointError, match="Non-finite"):
+        rhs_nan(0.0, np.ones(4, np.float64))
