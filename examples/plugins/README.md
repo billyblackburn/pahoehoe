@@ -18,6 +18,10 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load and HF loader note
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 
+Each runnable script's module docstring includes a **Stepping in for:** note naming the
+upstream package function/API it replaces or accelerates and stating what still runs in the
+original library (planner, optimizer, SQL engine, renderer, etc.).
+
 Run any script directly, e.g. `python examples/plugins/polars_example.py`. The combined
 CI-tested demo for installed packages is [`../python_tooling.py`](../python_tooling.py).
 
@@ -36,6 +40,9 @@ are imported only when the matching bridge function is called.
 ---
 
 ## NumPy
+
+**Stepping in for:** the CPU NumPy implementations of `np.exp`, `np.cumsum`, `np.argsort`,
+`np.quantile`, `np.fft.rfft2` (and the other NEP-18 functions listed below).
 
 Move data to Vulkan once, then keep calling normal NumPy:
 
@@ -65,6 +72,11 @@ Also available: `np.sort`, `np.argsort`, `np.unique`, `np.searchsorted`, `np.dif
 ---
 
 ## SciPy
+
+**Stepping in for:** the objective, residual, matrix-vector, and RHS callables you pass to
+`scipy.optimize.minimize`, `scipy.optimize.least_squares`, `scipy.sparse.linalg` (`cg`/`eigsh`),
+and `scipy.integrate.solve_ivp`, plus a `scipy.fft` backend through `scipy.fft.set_backend`.
+SciPy still owns every solver loop.
 
 Requires `pip install scipy`. SciPy owns the solver loop; `pahoehoe` adapts GPU callables to
 SciPy's protocols.
@@ -137,6 +149,10 @@ Run [`../scipy_quickstart.py`](../scipy_quickstart.py) or
 
 ## Polars
 
+**Stepping in for:** a custom Polars column expression (the role of `pl.Expr.map_batches` or a
+Python UDF), executed as an inline GPU kernel. Polars keeps the lazy planner, filters, joins,
+and I/O.
+
 Requires `pip install polars` (plus `pyarrow` for the Arrow C Data handoff).
 
 ```python
@@ -194,6 +210,10 @@ Your Polars query planner, joins, filters, and I/O stay in Polars; only the colu
 
 ## DuckDB
 
+**Stepping in for:** a scalar SQL function you would otherwise register with
+`con.create_function(..., type="arrow")`. DuckDB keeps SQL planning, NULL semantics, and query
+execution; the registered function runs on Vulkan.
+
 Requires `pip install duckdb` plus `pyarrow`.
 
 ```python
@@ -232,6 +252,9 @@ preserved. The same pattern works with any `Column -> Column` function.
 
 ## PyArrow / GeoArrow / GeoParquet
 
+**Stepping in for:** PyArrow CPU array compute on GPU `Column`s, hand-built GeoArrow point
+arrays, and boilerplate GeoParquet metadata writing. PyArrow keeps table and Parquet file I/O.
+
 Requires `pip install pyarrow` (add `geopandas` / `lonboard` for those exports).
 
 ```python
@@ -259,6 +282,10 @@ layer = pa_gpu.to_lonboard_layer(table)  # requires lonboard (marimo/Jupyter)
 
 ## pandas
 
+**Stepping in for:** elementwise Series arithmetic (for example `df["a"] / df["b"]`) and
+pandas-to-Column round trips. pandas remains the DataFrame/Series container and turns missing
+results back into NaN.
+
 Requires `pip install pandas` (and `pyarrow` for preferred Arrow handoff).
 
 ```python
@@ -279,6 +306,10 @@ series = col.to_pandas(name="ratio")
 ---
 
 ## PyTorch
+
+**Stepping in for:** `torch.nn.Module` RMSNorm and causal fused-attention layers (the role of
+`torch.nn.RMSNorm` / `torch.nn.functional.scaled_dot_product_attention(..., is_causal=True)`),
+plus custom `torch.autograd.Function` ops via `torch_slang_op`. torch keeps tensors and modules.
 
 Requires `pip install torch`. Handoff uses DLPack (CPU-staged) + Slang `bwd_diff()` kernels.
 
@@ -304,6 +335,10 @@ y.sum().backward()
 
 ## scikit-learn-style preprocessing
 
+**Stepping in for:** `SimpleImputer(strategy="mean", add_indicator=True)`, `StandardScaler`,
+top-k `OneHotEncoder`-style category encoding, and `Pipeline` fit/transform usage. scikit-learn
+is optional and never imported; `pahoe.features` adds `as_type` output selection.
+
 `pahoe.features` implements sklearn-style `fit` / `transform` / `get_params` / `set_params`
 without importing scikit-learn. It reads/writes Polars, PyArrow, pandas, DuckDB, and NumPy.
 
@@ -324,6 +359,10 @@ restored = feat.FeaturePipeline.from_json(receipt_json)
 ---
 
 ## ArviZ / Bayesian HMC
+
+**Stepping in for:** PyMC/NumPyro HMC posterior sampling (on Vulkan via Slang `bwd_diff`) and
+the manual `az.from_dict` call (`InferenceResult.to_arviz()` wraps it). ArviZ still owns
+diagnostics and plotting.
 
 Requires `pip install arviz`.
 
@@ -351,6 +390,9 @@ the posterior in ArviZ/`xarray` layout; no direct PyMC import is required.
 
 ## Jupyter / IPython
 
+**Stepping in for:** a manual `pahoe.compile_kernel(SLANG, entry=...)` call and variable
+assignment; `%%slang` compiles the cell in-process and stores the `Kernel` in the namespace.
+
 ```python
 %load_ext pahoe.magic
 
@@ -371,6 +413,11 @@ The cell compiles in-process, prints reflected bindings/push fields, and stores 
 ---
 
 ## HuggingFace `.safetensors` (no extra package)
+
+**Stepping in for:** `safetensors` save/load/metadata queries (`save_file`, `load_file`,
+`safe_open` header reads) and the weight-loading portion of `transformers`'
+`AutoModelForCausalLM.from_pretrained` for Llama checkpoints loaded into pahoe's own
+`MiniLlama` (not the full transformers model API).
 
 `pahoehoe` ships its own zero-dependency `.safetensors` reader/writer and Llama checkpoint
 loader; no `safetensors`, `transformers`, or `huggingface_hub` install is needed:
