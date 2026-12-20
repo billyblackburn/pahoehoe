@@ -279,3 +279,202 @@ def minimize_slang(
     res.x_shaped = np.asarray(res.x, dtype=np.float64).reshape(x0_arr.shape)
     res.objective = obj
     return res
+
+
+class SlangLinearOperator:
+    """Zero-dependency matrix-free linear operator backed by a Vulkan/Slang ``matvec`` kernel.
+
+    Implements the ``scipy.sparse.linalg.LinearOperator`` protocol (``shape``, ``dtype``,
+    ``matvec``, ``rmatvec``, ``matmat``, ``@``). Use :func:`linear_operator` to obtain a
+    native ``scipy.sparse.linalg.LinearOperator`` instance when SciPy is installed.
+    """
+
+    def __init__(
+        self,
+        matvec_fn: Callable[[Array], Any],
+        *,
+        shape: Tuple[int, int],
+        rmatvec_fn: Optional[Callable[[Array], Any]] = None,
+        grid_shape: Optional[Tuple[int, ...]] = None,
+        rmatvec_grid_shape: Optional[Tuple[int, ...]] = None,
+        dtype: Any = np.float32,
+        out_dtype: Any = np.float64,
+        device: Optional[Device] = None,
+        symmetric: bool = False,
+    ) -> None:
+        if len(shape) != 2 or shape[0] <= 0 or shape[1] <= 0:
+            raise ValueError(f"shape must be a 2-tuple of positive ints, got {shape!r}")
+        self.shape: Tuple[int, int] = (int(shape[0]), int(shape[1]))
+        self._matvec_fn = matvec_fn
+        if symmetric and rmatvec_fn is None:
+            if self.shape[0] != self.shape[1]:
+                raise ValueError(f"symmetric=True requires square shape, got {self.shape}")
+            self._rmatvec_fn: Optional[Callable[[Array], Any]] = matvec_fn
+        else:
+            self._rmatvec_fn = rmatvec_fn
+
+        self._grid_shape = tuple(int(d) for d in grid_shape) if grid_shape is not None else (self.shape[1],)
+        if int(np.prod(self._grid_shape)) != self.shape[1]:
+            raise ValueError(
+                f"grid_shape {self._grid_shape} (size {int(np.prod(self._grid_shape))}) "
+                f"does not match operator columns {self.shape[1]}"
+            )
+        if rmatvec_grid_shape is not None:
+            self._rmatvec_grid_shape = tuple(int(d) for d in rmatvec_grid_shape)
+        elif symmetric and grid_shape is not None:
+            self._rmatvec_grid_shape = self._grid_shape
+        else:
+            self._rmatvec_grid_shape = (self.shape[0],)
+        if int(np.prod(self._rmatvec_grid_shape)) != self.shape[0]:
+            raise ValueError(
+                f"rmatvec_grid_shape {self._rmatvec_grid_shape} does not match operator rows {self.shape[0]}"
+            )
+
+        self._gpu_dtype = np.dtype(dtype)
+        self.dtype = np.dtype(out_dtype)
+        self._device = device
+        self.n_matvecs: int = 0
+        self.n_rmatvecs: int = 0
+        self.total_ms: float = 0.0
+
+    def _resolve_device(self) -> Device:
+        if self._device is None:
+            self._device = default_device()
+        return self._device
+
+    def reset_stats(self) -> None:
+        self.n_matvecs = 0
+        self.n_rmatvecs = 0
+        self.total_ms = 0.0
+
+    def _apply(
+        self,
+        fn: Callable[[Array], Any],
+        x: Union[np.ndarray, Sequence[float]],
+        in_shape: Tuple[int, ...],
+        out_size: int,
+    ) -> np.ndarray:
+        arr = np.asarray(x)
+        was_col = arr.ndim == 2 and arr.shape[1] == 1
+        flat = np.ascontiguousarray(arr.reshape(-1), dtype=self._gpu_dtype)
+        expected_in = int(np.prod(in_shape))
+        if flat.size != expected_in:
+            raise ValueError(f"Vector size {flat.size} does not match expected size {expected_in}")
+
+        x_gpu = asarray(flat.reshape(in_shape), dtype=self._gpu_dtype, device=self._resolve_device())
+        t0 = time.perf_counter()
+        raw = fn(x_gpu)
+        y = raw.to_numpy() if isinstance(raw, Array) else np.asarray(raw)
+        self.total_ms += (time.perf_counter() - t0) * 1000.0
+
+        if y.size != out_size:
+            raise ValueError(f"Operator output size {y.size} does not match expected size {out_size}")
+        out = np.ascontiguousarray(y.reshape(-1), dtype=self.dtype)
+        return out.reshape(out_size, 1) if was_col else out
+
+    def matvec(self, x: Union[np.ndarray, Sequence[float]]) -> np.ndarray:
+        """Compute ``A @ x`` on the Vulkan GPU."""
+        out = self._apply(self._matvec_fn, x, self._grid_shape, self.shape[0])
+        self.n_matvecs += 1
+        return out
+
+    def rmatvec(self, x: Union[np.ndarray, Sequence[float]]) -> np.ndarray:
+        """Compute ``A^T @ x`` on the Vulkan GPU."""
+        if self._rmatvec_fn is None:
+            raise NotImplementedError(
+                "rmatvec is not configured on this linear_operator(); pass rmatvec_fn=... or symmetric=True"
+            )
+        out = self._apply(self._rmatvec_fn, x, self._rmatvec_grid_shape, self.shape[1])
+        self.n_rmatvecs += 1
+        return out
+
+    def matmat(self, X: np.ndarray) -> np.ndarray:
+        """Compute ``A @ X`` column-by-column for a 2-D matrix ``X``."""
+        mat = np.asarray(X)
+        if mat.ndim == 1:
+            return self.matvec(mat)
+        if mat.ndim != 2 or mat.shape[0] != self.shape[1]:
+            raise ValueError(f"Expected 2-D array with {self.shape[1]} rows, got shape {mat.shape}")
+        cols = [self.matvec(mat[:, j]) for j in range(mat.shape[1])]
+        return np.column_stack(cols) if cols else np.empty((self.shape[0], 0), dtype=self.dtype)
+
+    def __matmul__(self, other: Any) -> np.ndarray:
+        arr = np.asarray(other)
+        return self.matmat(arr) if arr.ndim == 2 else self.matvec(arr)
+
+
+def linear_operator(
+    matvec_fn: Callable[[Array], Any],
+    *,
+    shape: Tuple[int, int],
+    rmatvec_fn: Optional[Callable[[Array], Any]] = None,
+    grid_shape: Optional[Tuple[int, ...]] = None,
+    rmatvec_grid_shape: Optional[Tuple[int, ...]] = None,
+    dtype: Any = np.float32,
+    out_dtype: Any = np.float64,
+    device: Optional[Device] = None,
+    symmetric: bool = False,
+    as_scipy: bool = True,
+) -> Any:
+    """Wrap a matrix-free Vulkan/Slang ``matvec_fn(v_gpu)`` as a ``scipy.sparse.linalg.LinearOperator``.
+
+    Plugs directly into ``scipy.sparse.linalg.cg``, ``gmres``, ``bicgstab``, ``lsqr``,
+    ``eigsh``, and ``svds`` with zero dense matrix assembly. When SciPy is not installed
+    (or ``as_scipy=False``), returns a zero-dependency :class:`SlangLinearOperator`.
+
+    Example
+    -------
+    ```python
+    from scipy.sparse.linalg import cg
+    import pahoe
+
+    A = pahoe.linear_operator(poisson_stencil, shape=(N, N), grid_shape=(H, W), symmetric=True)
+    u, info = cg(A, b, rtol=1e-5)
+    ```
+    """
+    core = SlangLinearOperator(
+        matvec_fn,
+        shape=shape,
+        rmatvec_fn=rmatvec_fn,
+        grid_shape=grid_shape,
+        rmatvec_grid_shape=rmatvec_grid_shape,
+        dtype=dtype,
+        out_dtype=out_dtype,
+        device=device,
+        symmetric=symmetric,
+    )
+    if not as_scipy:
+        return core
+
+    try:
+        from scipy.sparse.linalg import LinearOperator as _ScipyLinearOperator
+    except ImportError:
+        return core
+
+    class _PahoeScipyLinearOperator(_ScipyLinearOperator):
+        def __init__(self, inner: SlangLinearOperator) -> None:
+            super().__init__(dtype=inner.dtype, shape=inner.shape)
+            self._inner = inner
+
+        def _matvec(self, x: np.ndarray) -> np.ndarray:
+            return self._inner.matvec(x)
+
+        def _rmatvec(self, x: np.ndarray) -> np.ndarray:
+            return self._inner.rmatvec(x)
+
+        @property
+        def n_matvecs(self) -> int:
+            return self._inner.n_matvecs
+
+        @property
+        def n_rmatvecs(self) -> int:
+            return self._inner.n_rmatvecs
+
+        @property
+        def total_ms(self) -> float:
+            return self._inner.total_ms
+
+        def reset_stats(self) -> None:
+            self._inner.reset_stats()
+
+    return _PahoeScipyLinearOperator(core)

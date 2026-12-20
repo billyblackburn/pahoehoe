@@ -22,7 +22,7 @@ from .bench import gpu_slug, save_benchmark_json, time_ms, time_stats_ms
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
 from .runtime import Buffer, Device, DeviceInfo, Kernel, compile_kernel, sync_all_devices
 from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
-from .scipy_bridge import ScipyObjective, minimize_slang, scipy_objective
+from .scipy_bridge import ScipyObjective, SlangLinearOperator, linear_operator, minimize_slang, scipy_objective
 from .slang_rt import (
     BufferBinding,
     PushField,
@@ -73,8 +73,10 @@ __all__ = [
     "DeviceInfo",
     "Kernel",
     "ScipyObjective",
+    "SlangLinearOperator",
     "compile_kernel",
     "default_device",
+    "linear_operator",
     "load_safetensors",
     "minimize_slang",
     "read_safetensors_metadata",

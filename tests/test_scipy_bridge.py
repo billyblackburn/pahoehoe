@@ -143,3 +143,115 @@ def test_scipy_objective_validation_errors():
     bad_ret = pahoe.scipy_objective(lambda x: 1.0, shape=(4,), device=dev)  # type: ignore[arg-type, return-value]
     with pytest.raises(TypeError, match="2-tuple"):
         bad_ret(np.ones(4, np.float64))
+
+
+SLANG_POISSON_2D = """
+[[vk::binding(0, 0)]] StructuredBuffer<float> u;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> out;
+struct P { uint w; uint h; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
+
+[shader("compute")] [numthreads(16, 16, 1)]
+void poisson_matvec(uint3 tid : SV_DispatchThreadID) {
+    uint x = tid.x;
+    uint y = tid.y;
+    if (x >= pc.w || y >= pc.h) return;
+    uint idx = y * pc.w + x;
+    float c = 4.0 * u[idx];
+    if (x > 0) c -= u[idx - 1];
+    if (x + 1 < pc.w) c -= u[idx + 1];
+    if (y > 0) c -= u[idx - pc.w];
+    if (y + 1 < pc.h) c -= u[idx + pc.w];
+    out[idx] = c;
+}
+"""
+
+
+@pytest.mark.vulkan
+def test_linear_operator_poisson_cg_and_stats():
+    dev = pahoe.default_device()
+    kern = pahoe.compile_kernel(SLANG_POISSON_2D, entry="poisson_matvec", device=dev)
+    H, W = 16, 16
+    N = H * W
+
+    def poisson_mv(v_gpu: pahoe.Array) -> pahoe.Array:
+        out = pahoe.zeros((H, W), dtype=np.float32, device=dev)
+        kern(u=v_gpu, out=out, w=W, h=H, grid=(W, H, 1))
+        return out
+
+    op = pahoe.linear_operator(poisson_mv, shape=(N, N), grid_shape=(H, W), symmetric=True, device=dev)
+    rng = np.random.default_rng(7)
+    v = rng.standard_normal(N)
+    mv = op.matvec(v)
+    rmv = op.rmatvec(v)
+    np.testing.assert_allclose(rmv, mv, atol=1e-6)
+    np.testing.assert_allclose(op @ v, mv, atol=1e-6)
+
+    V = rng.standard_normal((N, 3))
+    M = op.matmat(V)
+    assert M.shape == (N, 3)
+    for j in range(3):
+        np.testing.assert_allclose(M[:, j], op @ V[:, j], atol=1e-6)
+
+    assert op.n_matvecs >= 5
+    assert op.n_rmatvecs == 1
+    assert op.total_ms >= 0.0
+    op.reset_stats()
+    assert op.n_matvecs == 0
+    assert op.n_rmatvecs == 0
+
+    # Manufactured exact solution: first Dirichlet eigenmode of 2D 5-point Laplacian
+    yy, xx = np.mgrid[0:H, 0:W]
+    u_true = (np.sin(np.pi * (xx + 1) / (W + 1)) * np.sin(np.pi * (yy + 1) / (H + 1))).reshape(-1)
+    eig_true = 4.0 - 2.0 * np.cos(np.pi / (W + 1)) - 2.0 * np.cos(np.pi / (H + 1))
+    b = op @ u_true
+
+    if importlib.util.find_spec("scipy") is not None:
+        from scipy.sparse.linalg import LinearOperator, cg, eigsh
+
+        assert isinstance(op, LinearOperator)
+        u_sol, info = cg(op, b, rtol=1e-4)
+        assert info == 0
+        np.testing.assert_allclose(u_sol, u_true, atol=2e-3)
+
+        vals, _ = eigsh(op, k=1, which="SM", tol=1e-4)
+        assert abs(float(vals[0]) - eig_true) < 5e-3
+    else:
+        # Minimal NumPy CG verifying zero-dep protocol compatibility
+        u_sol = np.zeros(N, dtype=np.float64)
+        r = b - (op @ u_sol)
+        p = r.copy()
+        rs_old = float(r @ r)
+        for _ in range(100):
+            Ap = op @ p
+            alpha = rs_old / float(p @ Ap)
+            u_sol = u_sol + alpha * p
+            r = r - alpha * Ap
+            rs_new = float(r @ r)
+            if np.sqrt(rs_new) < 1e-4 * np.linalg.norm(b):
+                break
+            p = r + (rs_new / rs_old) * p
+            rs_old = rs_new
+        np.testing.assert_allclose(u_sol, u_true, atol=2e-3)
+
+
+@pytest.mark.vulkan
+def test_linear_operator_validation_errors():
+    dev = pahoe.default_device()
+    ident = lambda x: x  # noqa: E731
+
+    with pytest.raises(ValueError, match="2-tuple"):
+        pahoe.linear_operator(ident, shape=(4,), device=dev)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="grid_shape"):
+        pahoe.linear_operator(ident, shape=(6, 6), grid_shape=(2, 2), device=dev)
+
+    with pytest.raises(ValueError, match="square shape"):
+        pahoe.linear_operator(ident, shape=(4, 6), symmetric=True, device=dev)
+
+    op = pahoe.linear_operator(ident, shape=(4, 4), device=dev, as_scipy=False)
+    with pytest.raises(NotImplementedError, match="rmatvec"):
+        op.rmatvec(np.ones(4))
+
+    with pytest.raises(ValueError, match="Vector size"):
+        op.matvec(np.ones(3))
