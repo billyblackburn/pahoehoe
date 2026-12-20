@@ -8,12 +8,11 @@ import numpy as np
 
 from ..array import default_device
 from ..arrow import Column
-from ..arrow.interop import polars_expr
 from ..arrow.ops import _combine_validity
 from ..arrow.schema import ArrowField, float64
 from ..runtime import Device, compile_kernel
 
-__all__ = ["capacity_factor", "capacity_factor_expr"]
+__all__ = ["capacity_factor"]
 
 _CAPACITY_FACTOR_SLANG = r"""
 struct Push {
@@ -140,52 +139,4 @@ def capacity_factor(
         validity=out_validity,
         values=out_buf,
         values_nbytes=n * 8,
-    )
-
-
-def capacity_factor_expr(
-    generation: Any = "generation",
-    capacity: Any = "capacity",
-    *,
-    factor: float = 8.76,
-    device: Optional[Device] = None,
-) -> Any:
-    """Return a Polars ``Expr`` that runs :func:`capacity_factor` inline on the GPU.
-
-    Plugs into Polars' lazy planner (``with_columns``, ``filter``, streaming batches)
-    through the Arrow C Data plugin path.
-
-    Example
-    -------
-    ```python
-    import polars as pl
-    from pahoe import eda
-
-    audit = (
-        plants.lazy()
-        .with_columns(
-            eda.capacity_factor_expr("estimated_generation_gwh_2017", "capacity_mw", device=dev).alias("cf")
-        )
-        .filter(pl.col("cf") > 1.0)
-        .collect()
-    )
-    ```
-    """
-    try:
-        import polars as pl
-    except ImportError as exc:
-        raise ImportError("capacity_factor_expr() requires optional dependency 'polars'.") from exc
-
-    if not np.isfinite(float(factor)) or float(factor) <= 0.0:
-        raise ValueError(f"factor must be positive and finite, got {factor!r}")
-
-    def _capacity_factor_plugin(gen: Column, cap: Column) -> Column:
-        return capacity_factor(gen, cap, factor=float(factor), device=gen.device)
-
-    return polars_expr(
-        _capacity_factor_plugin,
-        generation,
-        capacity,
-        return_dtype=pl.Float64,
-        device=device,
     )

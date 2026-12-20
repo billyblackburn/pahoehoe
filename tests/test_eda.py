@@ -40,24 +40,6 @@ def test_eda_capacity_factor_derived_column(device):
     cf_pl = eda.capacity_factor(pl.Series("g", [8.76, None]), pl.Series("c", [1.0, 1.0]), name="cfp")
     assert np.allclose(cf_pl.to_pyarrow().to_pylist()[0], 1.0, rtol=1e-6)
     assert cf_pl.to_pyarrow().to_pylist()[1] is None
-
-    # Inline Polars LazyFrame GPU plugin expression path
-    lf = pl.DataFrame(
-        {
-            "g": [876.0, None, 100.0, 50.0],
-            "c": [100.0, 50.0, None, 0.0],
-        }
-    )
-    plugged = (
-        lf.lazy()
-        .with_columns(eda.capacity_factor_expr("g", "c", device=device).alias("cf"))
-        .filter(pl.col("cf").is_null() | (pl.col("cf") >= 0.0))
-        .collect()
-    )
-    vals = plugged["cf"].to_list()
-    assert math.isclose(vals[0], 1.0, rel_tol=1e-6)
-    assert vals[1] is None and vals[2] is None
-    assert vals[3] == 0.0
     empty = eda.capacity_factor(pa.array([], type=pa.float64()), pa.array([], type=pa.float64()))
     assert empty.length == 0
 
