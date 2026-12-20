@@ -9,14 +9,12 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from typing import Any, Dict, List, Optional, Sequence
 
-import numpy as np
-
 from ..array import default_device
 from ..arrow import Column
 from ..eda.io import ingest_table
 from ..eda.models import _sanitize_json
 from ..runtime import Device
-from .base import FitReceipt, NotFittedError, Transformer
+from .base import _VALID_OUTPUT_TYPES, FitReceipt, NotFittedError, Transformer, _format_output_table
 from .transforms import TRANSFORMER_REGISTRY
 
 
@@ -61,10 +59,8 @@ class FeaturePipeline:
         for s in steps:
             if not isinstance(s, Transformer):
                 raise TypeError(f"Expected Transformer instance, got {type(s).__name__!r}")
-        if output_type not in ("pyarrow", "polars", "columns", "numpy"):
-            raise ValueError(
-                f"Unsupported output_type={output_type!r}; expected 'pyarrow', 'polars', 'columns', or 'numpy'"
-            )
+        if output_type not in _VALID_OUTPUT_TYPES:
+            raise ValueError(f"Unsupported output_type={output_type!r}; expected one of {_VALID_OUTPUT_TYPES}")
         self.steps: List[Transformer] = list(steps)
         self.output_type: str = output_type
         self.receipt: Optional[FitReceipt] = None
@@ -80,8 +76,8 @@ class FeaturePipeline:
                 self.steps = list(value)
                 self.receipt = None
             elif key == "output_type":
-                if value not in ("pyarrow", "polars", "columns", "numpy"):
-                    raise ValueError(f"Unsupported output_type={value!r}")
+                if value not in _VALID_OUTPUT_TYPES:
+                    raise ValueError(f"Unsupported output_type={value!r}; expected one of {_VALID_OUTPUT_TYPES}")
                 self.output_type = value
             else:
                 raise ValueError(f"Invalid parameter {key!r} for FeaturePipeline")
@@ -145,13 +141,13 @@ class FeaturePipeline:
     ) -> Any:
         """Apply frozen fitted transforms to `data` (never mutates learned state).
 
-        `as_type`: `'pyarrow'`, `'polars'`, `'columns'` (dict[str, Column]), or `'numpy'` (2D float64 matrix).
+        `as_type`: `'pyarrow'`, `'polars'`, `'pandas'`, `'columns'` (dict[str, Column]), or `'numpy'` (2D float64 matrix).
         Defaults to `self.output_type` (which defaults to `'pyarrow'`).
         """
         self._require_fitted()
         out_kind = self.output_type if as_type is None else as_type
-        if out_kind not in ("pyarrow", "polars", "columns", "numpy"):
-            raise ValueError(f"Unsupported as_type={out_kind!r}; expected 'pyarrow', 'polars', 'columns', or 'numpy'")
+        if out_kind not in _VALID_OUTPUT_TYPES:
+            raise ValueError(f"Unsupported as_type={out_kind!r}; expected one of {_VALID_OUTPUT_TYPES}")
 
         dev = device or default_device()
         raw_cols, _ = ingest_table(data, device=dev)
@@ -159,18 +155,7 @@ class FeaturePipeline:
         for step in self.steps:
             cur = step.transform_columns(cur, device=dev)
 
-        if out_kind == "columns":
-            return cur
-        if out_kind == "pyarrow":
-            import pyarrow as pa
-            return pa.table({k: v for k, v in cur.items()})
-        if out_kind == "polars":
-            import polars as pl
-            return pl.DataFrame({k: v.to_polars(k) for k, v in cur.items()})
-
-        # out_kind == "numpy": stack all columns into a 2D float64 feature matrix
-        arrays = [col.to_numpy().astype(np.float64, copy=False) for col in cur.values()]
-        return np.column_stack(arrays) if arrays else np.empty((0, 0), dtype=np.float64)
+        return _format_output_table(cur, out_kind)
 
     def fit_transform(
         self,

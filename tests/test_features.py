@@ -171,3 +171,49 @@ def test_features_loud_errors_unfitted_missing_column_dtype_negative_log1p(devic
     safe_log = feat.FeaturePipeline([feat.Log1p(["x"], clip_zero=True)])
     out = safe_log.fit_transform(neg_df, as_type="polars", device=device)
     np.testing.assert_allclose(out["x"].to_numpy(), [math.log1p(1.0), 0.0, math.log1p(3.0)], rtol=1e-12)
+
+
+def test_sklearn_individual_transforms_and_pandas_output(device, monkeypatch):
+    """Standalone transformers expose sklearn fit/transform/get_params/set_params and pandas output."""
+    import sys
+    import types
+
+    train = pl.DataFrame({"x": pl.Series("x", [10.0, 20.0, None, 30.0], dtype=pl.Float64)})
+    test = pl.DataFrame({"x": pl.Series("x", [None, 40.0], dtype=pl.Float64)})
+
+    imp = feat.NumericImputer(["x"], strategy="mean")
+    assert imp.get_params()["strategy"] == "mean"
+    assert imp.get_params()["columns"] == ("x",)
+    imp.fit(train, device=device)
+    out_imp = imp.transform(test, as_type="polars", device=device)
+    assert out_imp["x"].to_list() == [20.0, 40.0]
+
+    # set_params resets fit state loudly
+    imp.set_params(strategy="constant", fill_value=-1.0)
+    assert not imp.is_fitted
+    with pytest.raises(feat.NotFittedError):
+        imp.transform(test, device=device)
+    assert imp.fit_transform(test, as_type="polars", device=device)["x"].to_list() == [-1.0, 40.0]
+
+    # Missing pandas -> actionable ImportError on both FeaturePipeline and standalone Transformer
+    scaler = feat.StandardScaler(["x"])
+    scaler.fit(out_imp, device=device)
+    pipe = feat.FeaturePipeline([feat.StandardScaler(["x"])], output_type="pandas")
+    pipe.fit(out_imp, device=device)
+
+    monkeypatch.setitem(sys.modules, "pandas", None)
+    with pytest.raises(ImportError, match="pip install pandas"):
+        pipe.transform(out_imp, device=device)
+    with pytest.raises(ImportError, match="pip install pandas"):
+        scaler.transform(out_imp, as_type="pandas", device=device)
+
+    # pandas stub verifying output_type="pandas" fallback DataFrame construction
+    fake_pd = types.ModuleType("pandas")
+    fake_pd.DataFrame = lambda d: {"pandas_cols": d}
+    monkeypatch.setitem(sys.modules, "pandas", fake_pd)
+
+    res_pipe = pipe.transform(out_imp, device=device)
+    assert set(res_pipe["pandas_cols"].keys()) == {"x"}
+    np.testing.assert_allclose(res_pipe["pandas_cols"]["x"], [-1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)], rtol=1e-10)
+    res_sc = scaler.transform(out_imp, as_type="pandas", device=device)
+    assert set(res_sc["pandas_cols"].keys()) == {"x"}

@@ -5,11 +5,53 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Mapping, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from ..arrow import Column
 from ..eda.models import _sanitize_json
 from ..runtime import Device
+
+_VALID_OUTPUT_TYPES = ("pyarrow", "polars", "pandas", "columns", "numpy")
+
+
+def _format_output_table(cur: Dict[str, Column], out_kind: str) -> Any:
+    if out_kind == "columns":
+        return cur
+    if out_kind == "pyarrow":
+        try:
+            import pyarrow as pa
+        except ImportError as exc:
+            raise ImportError(
+                "output_type='pyarrow' requires optional dependency 'pyarrow'. Install with: pip install pyarrow"
+            ) from exc
+        return pa.table({k: v for k, v in cur.items()})
+    if out_kind == "polars":
+        try:
+            import polars as pl
+        except ImportError as exc:
+            raise ImportError(
+                "output_type='polars' requires optional dependency 'polars'. Install with: pip install polars"
+            ) from exc
+        return pl.DataFrame({k: v.to_polars(k) for k, v in cur.items()})
+    if out_kind == "pandas":
+        try:
+            import pandas as pd
+        except ImportError as exc:
+            raise ImportError(
+                "output_type='pandas' requires optional dependency 'pandas'. Install with: pip install pandas"
+            ) from exc
+        try:
+            import pyarrow as pa
+
+            return pa.table({k: v for k, v in cur.items()}).to_pandas()
+        except (ImportError, AttributeError, TypeError):
+            return pd.DataFrame({k: v.to_list() for k, v in cur.items()})
+    if out_kind == "numpy":
+        import numpy as np
+
+        arrays = [col.to_numpy().astype(np.float64, copy=False) for col in cur.values()]
+        return np.column_stack(arrays) if arrays else np.empty((0, 0), dtype=np.float64)
+    raise ValueError(f"Unsupported as_type={out_kind!r}; expected one of {_VALID_OUTPUT_TYPES}")
 
 
 class NotFittedError(RuntimeError):
@@ -91,6 +133,63 @@ class Transformer(ABC):
                     f"{self.__class__.__name__} on column {c!r}: extension/CRS metadata mismatch "
                     f"(fitted={expected_meta!r}, got={actual_meta!r})."
                 )
+
+    def fit(self, X: Any, y: Any = None, *, device: Optional[Device] = None) -> "Transformer":
+        """scikit-learn estimator protocol: fit strictly on training data `X`."""
+        _ = y
+        from ..array import default_device
+        from ..eda.io import ingest_table
+
+        dev = device or default_device()
+        raw_cols, _ = ingest_table(X, device=dev)
+        self.fit_columns(dict(raw_cols), device=dev)
+        return self
+
+    def transform(
+        self,
+        X: Any,
+        *,
+        as_type: str = "pyarrow",
+        device: Optional[Device] = None,
+    ) -> Any:
+        """scikit-learn estimator protocol: transform `X` using frozen fitted parameters."""
+        if as_type not in _VALID_OUTPUT_TYPES:
+            raise ValueError(f"Unsupported as_type={as_type!r}; expected one of {_VALID_OUTPUT_TYPES}")
+        from ..array import default_device
+        from ..eda.io import ingest_table
+
+        dev = device or default_device()
+        raw_cols, _ = ingest_table(X, device=dev)
+        out_cols = self.transform_columns(dict(raw_cols), device=dev)
+        return _format_output_table(out_cols, as_type)
+
+    def fit_transform(
+        self,
+        X: Any,
+        y: Any = None,
+        *,
+        as_type: str = "pyarrow",
+        device: Optional[Device] = None,
+    ) -> Any:
+        """scikit-learn estimator protocol: fit on `X` and return transformed output."""
+        return self.fit(X, y, device=device).transform(X, as_type=as_type, device=device)
+
+    def get_params(self, deep: bool = True) -> Dict[str, Any]:
+        """scikit-learn estimator protocol: return constructor hyperparameters."""
+        _ = deep
+        return {k: v for k, v in vars(self).items() if not k.startswith("_") and not k.endswith("_")}
+
+    def set_params(self, **params: Any) -> "Transformer":
+        """scikit-learn estimator protocol: update hyperparameters and reset fit state."""
+        valid = self.get_params()
+        for key, value in params.items():
+            if key not in valid:
+                raise ValueError(f"Invalid parameter {key!r} for {self.__class__.__name__}")
+            if key == "columns":
+                value = tuple(str(c) for c in ([value] if isinstance(value, str) else value))
+            setattr(self, key, value)
+        self._fitted = False
+        return self
 
     @abstractmethod
     def fit_columns(self, cols: Dict[str, Column], *, device: Device) -> None:
