@@ -358,3 +358,137 @@ def test_ode_rhs_validation_errors():
     rhs_nan = pahoe.ode_rhs(lambda t, y: np.full(y.size, np.nan, np.float32), shape=(4,), device=dev)
     with pytest.raises(FloatingPointError, match="Non-finite"):
         rhs_nan(0.0, np.ones(4, np.float64))
+
+
+SLANG_EXP_DECAY_FWD_DIFF = """
+[[vk::binding(0, 0)]] StructuredBuffer<float> params;
+[[vk::binding(1, 0)]] StructuredBuffer<float> ts;
+[[vk::binding(2, 0)]] StructuredBuffer<float> ys;
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> residuals;
+[[vk::binding(4, 0)]] RWStructuredBuffer<float> jac;
+struct P { uint m; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
+
+[Differentiable]
+float exp_residual(float A, float k, float c, no_diff float t, no_diff float y) {
+    return (A * exp(-k * t) + c) - y;
+}
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void exp_res_and_jac(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.m) return;
+    float A = params[0];
+    float k = params[1];
+    float c = params[2];
+    float t = ts[i];
+    float y = ys[i];
+    residuals[i] = exp_residual(A, k, c, t, y);
+    jac[3 * i + 0] = fwd_diff(exp_residual)(diffPair(A, 1.0), diffPair(k, 0.0), diffPair(c, 0.0), t, y).d;
+    jac[3 * i + 1] = fwd_diff(exp_residual)(diffPair(A, 0.0), diffPair(k, 1.0), diffPair(c, 0.0), t, y).d;
+    jac[3 * i + 2] = fwd_diff(exp_residual)(diffPair(A, 0.0), diffPair(k, 0.0), diffPair(c, 1.0), t, y).d;
+}
+"""
+
+
+@pytest.mark.vulkan
+def test_scipy_residuals_exp_fit_and_optional_scipy():
+    dev = pahoe.default_device()
+    kern = pahoe.compile_kernel(SLANG_EXP_DECAY_FWD_DIFF, entry="exp_res_and_jac", device=dev)
+    m = 64
+    ts_np = np.linspace(0.0, 3.0, m, dtype=np.float32)
+    true_params = np.array([2.5, 1.2, 0.4], dtype=np.float64)
+    ys_np = (true_params[0] * np.exp(-true_params[1] * ts_np) + true_params[2]).astype(np.float32)
+    ts_gpu = pahoe.asarray(ts_np, device=dev)
+    ys_gpu = pahoe.asarray(ys_np, device=dev)
+
+    def exp_res_and_jac(p_gpu: pahoe.Array):
+        r_gpu = pahoe.zeros((m,), dtype=np.float32, device=dev)
+        j_gpu = pahoe.zeros((m, 3), dtype=np.float32, device=dev)
+        kern(params=p_gpu, ts=ts_gpu, ys=ys_gpu, residuals=r_gpu, jac=j_gpu, m=m, grid=(m, 1, 1))
+        return r_gpu, j_gpu
+
+    x0 = np.array([1.0, 0.5, 0.0], dtype=np.float64)
+    obj = pahoe.scipy_residuals(exp_res_and_jac, shape=x0.shape, device=dev)
+
+    r0 = obj.fun(x0)
+    j0 = obj.jac(x0)
+    assert r0.dtype == np.float64 and r0.flags["C_CONTIGUOUS"] and r0.shape == (m,)
+    assert j0.dtype == np.float64 and j0.flags["C_CONTIGUOUS"] and j0.shape == (m, 3)
+    assert obj.n_evals == 1
+
+    chk = obj.check_jac(x0, eps=1e-3)
+    assert chk["checked_dims"] == 3
+    assert chk["max_rel_err"] < 5e-3, f"Jacobian mismatch: {chk}"
+    obj.reset_stats()
+    assert obj.n_evals == 0
+    assert obj.cost_history == []
+    assert obj.best_x is None
+
+    if importlib.util.find_spec("scipy") is not None:
+        res = pahoe.least_squares_slang(
+            exp_res_and_jac,
+            x0,
+            method="trf",
+            bounds=([0.0, 0.0, -5.0], [10.0, 10.0, 5.0]),
+            ftol=1e-5,
+            xtol=1e-5,
+            gtol=1e-5,
+            device=dev,
+        )
+        assert res.success
+        assert res.cost < 1e-6
+        assert res.residuals.n_evals > 0
+        np.testing.assert_allclose(res.x_shaped, true_params, atol=2e-3)
+    else:
+        with pytest.raises(ImportError, match="pip install scipy"):
+            pahoe.least_squares_slang(exp_res_and_jac, x0, device=dev)
+
+        # Minimal Levenberg-Marquardt loop verifying zero-dep protocol compatibility
+        x = x0.copy()
+        lam = 1e-2
+        r, j = obj(x)
+        cost = 0.5 * float(np.dot(r, r))
+        for _ in range(40):
+            jtj = j.T @ j
+            step = np.linalg.solve(jtj + lam * np.eye(x.size), -(j.T @ r))
+            x_cand = x + step
+            r_cand, j_cand = obj(x_cand)
+            cost_cand = 0.5 * float(np.dot(r_cand, r_cand))
+            if cost_cand < cost:
+                x, r, j, cost = x_cand, r_cand, j_cand, cost_cand
+                lam = max(lam * 0.3, 1e-9)
+                if np.linalg.norm(step) < 1e-6:
+                    break
+            else:
+                lam *= 5.0
+        assert cost < 1e-6
+        np.testing.assert_allclose(x, true_params, atol=2e-3)
+
+
+@pytest.mark.vulkan
+def test_scipy_residuals_validation_errors():
+    dev = pahoe.default_device()
+
+    bad_ret = pahoe.scipy_residuals(lambda x: np.zeros(4, np.float32), shape=(3,), device=dev)  # type: ignore[arg-type, return-value]
+    with pytest.raises(TypeError, match="2-tuple"):
+        bad_ret(np.ones(3, np.float64))
+
+    bad_jac = pahoe.scipy_residuals(
+        lambda x: (np.zeros(4, np.float32), np.zeros((4, 2), np.float32)),
+        shape=(3,),
+        device=dev,
+    )
+    with pytest.raises(ValueError, match="Jacobian shape"):
+        bad_jac(np.ones(3, np.float64))
+
+    with pytest.raises(ValueError, match="Input size"):
+        bad_jac(np.ones(2, np.float64))
+
+    bad_nan = pahoe.scipy_residuals(
+        lambda x: (np.full(4, np.nan, np.float32), np.zeros((4, 3), np.float32)),
+        shape=(3,),
+        device=dev,
+    )
+    with pytest.raises(FloatingPointError, match="Non-finite"):
+        bad_nan(np.ones(3, np.float64))

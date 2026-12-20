@@ -27,7 +27,8 @@ def _import_scipy_optimize() -> Any:
         from scipy import optimize
     except ImportError as exc:
         raise ImportError(
-            "minimize_slang() requires optional dependency 'scipy'. Install with: pip install scipy"
+            "minimize_slang()/least_squares_slang() requires optional dependency 'scipy'. "
+            "Install with: pip install scipy"
         ) from exc
     return optimize
 
@@ -626,4 +627,236 @@ def solve_ivp_slang(
     )
     res.y_shaped = np.asarray(res.y, dtype=np.float64).reshape(*y0_arr.shape, res.y.shape[1])
     res.rhs = rhs
+    return res
+
+
+class SlangResiduals:
+    """Zero-dependency residual + Jacobian wrapper for ``scipy.optimize.least_squares``.
+
+    Wraps a Vulkan/Slang ``res_and_jac_fn(x_gpu) -> (residuals, jacobian)`` callable,
+    handling 1-D ``float64`` (SciPy) <-> N-D ``float32``/``float64`` (Vulkan) conversion
+    and sharing a 1-entry cache between ``fun(x)`` and ``jac(x)``.
+    """
+
+    def __init__(
+        self,
+        res_and_jac_fn: Callable[[Array], Tuple[Any, Any]],
+        *,
+        shape: Optional[Tuple[int, ...]] = None,
+        dtype: Any = np.float32,
+        out_dtype: Any = np.float64,
+        device: Optional[Device] = None,
+        cache_last: bool = True,
+        check_finite: bool = True,
+    ) -> None:
+        self._fn = res_and_jac_fn
+        self._shape = tuple(int(d) for d in shape) if shape is not None else None
+        self._gpu_dtype = np.dtype(dtype)
+        self.dtype = np.dtype(out_dtype)
+        self._device = device
+        self._cache_last = bool(cache_last)
+        self._check_finite = bool(check_finite)
+
+        self.n_evals: int = 0
+        self.total_ms: float = 0.0
+        self.cost_history: List[float] = []
+        self.best_cost: float = float("inf")
+        self.best_x: Optional[np.ndarray] = None
+
+        self._last_key: Optional[bytes] = None
+        self._last_result: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+    def _resolve_device(self) -> Device:
+        if self._device is None:
+            self._device = default_device()
+        return self._device
+
+    def reset_stats(self) -> None:
+        """Clear recorded evaluation counts, timing, cost history, and cache."""
+        self.n_evals = 0
+        self.total_ms = 0.0
+        self.cost_history.clear()
+        self.best_cost = float("inf")
+        self.best_x = None
+        self._last_key = None
+        self._last_result = None
+
+    def _eval(self, x: Union[np.ndarray, Sequence[float]]) -> Tuple[np.ndarray, np.ndarray]:
+        x_f64 = np.ascontiguousarray(np.asarray(x, dtype=np.float64))
+        flat_f64 = x_f64.reshape(-1)
+        n = flat_f64.size
+
+        if self._cache_last:
+            key = flat_f64.tobytes()
+            if self._last_key == key and self._last_result is not None:
+                return self._last_result[0].copy(), self._last_result[1].copy()
+        else:
+            key = None
+
+        target_shape = self._shape if self._shape is not None else x_f64.shape
+        expected_size = int(np.prod(target_shape)) if target_shape else 1
+        if n != expected_size:
+            raise ValueError(
+                f"Input size {n} does not match configured shape {target_shape} (size {expected_size})"
+            )
+
+        x_gpu = asarray(
+            flat_f64.astype(self._gpu_dtype, copy=False).reshape(target_shape),
+            dtype=self._gpu_dtype,
+            device=self._resolve_device(),
+        )
+
+        t0 = time.perf_counter()
+        raw = self._fn(x_gpu)
+        if not isinstance(raw, tuple) or len(raw) != 2:
+            raise TypeError(
+                "scipy_residuals() expects res_and_jac_fn(x_gpu) to return a (residuals, jacobian) 2-tuple"
+            )
+        r_raw, j_raw = raw
+        r_arr = r_raw.to_numpy() if isinstance(r_raw, Array) else np.asarray(r_raw)
+        j_arr = j_raw.to_numpy() if isinstance(j_raw, Array) else np.asarray(j_raw)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+
+        r = np.ascontiguousarray(r_arr.reshape(-1), dtype=self.dtype)
+        m = r.size
+        j = np.ascontiguousarray(j_arr, dtype=self.dtype)
+        if j.shape != (m, n):
+            raise ValueError(f"Jacobian shape {j.shape} does not match expected shape ({m}, {n})")
+
+        if self._check_finite and (not np.all(np.isfinite(r)) or not np.all(np.isfinite(j))):
+            raise FloatingPointError(
+                f"Non-finite residuals or Jacobian returned by Slang objective at eval #{self.n_evals + 1}"
+            )
+
+        cost = 0.5 * float(np.dot(r, r))
+        self.n_evals += 1
+        self.total_ms += dt_ms
+        self.cost_history.append(cost)
+        if cost < self.best_cost:
+            self.best_cost = cost
+            self.best_x = flat_f64.reshape(target_shape).copy()
+
+        if self._cache_last and key is not None:
+            self._last_key = key
+            self._last_result = (r.copy(), j.copy())
+
+        return r, j
+
+    def __call__(self, x: Union[np.ndarray, Sequence[float]]) -> Tuple[np.ndarray, np.ndarray]:
+        """Return ``(residuals: (m,), jacobian: (m, n))`` as contiguous ``float64`` arrays."""
+        return self._eval(x)
+
+    def fun(self, x: Union[np.ndarray, Sequence[float]]) -> np.ndarray:
+        """Residual vector ``r(x)`` with shape ``(m,)`` (shares 1-entry cache with :meth:`jac`)."""
+        r, _ = self._eval(x)
+        return r
+
+    def jac(self, x: Union[np.ndarray, Sequence[float]]) -> np.ndarray:
+        """Jacobian matrix ``J(x)`` with shape ``(m, n)`` (shares 1-entry cache with :meth:`fun`)."""
+        _, j = self._eval(x)
+        return j
+
+    def check_jac(
+        self,
+        x0: Union[np.ndarray, Sequence[float]],
+        *,
+        eps: float = 1e-3,
+        max_dims: int = 32,
+        seed: int = 0,
+    ) -> dict[str, Any]:
+        """Verify Slang Jacobian columns against central finite differences (zero SciPy dep)."""
+        x_base = np.ascontiguousarray(np.asarray(x0, dtype=np.float64)).reshape(-1)
+        _, analytic = self._eval(x_base)
+        n = x_base.size
+        if n <= max_dims:
+            indices = np.arange(n, dtype=np.int64)
+        else:
+            rng = np.random.default_rng(seed)
+            indices = np.sort(rng.choice(n, size=max_dims, replace=False))
+
+        fd = np.empty((analytic.shape[0], indices.size), dtype=np.float64)
+        for k, idx in enumerate(indices):
+            xp = x_base.copy()
+            xm = x_base.copy()
+            xp[idx] += eps
+            xm[idx] -= eps
+            rp, _ = self._eval(xp)
+            rm, _ = self._eval(xm)
+            fd[:, k] = (rp - rm) / (2.0 * eps)
+
+        an_sub = analytic[:, indices]
+        abs_err = np.abs(an_sub - fd)
+        denom = np.maximum(np.maximum(np.abs(an_sub), np.abs(fd)), 1e-8)
+        rel_err = abs_err / denom
+        return {
+            "checked_dims": int(indices.size),
+            "total_dims": int(n),
+            "max_abs_err": float(abs_err.max()) if abs_err.size else 0.0,
+            "max_rel_err": float(rel_err.max()) if rel_err.size else 0.0,
+            "analytic": an_sub,
+            "finite_diff": fd,
+        }
+
+
+def scipy_residuals(
+    res_and_jac_fn: Callable[[Array], Tuple[Any, Any]],
+    *,
+    shape: Optional[Tuple[int, ...]] = None,
+    dtype: Any = np.float32,
+    out_dtype: Any = np.float64,
+    device: Optional[Device] = None,
+    cache_last: bool = True,
+    check_finite: bool = True,
+) -> SlangResiduals:
+    """Wrap a Vulkan/Slang ``res_and_jac_fn(x_gpu) -> (r, J)`` for ``scipy.optimize.least_squares``.
+
+    Example
+    -------
+    ```python
+    from scipy.optimize import least_squares
+    import pahoe
+
+    obj = pahoe.scipy_residuals(exp_res_and_jac, shape=x0.shape)
+    res = least_squares(obj.fun, x0.ravel(), jac=obj.jac, method="trf")
+    ```
+    """
+    return SlangResiduals(
+        res_and_jac_fn,
+        shape=shape,
+        dtype=dtype,
+        out_dtype=out_dtype,
+        device=device,
+        cache_last=cache_last,
+        check_finite=check_finite,
+    )
+
+
+def least_squares_slang(
+    res_and_jac_fn: Callable[[Array], Tuple[Any, Any]],
+    x0: Union[np.ndarray, Sequence[float]],
+    *,
+    method: str = "trf",
+    bounds: Any = (-np.inf, np.inf),
+    dtype: Any = np.float32,
+    device: Optional[Device] = None,
+    **lsq_kwargs: Any,
+) -> Any:
+    """Solve nonlinear least squares on a Vulkan/Slang model via ``scipy.optimize.least_squares``.
+
+    Lazily imports ``scipy.optimize``. Preserves N-D input shape on ``result.x_shaped``
+    and attaches the underlying :class:`SlangResiduals` as ``result.residuals``.
+    """
+    optimize = _import_scipy_optimize()
+    x0_arr = np.asarray(x0, dtype=np.float64)
+    obj = scipy_residuals(res_and_jac_fn, shape=x0_arr.shape, dtype=dtype, device=device)
+    res = optimize.least_squares(
+        obj.fun,
+        x0_arr.reshape(-1),
+        jac=obj.jac,
+        method=method,
+        bounds=bounds,
+        **lsq_kwargs,
+    )
+    res.x_shaped = np.asarray(res.x, dtype=np.float64).reshape(x0_arr.shape)
+    res.residuals = obj
     return res
