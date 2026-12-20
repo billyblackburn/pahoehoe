@@ -1,8 +1,9 @@
-// array/unary.slang — Generic elementwise unary ops & generators via Slang interfaces.
+// array/unary.slang — Vectorized (float4 / Load4-Store4) elementwise unary ops & generators.
 // Strict pahoehoe binding ABI: set 0, bindings 0..1 + 12-byte push constants.
+// Grid: ceil(n / 1024) workgroups of 256 threads (4 elements per thread).
 
-[[vk::binding(0, 0)]] StructuredBuffer<float> X;
-[[vk::binding(1, 0)]] RWStructuredBuffer<float> Y;
+[[vk::binding(0, 0)]] ByteAddressBuffer X;
+[[vk::binding(1, 0)]] RWByteAddressBuffer Y;
 
 struct UnaryPC {
     uint n;
@@ -40,9 +41,47 @@ struct Clip : IUnaryOp    { static float apply(float x, uint i, float p0, float 
 struct Fill : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return p0; } }
 struct Arange : IUnaryOp  { static float apply(float x, uint i, float p0, float p1) { return p0 + float(i) * p1; } }
 
-void run_unary<Op : IUnaryOp>(uint i) {
-    if (i < pc.n) {
-        Y[i] = Op::apply(X[i], i, pc.p0, pc.p1);
+void run_unary<Op : IUnaryOp>(uint tid_x) {
+    uint base = tid_x * 4u;
+    if (base + 3u < pc.n) {
+        uint4 xb = X.Load4(base * 4u);
+        float4 x = asfloat(xb);
+        float4 y = float4(
+            Op::apply(x.x, base + 0u, pc.p0, pc.p1),
+            Op::apply(x.y, base + 1u, pc.p0, pc.p1),
+            Op::apply(x.z, base + 2u, pc.p0, pc.p1),
+            Op::apply(x.w, base + 3u, pc.p0, pc.p1)
+        );
+        Y.Store4(base * 4u, asuint(y));
+        return;
+    }
+    for (uint k = 0u; k < 4u; ++k) {
+        uint i = base + k;
+        if (i < pc.n) {
+            float xi = asfloat(X.Load(i * 4u));
+            Y.Store(i * 4u, asuint(Op::apply(xi, i, pc.p0, pc.p1)));
+        }
+    }
+}
+
+// Generators skip reading X altogether (halves memory traffic when X aliases Y).
+void run_gen<Op : IUnaryOp>(uint tid_x) {
+    uint base = tid_x * 4u;
+    if (base + 3u < pc.n) {
+        float4 y = float4(
+            Op::apply(0.0f, base + 0u, pc.p0, pc.p1),
+            Op::apply(0.0f, base + 1u, pc.p0, pc.p1),
+            Op::apply(0.0f, base + 2u, pc.p0, pc.p1),
+            Op::apply(0.0f, base + 3u, pc.p0, pc.p1)
+        );
+        Y.Store4(base * 4u, asuint(y));
+        return;
+    }
+    for (uint k = 0u; k < 4u; ++k) {
+        uint i = base + k;
+        if (i < pc.n) {
+            Y.Store(i * 4u, asuint(Op::apply(0.0f, i, pc.p0, pc.p1)));
+        }
     }
 }
 
@@ -61,5 +100,5 @@ void run_unary<Op : IUnaryOp>(uint i) {
 [shader("compute")] [numthreads(256, 1, 1)] void unary_silu(uint3 tid : SV_DispatchThreadID)    { run_unary<Silu>(tid.x); }
 [shader("compute")] [numthreads(256, 1, 1)] void unary_gelu(uint3 tid : SV_DispatchThreadID)    { run_unary<Gelu>(tid.x); }
 [shader("compute")] [numthreads(256, 1, 1)] void unary_clip(uint3 tid : SV_DispatchThreadID)    { run_unary<Clip>(tid.x); }
-[shader("compute")] [numthreads(256, 1, 1)] void unary_fill(uint3 tid : SV_DispatchThreadID)    { run_unary<Fill>(tid.x); }
-[shader("compute")] [numthreads(256, 1, 1)] void unary_arange(uint3 tid : SV_DispatchThreadID)  { run_unary<Arange>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_fill(uint3 tid : SV_DispatchThreadID)    { run_gen<Fill>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_arange(uint3 tid : SV_DispatchThreadID)  { run_gen<Arange>(tid.x); }

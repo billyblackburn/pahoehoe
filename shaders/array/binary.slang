@@ -1,9 +1,10 @@
-// array/binary.slang — Generic elementwise binary ops with 4D NumPy broadcasting & scalar fast-paths.
+// array/binary.slang — Vectorized (float4 / Load4-Store4) generic elementwise binary ops.
 // Strict pahoehoe binding ABI: set 0, bindings 0..2 + 64-byte push constants.
+// Grid: ceil(n / 1024) workgroups of 256 threads (4 elements per thread).
 
-[[vk::binding(0, 0)]] StructuredBuffer<float> A;
-[[vk::binding(1, 0)]] StructuredBuffer<float> B;
-[[vk::binding(2, 0)]] RWStructuredBuffer<float> Y;
+[[vk::binding(0, 0)]] ByteAddressBuffer A;
+[[vk::binding(1, 0)]] ByteAddressBuffer B;
+[[vk::binding(2, 0)]] RWByteAddressBuffer Y;
 
 struct BinaryPC {
     uint n;
@@ -35,32 +36,88 @@ struct Le  : IBinaryOp { static float apply(float a, float b) { return (a <= b) 
 struct Gt  : IBinaryOp { static float apply(float a, float b) { return (a >  b) ? 1.0f : 0.0f; } }
 struct Ge  : IBinaryOp { static float apply(float a, float b) { return (a >= b) ? 1.0f : 0.0f; } }
 
-void run_binary<Op : IBinaryOp>(uint i) {
-    if (i >= pc.n) return;
+void run_binary<Op : IBinaryOp>(uint tid_x) {
+    uint base = tid_x * 4u;
+    if (base >= pc.n) return;
 
     if (pc.scalar_mode == 1u) {
-        Y[i] = Op::apply(A[i], pc.scalar);
+        if (base + 3u < pc.n) {
+            float4 a = asfloat(A.Load4(base * 4u));
+            float4 y = float4(
+                Op::apply(a.x, pc.scalar),
+                Op::apply(a.y, pc.scalar),
+                Op::apply(a.z, pc.scalar),
+                Op::apply(a.w, pc.scalar)
+            );
+            Y.Store4(base * 4u, asuint(y));
+            return;
+        }
+        for (uint k = 0u; k < 4u; ++k) {
+            uint i = base + k;
+            if (i < pc.n) {
+                Y.Store(i * 4u, asuint(Op::apply(asfloat(A.Load(i * 4u)), pc.scalar)));
+            }
+        }
         return;
     }
+
     if (pc.scalar_mode == 2u) {
-        Y[i] = Op::apply(pc.scalar, A[i]);
+        if (base + 3u < pc.n) {
+            float4 a = asfloat(A.Load4(base * 4u));
+            float4 y = float4(
+                Op::apply(pc.scalar, a.x),
+                Op::apply(pc.scalar, a.y),
+                Op::apply(pc.scalar, a.z),
+                Op::apply(pc.scalar, a.w)
+            );
+            Y.Store4(base * 4u, asuint(y));
+            return;
+        }
+        for (uint k = 0u; k < 4u; ++k) {
+            uint i = base + k;
+            if (i < pc.n) {
+                Y.Store(i * 4u, asuint(Op::apply(pc.scalar, asfloat(A.Load(i * 4u)))));
+            }
+        }
         return;
     }
+
     if (pc.ndim == 0u) {
-        Y[i] = Op::apply(A[i], B[i]);
+        if (base + 3u < pc.n) {
+            float4 a = asfloat(A.Load4(base * 4u));
+            float4 b = asfloat(B.Load4(base * 4u));
+            float4 y = float4(
+                Op::apply(a.x, b.x),
+                Op::apply(a.y, b.y),
+                Op::apply(a.z, b.z),
+                Op::apply(a.w, b.w)
+            );
+            Y.Store4(base * 4u, asuint(y));
+            return;
+        }
+        for (uint k = 0u; k < 4u; ++k) {
+            uint i = base + k;
+            if (i < pc.n) {
+                Y.Store(i * 4u, asuint(Op::apply(asfloat(A.Load(i * 4u)), asfloat(B.Load(i * 4u)))));
+            }
+        }
         return;
     }
 
     // 4D broadcast index unraveling
-    uint rem = i;
-    uint c3 = rem % pc.out_shape.w; rem /= pc.out_shape.w;
-    uint c2 = rem % pc.out_shape.z; rem /= pc.out_shape.z;
-    uint c1 = rem % pc.out_shape.y; rem /= pc.out_shape.y;
-    uint c0 = rem;
+    for (uint k = 0u; k < 4u; ++k) {
+        uint i = base + k;
+        if (i >= pc.n) return;
+        uint rem = i;
+        uint c3 = rem % pc.out_shape.w; rem /= pc.out_shape.w;
+        uint c2 = rem % pc.out_shape.z; rem /= pc.out_shape.z;
+        uint c1 = rem % pc.out_shape.y; rem /= pc.out_shape.y;
+        uint c0 = rem;
 
-    uint ia = c0 * pc.a_strides.x + c1 * pc.a_strides.y + c2 * pc.a_strides.z + c3 * pc.a_strides.w;
-    uint ib = c0 * pc.b_strides.x + c1 * pc.b_strides.y + c2 * pc.b_strides.z + c3 * pc.b_strides.w;
-    Y[i] = Op::apply(A[ia], B[ib]);
+        uint ia = c0 * pc.a_strides.x + c1 * pc.a_strides.y + c2 * pc.a_strides.z + c3 * pc.a_strides.w;
+        uint ib = c0 * pc.b_strides.x + c1 * pc.b_strides.y + c2 * pc.b_strides.z + c3 * pc.b_strides.w;
+        Y.Store(i * 4u, asuint(Op::apply(asfloat(A.Load(ia * 4u)), asfloat(B.Load(ib * 4u)))));
+    }
 }
 
 [shader("compute")] [numthreads(256, 1, 1)] void binary_add(uint3 tid : SV_DispatchThreadID) { run_binary<Add>(tid.x); }

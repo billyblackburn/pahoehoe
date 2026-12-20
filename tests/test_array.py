@@ -433,3 +433,66 @@ def test_array_api_namespace_and_custom_kernel_interop(dev):
     out = pahoe.zeros((4,), device=dev)
     kern(grid=(1, 1, 1), x=x, out=out, n=4, gain=3.0)
     np.testing.assert_allclose(out.to_numpy(), np.array([4.0, 7.0, 10.0, 13.0], np.float32))
+
+
+def test_numpy_array_ufunc_gpu_dispatch(dev):
+    """NEP-13: standard NumPy ufuncs dispatch directly to vectorized Vulkan/Slang kernels."""
+    rng = np.random.default_rng(7)
+    for n in (1, 3, 5, 1027):  # exercise float4 Load4 bulk + scalar tail paths
+        a_np = rng.uniform(0.2, 2.5, size=(n,)).astype(np.float32)
+        b_np = rng.uniform(0.2, 2.5, size=(n,)).astype(np.float32)
+        a = pahoe.asarray(a_np, device=dev)
+        b = pahoe.asarray(b_np, device=dev)
+
+        for ufunc in (
+            np.negative,
+            np.abs,
+            np.exp,
+            np.log,
+            np.sqrt,
+            np.sin,
+            np.cos,
+            np.tanh,
+            np.square,
+            np.reciprocal,
+        ):
+            got = ufunc(a)
+            assert isinstance(got, pahoe.Array), f"{ufunc.__name__} did not return pahoe.Array"
+            np.testing.assert_allclose(got.to_numpy(), ufunc(a_np), rtol=1e-4, atol=1e-4)
+
+        for ufunc in (
+            np.add,
+            np.subtract,
+            np.multiply,
+            np.divide,
+            np.power,
+            np.maximum,
+            np.minimum,
+        ):
+            got = ufunc(a, b)
+            assert isinstance(got, pahoe.Array), f"{ufunc.__name__} did not return pahoe.Array"
+            np.testing.assert_allclose(got.to_numpy(), ufunc(a_np, b_np), rtol=1e-4, atol=1e-4)
+
+        # Mixed Array + scalar and Array + ndarray stay on GPU
+        got_s1 = np.multiply(a, 2.5)
+        got_s2 = np.add(1.5, a)
+        got_np = np.maximum(a, b_np)
+        assert isinstance(got_s1, pahoe.Array)
+        assert isinstance(got_s2, pahoe.Array)
+        assert isinstance(got_np, pahoe.Array)
+        np.testing.assert_allclose(got_s1.to_numpy(), a_np * 2.5, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(got_s2.to_numpy(), 1.5 + a_np, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(got_np.to_numpy(), np.maximum(a_np, b_np), rtol=1e-5, atol=1e-5)
+
+        # Comparisons return bool pahoe.Array
+        cmp_got = np.greater(a, b)
+        assert isinstance(cmp_got, pahoe.Array) and cmp_got.dtype == np.bool_
+        np.testing.assert_array_equal(cmp_got.to_numpy(), np.greater(a_np, b_np))
+
+    # Unsupported kwargs (out=) or methods fail cleanly via NEP-13 NotImplemented -> TypeError
+    x = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
+    buf = np.empty(3, dtype=np.float32)
+    with pytest.raises(TypeError):
+        np.exp(x, out=buf)
+    with pytest.raises(TypeError):
+        np.add.outer(x, x)

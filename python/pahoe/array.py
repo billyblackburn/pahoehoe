@@ -261,6 +261,23 @@ class Array:
             raise ValueError(f"Unsupported Array API version: {api_version!r}")
         return array_api
 
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        """NEP-13 bridge: route standard NumPy ufuncs (np.exp, np.add, ...) to Vulkan/Slang kernels."""
+        # Yield to any foreign object implementing its own __array_ufunc__ protocol.
+        for x in inputs:
+            if not isinstance(x, (Array, np.ndarray)) and hasattr(x, "__array_ufunc__"):
+                if x.__array_ufunc__ is not None:
+                    return NotImplemented
+        if method != "__call__" or kwargs:
+            return NotImplemented
+        un_fn = _UFUNC_UNARY.get(ufunc)
+        if un_fn is not None and len(inputs) == 1:
+            return un_fn(inputs[0])
+        bin_fn = _UFUNC_BINARY.get(ufunc)
+        if bin_fn is not None and len(inputs) == 2:
+            return bin_fn(inputs[0], inputs[1])
+        return NotImplemented
+
     def __dlpack_device__(self) -> Tuple[int, int]:
         """Return DLPack `(device_type, device_id)` tuple (`kDLCPU = 1`, `0`)."""
         return (1, 0)
@@ -424,7 +441,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
     n = x.size
     out_buf = dev.buffer(x.shape if x.shape else (1,), np.float32)
     kern = dev.cached_kernel("array/unary.slang", entry=entry, num_buffers=2, push_bytes=12)
-    kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, float(p0), float(p1)))
+    kern.dispatch([x.buffer, out_buf], ((n + 1023) // 1024, 1, 1), push=struct.pack("<Iff", n, float(p0), float(p1)))
     return Array(out_buf, x.shape, dtype=float32)
 
 
@@ -480,7 +497,7 @@ def arange(
         out_buf = dev.buffer((builtins.max(n, 1),), np.float32)
         if n > 0:
             kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
-            kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<Iff", n, float(start), float(step)))
+            kern.dispatch([out_buf, out_buf], ((n + 1023) // 1024, 1, 1), push=struct.pack("<Iff", n, float(start), float(step)))
         return Array(out_buf, (n,), dtype=float32)
     out_buf = dev.buffer((builtins.max(n, 1),), np.int32)
     if n > 0:
@@ -508,7 +525,7 @@ def linspace(
     dev = device or default_device()
     out_buf = dev.buffer((num,), np.float32)
     kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
-    kern.dispatch([out_buf, out_buf], ((num + 255) // 256, 1, 1), push=struct.pack("<Iff", num, float(start), float(step)))
+    kern.dispatch([out_buf, out_buf], ((num + 1023) // 1024, 1, 1), push=struct.pack("<Iff", num, float(start), float(step)))
     return Array(out_buf, (num,), dtype=float32)
 
 
@@ -539,6 +556,15 @@ def clip(x: Array, min_val: float, max_val: float) -> Array: return _unary(x, "u
 
 _ARITH_OPS = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3, "pow": 4, "maximum": 5, "minimum": 6}
 _COMPARE_OPS = {"equal": 7, "less": 8, "less_equal": 9, "greater": 10, "greater_equal": 11, "not_equal": 12}
+_F32_BINARY_ENTRIES = {
+    "add": "binary_add",
+    "subtract": "binary_sub",
+    "multiply": "binary_mul",
+    "divide": "binary_div",
+    "pow": "binary_pow",
+    "maximum": "binary_max",
+    "minimum": "binary_min",
+}
 
 
 def _binary(a, b, op_name: str) -> Array:
@@ -577,6 +603,13 @@ def _binary(a, b, op_name: str) -> Array:
         dev = arr.device
         n = arr.size
         out_buf = dev.buffer(_pad_buffer_shape(arr.shape), out_storage)
+        if common == float32 and not is_cmp:
+            kern = dev.cached_kernel(
+                "array/binary.slang", entry=_F32_BINARY_ENTRIES[op_name], num_buffers=3, push_bytes=64
+            )
+            push = struct.pack("<IIIf12I", n, 0, mode, float(scalar_val), *([0] * 12))
+            kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 1023) // 1024, 1, 1), push=push)
+            return Array(out_buf, arr.shape, dtype=out_sem)
         kern = dev.cached_kernel("array/typed_binary.slang", entry="typed_binary", num_buffers=3, push_bytes=80)
         push = struct.pack(
             "<8I12I",
@@ -599,6 +632,13 @@ def _binary(a, b, op_name: str) -> Array:
     out_shape = _broadcast_shapes(aa.shape, bb.shape)
     n = _prod(out_shape)
     out_buf = dev.buffer(_pad_buffer_shape(out_shape), out_storage)
+    if common == float32 and not is_cmp and aa.shape == bb.shape:
+        kern = dev.cached_kernel(
+            "array/binary.slang", entry=_F32_BINARY_ENTRIES[op_name], num_buffers=3, push_bytes=64
+        )
+        push = struct.pack("<IIIf12I", n, 0, 0, 0.0, *([0] * 12))
+        kern.dispatch([aa.buffer, bb.buffer, out_buf], ((n + 1023) // 1024, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=out_sem)
     kern = dev.cached_kernel("array/typed_binary.slang", entry="typed_binary", num_buffers=3, push_bytes=80)
     if aa.shape == bb.shape:
         push = struct.pack("<8I12I", n, op_code, 0, 0, common_code, 0, 0, 0, *([0] * 12))
@@ -1085,3 +1125,35 @@ array_api = types.SimpleNamespace(
     concat=concat,
     stack=stack,
 )
+
+# NEP-13 NumPy ufunc dispatch tables (used by Array.__array_ufunc__).
+_UFUNC_UNARY: Dict[Any, Any] = {
+    np.negative: negative,
+    np.abs: abs,
+    np.absolute: abs,
+    np.exp: exp,
+    np.log: log,
+    np.sqrt: sqrt,
+    np.sin: sin,
+    np.cos: cos,
+    np.tanh: tanh,
+    np.square: square,
+    np.reciprocal: reciprocal,
+}
+
+_UFUNC_BINARY: Dict[Any, Any] = {
+    np.add: add,
+    np.subtract: subtract,
+    np.multiply: multiply,
+    np.divide: divide,
+    np.true_divide: divide,
+    np.power: pow,
+    np.maximum: maximum,
+    np.minimum: minimum,
+    np.equal: equal,
+    np.not_equal: not_equal,
+    np.less: less,
+    np.less_equal: less_equal,
+    np.greater: greater,
+    np.greater_equal: greater_equal,
+}

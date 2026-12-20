@@ -61,7 +61,7 @@ From source (with `pixi` toolchain):
 
 ```bash
 pixi install && pixi run build && pixi run install-editable
-pixi run test-vvl              # Full 92-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
+pixi run test-vvl              # Full 93-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
 
@@ -106,7 +106,7 @@ pahoehoe/
 ├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 92 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 93 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 
