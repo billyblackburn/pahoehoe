@@ -14,6 +14,28 @@ pahoe compare a.parquet b.parquet --fail-on-drift --json  # Schema/PSI drift gat
 pahoe run shader.slang --describe --json         # Compile & reflect (or execute with --input/--param/--output)
 ```
 
+## Recipe 0: Drop-In NumPy / SciPy (Stay in Existing Library Code)
+```python
+import numpy as np
+import pahoe
+
+x_np = np.random.default_rng(0).normal(size=(1024, 1024)).astype(np.float32)
+x = pahoe.asarray(x_np)                 # only pahoe call: move array to Vulkan
+
+y = np.exp(x)                           # NEP-13 ufunc
+s = np.cumsum(x, axis=1)                # NEP-18 array function
+idx = np.argsort(x, axis=1)             # stable GPU radix/bitonic sort
+q = np.quantile(x, 0.5, axis=1)         # order statistics
+X = np.fft.rfft2(x)                     # np.fft -> GPU FFT
+h, edges = np.histogram(x, bins=32)
+np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
+
+# SciPy: use SciPy's own solver with GPU-backed callables
+from scipy.optimize import minimize
+obj = pahoe.scipy_objective(loss_and_grad_gpu, shape=x0.shape)
+res = minimize(obj, x0.ravel(), method="L-BFGS-B", jac=True, bounds=bounds)
+```
+
 ## Recipe 1: Write & Run a Custom Slang Kernel (Auto-Grid + Reflection)
 ```python
 import numpy as np
@@ -46,11 +68,19 @@ import pahoe
 from pahoe import arrow as pa_gpu
 from pahoe import torch_bridge as tb
 
-# 1. SciPy optimize (L-BFGS-B), nonlinear least squares (trf/lm), Krylov (cg/eigsh), ODE/PDE (RK45/BDF)
-res = pahoe.minimize_slang(loss_and_grad_gpu, x0, method="L-BFGS-B", bounds=bounds)
-fit = pahoe.least_squares_slang(res_and_jac_gpu, x0, method="trf", bounds=bounds)
+# 1. SciPy APIs stay standard SciPy; pahoe supplies the GPU-backed callables
+#    (scipy.optimize.minimize, least_squares, scipy.sparse.linalg.cg/eigsh, solve_ivp, scipy.fft)
+from scipy.optimize import minimize
+from scipy.sparse.linalg import cg
+from scipy.integrate import solve_ivp
+
+obj = pahoe.scipy_objective(loss_and_grad_gpu, shape=x0.shape)
+res = minimize(obj, x0.ravel(), method="L-BFGS-B", jac=True, bounds=bounds)
+fit_obj = pahoe.scipy_residuals(res_and_jac_gpu, shape=x0.shape)
 A = pahoe.linear_operator(stencil_matvec_gpu, shape=(N, N), grid_shape=(H, W), symmetric=True)
-sol = pahoe.solve_ivp_slang(rhs_gpu, (0.0, 2.0), u0, method="RK45")
+u, info = cg(A, b, rtol=1e-5)
+sol = solve_ivp(pahoe.ode_rhs(rhs_gpu, shape=(H, W)), (0.0, 2.0), u0.ravel(), method="RK45")
+# Shortcut wrappers pahoe.minimize_slang / least_squares_slang / solve_ivp_slang also exist.
 
 # 2. PyTorch autograd.Function (Slang bwd_diff) + drop-in nn.Module / functional layers via DLPack
 slang_op = pahoe.torch_slang_op(fwd_fn, bwd_fn)
@@ -86,7 +116,7 @@ model.save_safetensors("mini_llama.safetensors")
 - `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
 - `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, and `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`)
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
-- `pahoe.scipy_bridge` — `scipy_objective`/`minimize_slang` (`L-BFGS-B`), `scipy_residuals`/`least_squares_slang` (`trf`/`lm`), `linear_operator` (`cg`/`gmres`/`eigsh`), `ode_rhs`/`solve_ivp_slang` (`RK45`/`BDF`); also exported on top-level `pahoe`
+- `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
 - `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
 - `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `maxwell_photonics.py`, `power_plants_map.py`, `power_plants_eda.py`, `mini_llama.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`

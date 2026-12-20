@@ -1,8 +1,9 @@
-"""Example: 2D Maxwell FDTD inverse silicon-photonics beam splitter via `pahoe.minimize_slang` (SciPy L-BFGS-B).
+"""Example: 2D Maxwell FDTD inverse silicon-photonics beam splitter via standard SciPy L-BFGS-B.
 
 Plugs our pure-Slang `[Differentiable]` `bwd_diff()` FDTD adjoint solver directly into
-`scipy.optimize.minimize(..., method="L-BFGS-B", jac=True)` with box constraints
-`bounds=[(1.0, 3.5)]` — zero hand-rolled optimizer, zero PyTorch, zero CUDA.
+`scipy.optimize.minimize(..., method="L-BFGS-B", jac=True)` via `pahoe.scipy_objective`
+with box constraints `bounds=[(1.0, 3.5)]` — zero hand-rolled optimizer, zero PyTorch,
+zero CUDA.
 
 Run (requires optional `scipy`):
     pip install scipy
@@ -104,21 +105,29 @@ def main() -> None:
             port_pwr, grad_design = eval_raw(x_design_gpu.to_numpy())
             return -port_pwr * scale, grad_design * scale
 
+        try:
+            from scipy.optimize import minimize
+        except ImportError as exc:
+            raise SystemExit("scipy_lbfgs_photonics.py requires SciPy: pip install scipy") from exc
+
+        obj = pahoe.scipy_objective(maxwell_loss_and_grad, shape=x0.shape, device=dev)
         t0 = time.perf_counter()
-        res = pahoe.minimize_slang(
-            maxwell_loss_and_grad,
-            x0,
+        res = minimize(
+            obj,
+            x0.ravel(),
             method="L-BFGS-B",
+            jac=True,
             bounds=[(1.0, 3.5)] * x0.size,
             options={"maxiter": 25, "ftol": 1e-9, "gtol": 1e-7},
-            device=dev,
         )
         dt_s = time.perf_counter() - t0
+        x_opt = res.x.reshape(x0.shape)
+        assert x_opt.shape == x0.shape
         p_end = -float(res.fun) / scale
         assert p_end > p0 * 3.0, f"Expected >3x power gain, got {p_end / p0:.2f}x"
         print(
             f"scipy L-BFGS-B Maxwell FDTD OK: power {p0:.3e} -> {p_end:.3e} "
-            f"({p_end / p0:.2f}x gain in {res.nit} iters / {res.objective.n_evals} evals, {dt_s:.2f}s)"
+            f"({p_end / p0:.2f}x gain in {res.nit} iters / {obj.n_evals} evals, {dt_s:.2f}s)"
         )
 
 

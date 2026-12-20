@@ -44,8 +44,8 @@
 
 | Package you already use | Bridge in `pahoehoe` |
 | --- | --- |
-| **NumPy** | `__array_ufunc__` (`np.exp`, `np.add`, … float4 `Load4`/`Store4`), Array API 2023.12, DLPack |
-| **SciPy** | `minimize_slang` (`L-BFGS-B`), `least_squares_slang` (`trf`/`lm`), `linear_operator` (`cg`/`gmres`/`eigsh`), `solve_ivp_slang` (`RK45`/`BDF`) |
+| **NumPy** | `__array_ufunc__` / `__array_function__` (`np.exp`, `np.fft.*`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted`, …), Array API 2023.12, DLPack |
+| **SciPy** | `pahoe.scipy_objective` → `scipy.optimize.minimize` (`L-BFGS-B`), `pahoe.scipy_residuals` → `least_squares`, `pahoe.linear_operator` → `scipy.sparse.linalg` (`cg`, `gmres`, `eigsh`), `pahoe.ode_rhs` → `solve_ivp`, `pahoe.fft.scipy_backend()` → `scipy.fft` (plus `pahoe.minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts) |
 | **PyTorch** | `torch_slang_op` (`autograd.Function` via `bwd_diff`), drop-in `RMSNorm`/`LayerNorm`/`FusedAttention` modules & functional layers |
 | **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply`, `eda` `.to_arrow()`/`.to_polars()`/`.to_pandas()` + `__arrow_c_stream__` |
 | **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
@@ -73,23 +73,35 @@ pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```python
 import numpy as np, pahoe
 
-saxpy = pahoe.compile_kernel("""
-[[vk::binding(0, 0)]] StructuredBuffer<float> x;
-[[vk::binding(1, 0)]] StructuredBuffer<float> y;
-[[vk::binding(2, 0)]] RWStructuredBuffer<float> out;
-struct P { uint n; float a; };
-[[vk::push_constant]] ConstantBuffer<P> pc;
-[shader("compute")] [numthreads(256, 1, 1)]
-void saxpy(uint3 tid : SV_DispatchThreadID) {
-    if (tid.x < pc.n) out[tid.x] = pc.a * x[tid.x] + y[tid.x];
-}
-""")
+# The only pahoe-specific line: move data to Vulkan once.
+x_np = np.random.default_rng(0).normal(size=(1024, 1024)).astype(np.float32)
+x = pahoe.asarray(x_np)
 
-x = pahoe.asarray(np.ones(4096, np.float32))
-y = pahoe.asarray(np.full(4096, 2.0, np.float32))
-out = pahoe.zeros(x.shape)
-saxpy(x=x, y=y, out=out, a=2.5)          # auto-reflected, auto-grid, cached
+# Standard NumPy calls now dispatch to Slang kernels on the GPU.
+e   = np.exp(x)                       # NEP-13 ufunc
+s   = np.cumsum(x, axis=1)            # NEP-18 array function
+idx = np.argsort(x, axis=1)
+q   = np.quantile(x, 0.5, axis=1)
+X   = np.fft.rfft2(x)                 # complex64 GPU FFT
+
+np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
+
+```python
+# Optional SciPy: SciPy owns the solver; Slang owns the hot evaluation.
+import pahoe
+from scipy.optimize import minimize
+
+obj = pahoe.scipy_objective(loss_and_grad_gpu, shape=x0.shape)
+res = minimize(obj, x0.ravel(), method="L-BFGS-B", jac=True, bounds=bounds)
+```
+
+See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy drop-in,
+[`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for a minimal standard
+`scipy.optimize.minimize` example, and
+[`examples/scipy_lbfgs_photonics.py`](examples/scipy_lbfgs_photonics.py) for standard SciPy
+`minimize` driving a Slang `[Differentiable]` FDTD adjoint. For custom fused kernels, use
+`pahoe.compile_kernel(...)` (see `llms.txt` / [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py)).
 
 ## More Reactive marimo Apps & Examples
 
