@@ -1,7 +1,7 @@
 // array/reduce.slang — Subgroup-accelerated axis/full reductions via Slang Wave intrinsics.
 // Strict pahoehoe binding ABI: set 0, bindings 0..1 + 16-byte push constants.
 
-[[vk::binding(0, 0)]] StructuredBuffer<float> X;
+[[vk::binding(0, 0)]] ByteAddressBuffer X;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> Y;
 
 struct ReducePC {
@@ -52,8 +52,23 @@ void run_reduce<Op : IReduceOp>(uint3 gid, uint3 lid) {
     uint base = o * pc.reduce_len * pc.inner + i;
 
     float acc = Op::identity();
-    for (uint r = lid.x; r < pc.reduce_len; r += WG) {
-        acc = Op::combine(acc, X[base + r * pc.inner]);
+    if (pc.inner == 1u && (base & 3u) == 0u) {
+        uint vec_n = pc.reduce_len >> 2u;
+        uint base_bytes = base * 4u;
+        for (uint v = lid.x; v < vec_n; v += WG) {
+            float4 x4 = asfloat(X.Load4(base_bytes + v * 16u));
+            float p0 = Op::combine(x4.x, x4.y);
+            float p1 = Op::combine(x4.z, x4.w);
+            acc = Op::combine(acc, Op::combine(p0, p1));
+        }
+        uint tail_start = vec_n << 2u;
+        for (uint r = tail_start + lid.x; r < pc.reduce_len; r += WG) {
+            acc = Op::combine(acc, asfloat(X.Load((base + r) * 4u)));
+        }
+    } else {
+        for (uint r = lid.x; r < pc.reduce_len; r += WG) {
+            acc = Op::combine(acc, asfloat(X.Load((base + r * pc.inner) * 4u)));
+        }
     }
 
     uint lane = WaveGetLaneIndex();
@@ -107,7 +122,7 @@ void reduce_argmax(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     float best_v = -3.402823466e+38f;
     uint best_i = 0u;
     for (uint r = lid.x; r < pc.reduce_len; r += WG) {
-        float v = X[base + r * pc.inner];
+        float v = asfloat(X.Load((base + r * pc.inner) * 4u));
         if (v > best_v) {
             best_v = v;
             best_i = r;

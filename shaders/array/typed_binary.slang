@@ -23,20 +23,6 @@ struct BinPC {
 [[vk::push_constant]]
 ConstantBuffer<BinPC> pc;
 
-float a_f(uint u, uint dt) {
-    return (dt == 0u) ? asfloat(u) : float(asint(u));
-}
-
-int a_i(uint u, uint dt) {
-    return (dt == 0u) ? int(asfloat(u)) : asint(u);
-}
-
-uint f_bits(float v, uint dt) {
-    if (dt == 0u) return asuint(v);
-    if (dt == 1u) return asuint(int(v));
-    return (v != 0.0f) ? 1u : 0u;
-}
-
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void typed_binary(uint3 tid : SV_DispatchThreadID) {
@@ -111,12 +97,14 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         else if (pc.op == 2u) r = a * b;
         else if (pc.op == 3u) r = (b != 0) ? (a / b) : 0;
         else if (pc.op == 4u) {
+            // Binary exponentiation: O(log e) and handles exponents > 32
             int p = 1;
-            int e = b;
-            for (int k = 0; k < 32; ++k) {
-                if (e <= 0) break;
-                p *= a;
-                e -= 1;
+            int base_v = a;
+            uint e = (b > 0) ? uint(b) : 0u;
+            while (e != 0u) {
+                if ((e & 1u) != 0u) p *= base_v;
+                e >>= 1u;
+                if (e != 0u) base_v *= base_v;
             }
             r = p;
         } else if (pc.op == 5u) r = max(a, b);

@@ -20,8 +20,42 @@ struct MlPC {
 ConstantBuffer<MlPC> pc;
 
 static const uint WG = 256u;
+static const float LOG2E = 1.4426950408889634f;
 groupshared float smem[32];
+groupshared float smem2[32];
 groupshared float smem_out;
+groupshared float smem_out2;
+
+void wg_reduce_sum2(float val0, float val1, uint lid, out float out0, out float out1) {
+    uint lane = WaveGetLaneIndex();
+    uint wave_size = WaveGetLaneCount();
+    uint wave_id = lid / wave_size;
+    uint num_waves = (WG + wave_size - 1u) / wave_size;
+    float w0 = WaveActiveSum(val0);
+    float w1 = WaveActiveSum(val1);
+    if (lane == 0u) {
+        smem[wave_id] = w0;
+        smem2[wave_id] = w1;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (wave_id == 0u) {
+        float v0 = 0.0f;
+        float v1 = 0.0f;
+        for (uint k = lane; k < num_waves; k += wave_size) {
+            v0 += smem[k];
+            v1 += smem2[k];
+        }
+        float tot0 = WaveActiveSum(v0);
+        float tot1 = WaveActiveSum(v1);
+        if (lane == 0u) {
+            smem_out = tot0;
+            smem_out2 = tot1;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    out0 = smem_out;
+    out1 = smem_out2;
+}
 
 float wg_reduce_sum(float val, uint lid) {
     uint lane = WaveGetLaneIndex();
@@ -85,7 +119,7 @@ void softmax_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             }
         }
         float row_max = wg_reduce_max(local_max, lid.x);
-        GroupMemoryBarrierWithGroupSync();
+        float row_max_l2 = row_max * LOG2E;
 
         float local_sum = 0.0f;
         if (pc.aux0 != 0u) {
@@ -93,8 +127,9 @@ void softmax_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             for (uint k = 0u; k < 4u; ++k) {
                 uint j = lid.x + k * WG;
                 if (j < D) {
-                    vals[k] -= row_max;
-                    local_sum += exp(vals[k]);
+                    float d = vals[k] - row_max;
+                    vals[k] = d;
+                    local_sum += exp2(d * LOG2E);
                 }
             }
             float log_sum = log(wg_reduce_sum(local_sum, lid.x));
@@ -108,7 +143,7 @@ void softmax_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             for (uint k = 0u; k < 4u; ++k) {
                 uint j = lid.x + k * WG;
                 if (j < D) {
-                    float e = exp(vals[k] - row_max);
+                    float e = exp2(fma(vals[k], LOG2E, -row_max_l2));
                     vals[k] = e;
                     local_sum += e;
                 }
@@ -128,11 +163,11 @@ void softmax_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         local_max = max(local_max, In0[base + j]);
     }
     float row_max = wg_reduce_max(local_max, lid.x);
-    GroupMemoryBarrierWithGroupSync();
+    float row_max_l2 = row_max * LOG2E;
 
     float local_sum = 0.0f;
     for (uint j = lid.x; j < D; j += WG) {
-        local_sum += exp(In0[base + j] - row_max);
+        local_sum += exp2(fma(In0[base + j], LOG2E, -row_max_l2));
     }
     float row_sum = wg_reduce_sum(local_sum, lid.x);
 
@@ -144,7 +179,7 @@ void softmax_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     } else {
         float inv_sum = 1.0f / row_sum;
         for (uint j = lid.x; j < D; j += WG) {
-            Out[base + j] = exp(In0[base + j] - row_max) * inv_sum;
+            Out[base + j] = exp2(fma(In0[base + j], LOG2E, -row_max_l2)) * inv_sum;
         }
     }
 }
@@ -213,9 +248,10 @@ void layernorm_last(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                 local_sq += v * v;
             }
         }
-        float mean = wg_reduce_sum(local_sum, lid.x) / float(D);
-        GroupMemoryBarrierWithGroupSync();
-        float var = max(wg_reduce_sum(local_sq, lid.x) / float(D) - mean * mean, 0.0f);
+        float tot_sum, tot_sq;
+        wg_reduce_sum2(local_sum, local_sq, lid.x, tot_sum, tot_sq);
+        float mean = tot_sum / float(D);
+        float var = max(tot_sq / float(D) - mean * mean, 0.0f);
         float inv_std = rsqrt(var + pc.f0);
         [unroll]
         for (uint k = 0u; k < 4u; ++k) {
