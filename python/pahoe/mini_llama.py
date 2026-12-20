@@ -18,6 +18,7 @@ import numpy as np
 
 from .array import Array, asarray, default_device, permute_dims, zeros
 from .cache import shader_path
+from .gguf import GGUFReader, GGUFWeight, quantized_matmul
 from .runtime import Device
 from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
 
@@ -164,6 +165,31 @@ class CharTokenizer:
         return cls(d["chars"])
 
 
+class GGUFTokenizer(CharTokenizer):
+    """Minimal token-list tokenizer for GGUF checkpoints (greedy longest-match encode)."""
+
+    def __init__(self, tokens: List[str]):
+        super().__init__([str(t) for t in tokens])
+        self._max_token_len = max((len(t) for t in self.itos if t), default=0)
+
+    def encode(self, text: str) -> np.ndarray:
+        ids: List[int] = []
+        i = 0
+        n = len(text)
+        while i < n:
+            matched = False
+            for j in range(min(n, i + self._max_token_len), i, -1):
+                tok = text[i:j]
+                if tok and tok in self.stoi:
+                    ids.append(self.stoi[tok])
+                    i = j
+                    matched = True
+                    break
+            if not matched:
+                i += 1
+        return np.array(ids, dtype=np.int32)
+
+
 @dataclass
 class MiniLlamaConfig:
     vocab_size: int
@@ -232,7 +258,7 @@ class MiniLlama:
         def _ones(shape: Tuple[int, ...]) -> Array:
             return asarray(np.ones(shape, dtype=np.float32), device=self.device)
 
-        self.params: Dict[str, Array] = {
+        self.params: Dict[str, Any] = {
             "tok_emb": _p((V, D), 0.08),
             "rms_f": _ones((D,)),
             "lm_head": _p((D, V), scale),
@@ -251,6 +277,52 @@ class MiniLlama:
         self.opt_m: Dict[str, Array] = {k: zeros(v.shape, device=self.device) for k, v in self.params.items()}
         self.opt_v: Dict[str, Array] = {k: zeros(v.shape, device=self.device) for k, v in self.params.items()}
         self._grads: Dict[str, Array] = {}
+
+    @classmethod
+    def _blank(
+        cls,
+        config: MiniLlamaConfig,
+        tokenizer: CharTokenizer,
+        *,
+        device: Optional[Device] = None,
+    ) -> "MiniLlama":
+        """Create a model shell without allocating random weights/optimizer state."""
+        obj = cls.__new__(cls)
+        obj.config = config
+        obj.tokenizer = tokenizer
+        obj.device = device or default_device()
+        obj.step_num = 0
+        obj.loss_history = []
+        obj.params = {}
+        obj.opt_m = {}
+        obj.opt_v = {}
+        obj._grads = {}
+        return obj
+
+    def _has_quantized(self) -> bool:
+        return any(isinstance(p, GGUFWeight) for p in self.params.values())
+
+    def _require_dense_params(self, action: str) -> None:
+        if self._has_quantized():
+            raise RuntimeError(
+                f"{action} requires dense float32 weights; call MiniLlama.dequantize() "
+                "after loading a quantized GGUF model"
+            )
+
+    def _ensure_optimizer_state(self) -> None:
+        for name, param in self.params.items():
+            if not isinstance(param, Array):
+                raise RuntimeError(f"Parameter {name!r} is quantized; call MiniLlama.dequantize() first")
+            if name not in self.opt_m:
+                self.opt_m[name] = zeros(param.shape, device=self.device)
+            if name not in self.opt_v:
+                self.opt_v[name] = zeros(param.shape, device=self.device)
+
+    def _linear(self, x: Array, weight: Any) -> Array:
+        # GGUFWeight stores logical (out, in) and computes x @ W.T via fused Slang dequant+matmul.
+        if isinstance(weight, GGUFWeight):
+            return quantized_matmul(x, weight)
+        return x @ weight
 
     @property
     def num_parameters(self) -> int:
@@ -337,6 +409,8 @@ class MiniLlama:
 
     def forward(self, tokens: np.ndarray, *, save_cache: bool = False) -> Tuple[Array, Optional[Dict[str, Any]]]:
         """Forward pass: `tokens` of shape `(B, T)` int32 -> logits `(B*T, V)` float32 on GPU."""
+        if save_cache:
+            self._require_dense_params("Forward with activation cache")
         B, T = tokens.shape
         N = B * T
         D = self.config.d_model
@@ -352,9 +426,9 @@ class MiniLlama:
         for i in range(self.config.n_layers):
             # 1. Pre-RMSNorm + QKV projections
             x_norm1, inv1 = self._rmsnorm_fwd(x, self.params[f"l{i}.rms1"])
-            q_flat = x_norm1 @ self.params[f"l{i}.wq"]
-            k_flat = x_norm1 @ self.params[f"l{i}.wk"]
-            v_flat = x_norm1 @ self.params[f"l{i}.wv"]
+            q_flat = self._linear(x_norm1, self.params[f"l{i}.wq"])
+            k_flat = self._linear(x_norm1, self.params[f"l{i}.wk"])
+            v_flat = self._linear(x_norm1, self.params[f"l{i}.wv"])
 
             # Reshape [B, T, H, HD] -> [B, H, T, HD] -> [BH, T, HD]
             q_h = permute_dims(q_flat.reshape(B, T, H, HD), (0, 2, 1, 3)).reshape(BH, T, HD)
@@ -372,15 +446,15 @@ class MiniLlama:
 
             # Merge heads: [B, H, T, HD] -> [B, T, H, HD] -> [N, D]
             attn_cat = permute_dims(attn_h.reshape(B, H, T, HD), (0, 2, 1, 3)).reshape(N, D)
-            attn_out = attn_cat @ self.params[f"l{i}.wo"]
+            attn_out = self._linear(attn_cat, self.params[f"l{i}.wo"])
             x1 = x + attn_out
 
             # 2. Pre-RMSNorm + SwiGLU MLP
             x_norm2, inv2 = self._rmsnorm_fwd(x1, self.params[f"l{i}.rms2"])
-            gate = x_norm2 @ self.params[f"l{i}.w_gate"]
-            up = x_norm2 @ self.params[f"l{i}.w_up"]
+            gate = self._linear(x_norm2, self.params[f"l{i}.w_gate"])
+            up = self._linear(x_norm2, self.params[f"l{i}.w_up"])
             sw = self._swiglu_fwd(gate, up)
-            mlp_out = sw @ self.params[f"l{i}.w_down"]
+            mlp_out = self._linear(sw, self.params[f"l{i}.w_down"])
             x_next = x1 + mlp_out
 
             if save_cache:
@@ -405,7 +479,7 @@ class MiniLlama:
             x = x_next
 
         x_final, inv_f = self._rmsnorm_fwd(x, self.params["rms_f"])
-        logits = x_final @ self.params["lm_head"]
+        logits = self._linear(x_final, self.params["lm_head"])
 
         cache = None
         if save_cache:
@@ -424,6 +498,7 @@ class MiniLlama:
 
     def forward_backward(self, tokens: np.ndarray, targets: np.ndarray) -> float:
         """Compute cross-entropy loss and populate GPU gradients for every parameter."""
+        self._require_dense_params("Training/backward")
         logits, cache = self.forward(tokens, save_cache=True)
         assert cache is not None
         B, T = cache["B"], cache["T"]
@@ -515,6 +590,8 @@ class MiniLlama:
         weight_decay: float = 0.01,
     ) -> None:
         """Apply fused GPU AdamW update across all parameters."""
+        self._require_dense_params("AdamW update")
+        self._ensure_optimizer_state()
         self.step_num += 1
         bc1 = 1.0 - (beta1 ** self.step_num)
         bc2 = 1.0 - (beta2 ** self.step_num)
@@ -541,6 +618,7 @@ class MiniLlama:
         callback: Optional[Callable[[int, float], None]] = None,
     ) -> TrainResult:
         """Train Mini-Llama on `text` for `steps` optimizer steps with cosine LR decay."""
+        self._require_dense_params("Training")
         data = self.tokenizer.encode(text)
         T = self.config.seq_len
         if len(data) <= T + 1:
@@ -613,9 +691,19 @@ class MiniLlama:
 
         return self.tokenizer.decode(ids)
 
+    def dequantize(self) -> "MiniLlama":
+        """Materialize any packed GGUF weights as dense float32 Arrays (enables training/saving)."""
+        for name, param in list(self.params.items()):
+            if isinstance(param, GGUFWeight):
+                # GGUFWeight logical layout is (out, in); MiniLlama params use transposed (in, out).
+                dense = np.ascontiguousarray(param.dequantize().to_numpy().T)
+                self.params[name] = asarray(dense, device=self.device)
+        return self
+
     # ---- Checkpoint Save / Load ----
 
     def save_checkpoint(self, path: str | Path) -> Path:
+        self._require_dense_params("Saving a numpy checkpoint")
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         payload: Dict[str, Any] = {
@@ -652,6 +740,7 @@ class MiniLlama:
 
     def save_safetensors(self, path: str | Path) -> Path:
         """Save model weights, config, and tokenizer as a pickle-free `.safetensors` file."""
+        self._require_dense_params("Saving safetensors")
         meta = {
             "format": "pahoehoe.mini_llama",
             "config_json": json.dumps(asdict(self.config)),
@@ -759,7 +848,7 @@ class MiniLlama:
             return expanded.reshape(n_heads * head_dim, d_model)
 
         embed_w = _req("model.embed_tokens.weight")
-        model.params["embed"] = asarray(embed_w, device=model.device)
+        model.params["tok_emb"] = asarray(embed_w, device=model.device)
         model.params["rms_f"] = asarray(_req("model.norm.weight"), device=model.device)
         if "lm_head.weight" in raw_weights:
             lm_w = raw_weights["lm_head.weight"].astype(np.float32, copy=False).T
@@ -779,4 +868,200 @@ class MiniLlama:
             model.params[f"l{i}.w_up"] = asarray(np.ascontiguousarray(_req(f"{pfx}.mlp.up_proj.weight").T), device=model.device)
             model.params[f"l{i}.w_down"] = asarray(np.ascontiguousarray(_req(f"{pfx}.mlp.down_proj.weight").T), device=model.device)
 
+        return model
+
+    @classmethod
+    def from_gguf(
+        cls,
+        path: str | Path,
+        *,
+        tokenizer: Optional[CharTokenizer] = None,
+        seq_len: Optional[int] = None,
+        device: Optional[Device] = None,
+        dequantize: bool = False,
+    ) -> "MiniLlama":
+        """Load a llama.cpp GGUF Llama checkpoint onto Vulkan with zero extra dependencies.
+
+        Supports GGUF v2/v3 files with ``general.architecture == "llama"`` and F32, F16, BF16,
+        Q4_0, or Q8_0 tensors. Quantized linear projections stay packed on the GPU and run
+        through fused Slang dequant+matmul kernels during inference (``forward`` /
+        ``generate``). Embeddings, norms, and dense weights are stored as float32 Arrays.
+        Pass ``dequantize=True`` (or call :meth:`dequantize`) to materialize dense weights for
+        training or saving checkpoints.
+        """
+        reader = GGUFReader(path)
+        meta = reader.metadata
+        arch = meta.get("general.architecture")
+        if arch != "llama":
+            raise ValueError(f"Unsupported GGUF architecture {arch!r}; MiniLlama.from_gguf supports 'llama' only")
+
+        missing = [
+            key
+            for key in (
+                "llama.embedding_length",
+                "llama.block_count",
+                "llama.attention.head_count",
+                "llama.feed_forward_length",
+            )
+            if key not in meta
+        ]
+        if missing:
+            raise ValueError(f"GGUF metadata missing required llama keys: {missing}")
+
+        def _meta_int(key: str, default: Optional[int] = None) -> Optional[int]:
+            value = meta.get(key, default)
+            if value is None:
+                return None
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+                raise ValueError(f"GGUF metadata {key!r} must be an integer, got {value!r}")
+            return int(value)
+
+        def _meta_float(key: str, default: float) -> float:
+            value = meta.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+                raise ValueError(f"GGUF metadata {key!r} must be numeric, got {value!r}")
+            return float(value)
+
+        d_model = int(_meta_int("llama.embedding_length"))
+        n_layers = int(_meta_int("llama.block_count"))
+        n_heads = int(_meta_int("llama.attention.head_count"))
+        d_ff = int(_meta_int("llama.feed_forward_length"))
+        n_kv_heads = int(_meta_int("llama.attention.head_count_kv", n_heads))
+        if d_model <= 0 or n_layers <= 0 or n_heads <= 0 or n_kv_heads <= 0 or d_ff <= 0:
+            raise ValueError(
+                f"Invalid GGUF Llama dimensions: d_model={d_model}, n_layers={n_layers}, "
+                f"n_heads={n_heads}, n_kv_heads={n_kv_heads}, d_ff={d_ff}"
+            )
+        if n_heads % n_kv_heads != 0:
+            raise ValueError(f"n_heads ({n_heads}) must be divisible by n_kv_heads ({n_kv_heads})")
+        if d_model % n_heads != 0:
+            raise ValueError(f"d_model ({d_model}) must be divisible by n_heads ({n_heads})")
+        head_dim = d_model // n_heads
+        kv_repeat = n_heads // n_kv_heads
+        key_len = _meta_int("llama.attention.key_length", head_dim)
+        val_len = _meta_int("llama.attention.value_length", head_dim)
+        if key_len != head_dim or val_len != head_dim:
+            raise ValueError(
+                f"Unsupported GGUF attention head dimensions: key_length={key_len}, "
+                f"value_length={val_len}, d_model/n_heads={head_dim}"
+            )
+        rms_eps = _meta_float("llama.attention.layer_norm_rms_epsilon", 1e-5)
+        rope_base = _meta_float("llama.rope.freq_base", 10000.0)
+        context_length = _meta_int("llama.context_length", 128)
+        context_length = 128 if context_length is None else int(context_length)
+        if seq_len is None:
+            seq_len = context_length
+        if int(seq_len) <= 0:
+            raise ValueError(f"seq_len must be positive, got {seq_len}")
+
+        # Resolve vocabulary from token_embd.weight (and optional llama.vocab_size).
+        embed_info = reader.tensor_info("token_embd.weight")
+        if len(embed_info.shape) != 2 or int(embed_info.shape[1]) != d_model:
+            raise ValueError(
+                f"GGUF token_embd.weight shape {embed_info.shape} does not match d_model={d_model}"
+            )
+        vocab_size = int(embed_info.shape[0])
+        meta_vocab = _meta_int("llama.vocab_size", vocab_size)
+        if meta_vocab != vocab_size:
+            raise ValueError(
+                f"GGUF llama.vocab_size={meta_vocab} does not match token_embd.weight rows {vocab_size}"
+            )
+
+        if tokenizer is None:
+            raw_tokens = meta.get("tokenizer.ggml.tokens")
+            if isinstance(raw_tokens, list) and len(raw_tokens) >= vocab_size:
+                tokenizer = GGUFTokenizer([str(t) for t in raw_tokens[:vocab_size]])
+            else:
+                tokenizer = CharTokenizer(
+                    [chr(i) if i < 128 else f"<{i}>" for i in range(vocab_size)]
+                )
+
+        cfg = MiniLlamaConfig(
+            vocab_size=vocab_size,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            d_ff=d_ff,
+            seq_len=int(seq_len),
+            rope_base=rope_base,
+            rms_eps=rms_eps,
+        )
+        model = cls._blank(cfg, tokenizer, device=device)
+        consumed: set[str] = set()
+
+        def _info(name: str) -> Any:
+            info = reader.tensor_info(name)
+            consumed.add(name)
+            return info
+
+        def _expect_1d(name: str, length: int) -> Array:
+            info = _info(name)
+            if tuple(info.shape) != (length,):
+                raise ValueError(f"GGUF tensor {name!r} has shape {info.shape}, expected {(length,)}")
+            return reader.load_tensor(name, device=model.device)
+
+        def _expand_kv_dense(arr: np.ndarray) -> np.ndarray:
+            if kv_repeat == 1:
+                return np.ascontiguousarray(arr)
+            reshaped = arr.reshape(n_kv_heads, head_dim, d_model)
+            expanded = np.repeat(reshaped, kv_repeat, axis=0)
+            return np.ascontiguousarray(expanded.reshape(n_heads * head_dim, d_model))
+
+        def _load_linear(
+            name: str, expected_out: int, expected_in: int, *, expand_kv: bool = False
+        ) -> Any:
+            info = _info(name)
+            expected_shape = (expected_out, expected_in)
+            if tuple(info.shape) != expected_shape:
+                raise ValueError(
+                    f"GGUF tensor {name!r} has shape {info.shape}, expected {expected_shape}"
+                )
+            weight = reader.load_quantized(name, device=model.device)
+            if isinstance(weight, GGUFWeight):
+                if expand_kv and kv_repeat > 1:
+                    weight = weight.repeat_rows(head_dim, kv_repeat)
+                return weight
+            dense = weight.to_numpy()
+            if expand_kv and kv_repeat > 1:
+                dense = _expand_kv_dense(dense)
+            # MiniLlama stores pahoe linear weights transposed as (in, out).
+            return asarray(np.ascontiguousarray(dense.T), device=model.device)
+
+        info = _info("token_embd.weight")
+        if tuple(info.shape) != (vocab_size, d_model):
+            raise ValueError(
+                f"GGUF token_embd.weight shape {info.shape}, expected {(vocab_size, d_model)}"
+            )
+        model.params["tok_emb"] = reader.load_tensor("token_embd.weight", device=model.device)
+        model.params["rms_f"] = _expect_1d("output_norm.weight", d_model)
+
+        if "output.weight" in reader.tensors:
+            model.params["lm_head"] = _load_linear("output.weight", vocab_size, d_model)
+        else:
+            # Tied embeddings: token_embd.weight is dense float32 (V, D) -> (D, V) lm_head.
+            embed_np = model.params["tok_emb"].to_numpy()
+            model.params["lm_head"] = asarray(np.ascontiguousarray(embed_np.T), device=model.device)
+
+        for i in range(n_layers):
+            pfx = f"blk.{i}"
+            model.params[f"l{i}.rms1"] = _expect_1d(f"{pfx}.attn_norm.weight", d_model)
+            model.params[f"l{i}.rms2"] = _expect_1d(f"{pfx}.ffn_norm.weight", d_model)
+            model.params[f"l{i}.wq"] = _load_linear(f"{pfx}.attn_q.weight", d_model, d_model)
+            model.params[f"l{i}.wk"] = _load_linear(
+                f"{pfx}.attn_k.weight", n_kv_heads * head_dim, d_model, expand_kv=True
+            )
+            model.params[f"l{i}.wv"] = _load_linear(
+                f"{pfx}.attn_v.weight", n_kv_heads * head_dim, d_model, expand_kv=True
+            )
+            model.params[f"l{i}.wo"] = _load_linear(f"{pfx}.attn_output.weight", d_model, d_model)
+            model.params[f"l{i}.w_gate"] = _load_linear(f"{pfx}.ffn_gate.weight", d_ff, d_model)
+            model.params[f"l{i}.w_up"] = _load_linear(f"{pfx}.ffn_up.weight", d_ff, d_model)
+            model.params[f"l{i}.w_down"] = _load_linear(f"{pfx}.ffn_down.weight", d_model, d_ff)
+
+        extra = sorted(set(reader.tensors) - consumed)
+        if extra:
+            raise ValueError(f"Unsupported GGUF tensors for MiniLlama: {extra}")
+
+        if dequantize:
+            model.dequantize()
         return model

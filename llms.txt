@@ -3,7 +3,7 @@
 > Bridge-first Slang + Vulkan compute runtime for Python. Only 1 required dependency (`numpy`), zero CUDA.
 > Stay in the Python tools you already use (`scipy`, `torch`, `polars`, `duckdb`, `pandas`, `pyarrow`, `sklearn`, `arviz`) — offload only the hot inner kernels that benefit from the GPU.
 > Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
-> Full copy-paste recipes and runnable per-package scripts for every plugin (NumPy, SciPy, Xarray, Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch, scikit-learn handoff/preprocessing, ArviZ, GeoPandas/Lonboard, IPython, marimo, HuggingFace): `examples/plugins/` (guide `examples/plugins/README.md`); combined runnable demo: `examples/python_tooling.py`.
+> Full copy-paste recipes and runnable per-package scripts for every plugin (NumPy, SciPy, Xarray, Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch, scikit-learn handoff/preprocessing, ArviZ, GeoPandas/Lonboard, IPython, marimo, HuggingFace, GGUF/MiniLlama): `examples/plugins/` (guide `examples/plugins/README.md`); combined runnable demo: `examples/python_tooling.py`.
 
 ## Install & Agent CLI
 ```bash
@@ -104,6 +104,13 @@ drift_df = pahoe.eda.compare(base_df, cur_df).to_polars()  # or .to_arrow() / .t
 from pahoe.mini_llama import MiniLlama
 model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")
 model.save_safetensors("mini_llama.safetensors")
+
+# 7. Zero-dependency GGUF v2/v3 + quantized MiniLlama (F32/F16/BF16/Q4_0/Q8_0; fused Slang matmul)
+reader = pahoe.GGUFReader("model.gguf")                    # pure-NumPy header parse
+w_dense = reader.load_tensor("blk.0.attn_q.weight")        # Slang dequant -> float32 Array
+model = MiniLlama.from_gguf("model.gguf")                  # packed Q4_0/Q8_0/F16 inference
+logits, _ = model.forward(tokens)                          # fused Slang dequant+matmul
+model.dequantize()                                         # dense float32 weights for training
 ```
 
 ## Core API Surface
@@ -116,7 +123,8 @@ model.save_safetensors("mini_llama.safetensors")
 - `pahoe.photonic_fdtd` — reusable 2D Maxwell FDTD forward/adjoint handle (`PhotonicFDTD.power`, `power_and_grad`, `power_and_grad_design`) over the Slang `bwd_diff` domain kernels; pairs with `pahoe.scipy_objective` / `scipy.optimize.minimize`
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
 - `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
-- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, and `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`)
+- `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + fused Slang `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0)
+- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`), and `from_gguf()` with packed Q4_0/Q8_0/F16 linear weights + `dequantize()` for training
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
 - `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack

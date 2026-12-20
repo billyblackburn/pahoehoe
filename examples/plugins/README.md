@@ -19,6 +19,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load and HF loader note
+- [`gguf_example.py`](gguf_example.py) — zero-dep GGUF parse/write + Slang Q4_0/Q8_0/F16 MiniLlama inference
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 - [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
@@ -570,6 +571,38 @@ from pahoe.mini_llama import MiniLlama
 model = MiniLlama.from_hf_llama_safetensors("path/to/hf_llama_dir")
 model.save_safetensors("mini_llama.safetensors")
 ```
+
+---
+
+## GGUF / quantized MiniLlama (no extra package)
+
+**Stepping in for:** `llama.cpp` / `transformers` GGUF checkpoint loading and CPU
+dequantization for MiniLlama. `pahoe.gguf` parses GGUF v2/v3 headers/metadata/tensor infos in
+pure Python/NumPy, and Slang kernels run Q4_0/Q8_0/F16/BF16 dequantization plus fused
+Q4_0/Q8_0/F16 dequant+matmul; no `gguf`, `llama-cpp-python`, `torch`, or `transformers`
+dependency is needed.
+
+```python
+from pahoe.gguf import GGUFReader
+from pahoe.mini_llama import MiniLlama
+
+reader = GGUFReader("model.gguf")                  # header-only parse; no weights loaded yet
+print(reader.metadata["general.architecture"], len(reader.tensors))
+dense = reader.load_tensor("blk.0.attn_q.weight", device=dev)  # Slang-dequantized float32 Array
+packed = reader.load_quantized("blk.0.attn_q.weight", device=dev)  # GGUFWeight (Q4_0/Q8_0/F16)
+
+model = MiniLlama.from_gguf("model.gguf", device=dev)  # linear weights stay packed on Vulkan
+logits, _ = model.forward(tokens)                       # fused Slang dequant + matmul
+# model.dequantize()  # materialize dense float32 Arrays for training / checkpoint saving
+```
+
+`MiniLlama.from_gguf` supports `general.architecture == "llama"` checkpoints with F32/F16/BF16/
+Q4_0/Q8_0 tensors, GQA K/V expansion, tied embeddings fallback, and a greedy token-list
+tokenizer fallback from `tokenizer.ggml.tokens` (pass `tokenizer=` for production models).
+Quantized models are inference-only while weights stay packed; call `dequantize()` before
+`forward_backward`, `train`, or checkpoint saving. Unsupported tensor types (for example Q4_K)
+raise a clear error. The zero-dep `pahoe.save_gguf` writer supports F32/F16/BF16/Q4_0/Q8_0
+round-trips and powers [`gguf_example.py`](gguf_example.py).
 
 ---
 

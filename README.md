@@ -51,7 +51,7 @@
 | **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
 | **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
-| **HuggingFace** | Zero-dep `.safetensors` (F32/F16/BF16) + `MiniLlama.from_hf_llama_safetensors()` (GQA, tied embeddings) |
+| **HuggingFace** | Zero-dep `.safetensors` (F32/F16/BF16) + `MiniLlama.from_hf_llama_safetensors()` (GQA, tied embeddings); zero-dep GGUF v2/v3 parser/writer + `MiniLlama.from_gguf()` with packed Q4_0/Q8_0/F16 fused Slang dequant+matmul |
 
 ## Quickstart
 
@@ -106,7 +106,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 Per-package runnable examples live in [`examples/plugins/`](examples/plugins/): NumPy, SciPy,
 Xarray, Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch, scikit-learn
-handoff/preprocessing, ArviZ, Jupyter/IPython, marimo, and HuggingFace `.safetensors`. See
+handoff/preprocessing, ArviZ, Jupyter/IPython, marimo, HuggingFace `.safetensors`, and GGUF/MiniLlama. See
 [`examples/plugins/README.md`](examples/plugins/README.md) for the full guide and
 [`examples/python_tooling.py`](examples/python_tooling.py) for the combined CI-tested demo.
 

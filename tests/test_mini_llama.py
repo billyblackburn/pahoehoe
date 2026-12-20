@@ -187,7 +187,7 @@ def test_hf_llama_bf16_gqa_safetensors_loader(device, tmp_path):
     assert model.config.d_ff == DFF
 
     # Verify tied lm_head matches embed^T (after BF16 rounding)
-    np.testing.assert_allclose(model.params["lm_head"].to_numpy(), model.params["embed"].to_numpy().T, atol=1e-6)
+    np.testing.assert_allclose(model.params["lm_head"].to_numpy(), model.params["tok_emb"].to_numpy().T, atol=1e-6)
     # Verify GQA expansion repeated each KV head twice
     wk = model.params["l0.wk"].to_numpy()  # [D, H*HD]
     np.testing.assert_allclose(wk[:, 0:HD], wk[:, HD : 2 * HD], atol=1e-6)
