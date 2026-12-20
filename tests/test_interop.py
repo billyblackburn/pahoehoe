@@ -439,3 +439,113 @@ def test_safetensors_roundtrip_gpu_arrays_and_metadata(device, tmp_path):
         assert loaded[k].dtype == orig.dtype
         assert loaded[k].shape == orig.shape
         np.testing.assert_array_equal(loaded[k].to_numpy(), orig.to_numpy())
+
+
+def test_torch_bridge_nn_functional_and_modules(device, monkeypatch):
+    """Verify lazy PyTorch functional and nn.Module drop-in wrappers for pahoe.nn."""
+    import sys
+    import types
+
+    from pahoe import torch_bridge as tb
+
+    # Missing torch -> actionable ImportError
+    monkeypatch.setitem(sys.modules, "torch", None)
+    with pytest.raises(ImportError, match="pip install torch"):
+        tb.torch_rmsnorm(None, None, device=device)
+    with pytest.raises(ImportError, match="pip install torch"):
+        tb.torch_rmsnorm_module(16, device=device)
+
+    class _FakeTensor:
+        def __init__(self, arr: np.ndarray):
+            self._arr = np.ascontiguousarray(arr, dtype=np.float32)
+            self.shape = self._arr.shape
+            self.device = "cpu"
+            self.dtype = np.float32
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def contiguous(self):
+            return self
+
+        def to(self, *, device=None, dtype=None):
+            return _FakeTensor(self._arr.astype(dtype or self.dtype))
+
+        def __dlpack__(self, **kwargs):
+            return self._arr.__dlpack__(**kwargs)
+
+        def __dlpack_device__(self):
+            return self._arr.__dlpack_device__()
+
+    class _FakeModule:
+        def __call__(self, *args, **kwargs):
+            return self.forward(*args, **kwargs)
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.float32 = np.float32
+    fake_torch.ones = lambda shape, dtype=np.float32: _FakeTensor(np.ones(shape, dtype=dtype))
+    fake_torch.zeros = lambda shape, dtype=np.float32: _FakeTensor(np.zeros(shape, dtype=dtype))
+    fake_torch.from_dlpack = lambda obj: _FakeTensor(np.from_dlpack(obj))
+    fake_torch.nn = types.SimpleNamespace(Module=_FakeModule, Parameter=lambda t: t)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    rng = np.random.default_rng(123)
+    x_np = rng.standard_normal((4, 16)).astype(np.float32)
+    w_np = rng.uniform(0.5, 1.5, size=(16,)).astype(np.float32)
+    b_np = rng.uniform(-0.5, 0.5, size=(16,)).astype(np.float32)
+    x_t, w_t, b_t = _FakeTensor(x_np), _FakeTensor(w_np), _FakeTensor(b_np)
+
+    # Reference numpy math
+    x_shift = x_np - x_np.max(axis=-1, keepdims=True)
+    exp_x = np.exp(x_shift)
+    ref_sm = exp_x / exp_x.sum(axis=-1, keepdims=True)
+    ref_lsm = x_shift - np.log(exp_x.sum(axis=-1, keepdims=True))
+    ref_rms = x_np / np.sqrt(np.mean(x_np * x_np, axis=-1, keepdims=True) + 1e-6) * w_np
+    mean = x_np.mean(axis=-1, keepdims=True)
+    var = np.mean((x_np - mean) ** 2, axis=-1, keepdims=True)
+    ref_ln = (x_np - mean) / np.sqrt(var + 1e-5) * w_np + b_np
+
+    # Functional wrappers
+    np.testing.assert_allclose(tb.torch_softmax(x_t, dim=-1, device=device)._arr, ref_sm, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(tb.torch_log_softmax(x_t, dim=-1, device=device)._arr, ref_lsm, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(tb.torch_rmsnorm(x_t, w_t, eps=1e-6, device=device)._arr, ref_rms, rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(
+        tb.torch_layernorm(x_t, w_t, b_t, eps=1e-5, device=device)._arr, ref_ln, rtol=1e-4, atol=1e-4
+    )
+
+    # Causal fused attention reference on (H=2, N=8, D=16)
+    H, N, D = 2, 8, 16
+    q_np = rng.standard_normal((H, N, D)).astype(np.float32)
+    k_np = rng.standard_normal((H, N, D)).astype(np.float32)
+    v_np = rng.standard_normal((H, N, D)).astype(np.float32)
+    scores = np.matmul(q_np, np.swapaxes(k_np, -1, -2)) / np.sqrt(float(D))
+    causal_mask = np.triu(np.ones((N, N), dtype=bool), k=1)
+    scores = np.where(causal_mask[None, :, :], -1e9, scores)
+    s_shift = scores - scores.max(axis=-1, keepdims=True)
+    probs = np.exp(s_shift) / np.exp(s_shift).sum(axis=-1, keepdims=True)
+    ref_attn = np.matmul(probs, v_np)
+
+    q_t, k_t, v_t = _FakeTensor(q_np), _FakeTensor(k_np), _FakeTensor(v_np)
+    out_attn = tb.torch_fused_attention(q_t, k_t, v_t, causal=True, device=device)
+    np.testing.assert_allclose(out_attn._arr, ref_attn, rtol=1e-4, atol=1e-4)
+
+    # nn.Module factories
+    rms_mod = tb.torch_rmsnorm_module(16, eps=1e-6, device=device)
+    assert isinstance(rms_mod, fake_torch.nn.Module)
+    assert rms_mod.weight.shape == (16,)
+    rms_mod.weight = w_t
+    np.testing.assert_allclose(rms_mod(x_t)._arr, ref_rms, rtol=1e-4, atol=1e-4)
+
+    ln_mod = tb.torch_layernorm_module(16, eps=1e-5, device=device)
+    assert isinstance(ln_mod, fake_torch.nn.Module)
+    assert ln_mod.weight.shape == (16,) and ln_mod.bias.shape == (16,)
+    ln_mod.weight = w_t
+    ln_mod.bias = b_t
+    np.testing.assert_allclose(ln_mod(x_t)._arr, ref_ln, rtol=1e-4, atol=1e-4)
+
+    attn_mod = tb.torch_fused_attention_module(causal=True, device=device)
+    assert isinstance(attn_mod, fake_torch.nn.Module)
+    np.testing.assert_allclose(attn_mod(q_t, k_t, v_t)._arr, ref_attn, rtol=1e-4, atol=1e-4)

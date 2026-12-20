@@ -9,16 +9,17 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional, Sequence, Tuple, Union
 
+from . import nn as _pahoe_nn
 from .array import Array, default_device, from_dlpack
 from .runtime import Device
 
 
-def _import_torch() -> Any:
+def _import_torch(caller: str = "torch_slang_op()") -> Any:
     try:
         import torch
     except ImportError as exc:
         raise ImportError(
-            "torch_slang_op() requires optional dependency 'torch'. Install with: pip install torch"
+            f"{caller} requires optional dependency 'torch'. Install with: pip install torch"
         ) from exc
     return torch
 
@@ -107,3 +108,144 @@ def torch_slang_op(
 
     _PahoeAutogradFn.__name__ = name
     return _PahoeAutogradFn.apply
+
+
+def torch_softmax(x: Any, dim: int = -1, *, device: Optional[Device] = None) -> Any:
+    """Drop-in PyTorch wrapper for subgroup-accelerated Vulkan ``pahoe.nn.softmax``."""
+    torch = _import_torch("torch_softmax()")
+    dev = device or default_device()
+    out = _pahoe_nn.softmax(_tensor_to_pahoe(x, dev), axis=dim)
+    return _pahoe_to_tensor(out, torch, like=x)
+
+
+def torch_log_softmax(x: Any, dim: int = -1, *, device: Optional[Device] = None) -> Any:
+    """Drop-in PyTorch wrapper for subgroup-accelerated Vulkan ``pahoe.nn.log_softmax``."""
+    torch = _import_torch("torch_log_softmax()")
+    dev = device or default_device()
+    out = _pahoe_nn.log_softmax(_tensor_to_pahoe(x, dev), axis=dim)
+    return _pahoe_to_tensor(out, torch, like=x)
+
+
+def torch_rmsnorm(x: Any, weight: Any, eps: float = 1e-6, *, device: Optional[Device] = None) -> Any:
+    """Drop-in PyTorch wrapper for subgroup-accelerated Vulkan ``pahoe.nn.rmsnorm``."""
+    torch = _import_torch("torch_rmsnorm()")
+    dev = device or default_device()
+    out = _pahoe_nn.rmsnorm(_tensor_to_pahoe(x, dev), _tensor_to_pahoe(weight, dev), eps=eps)
+    return _pahoe_to_tensor(out, torch, like=x)
+
+
+def torch_layernorm(x: Any, weight: Any, bias: Any, eps: float = 1e-5, *, device: Optional[Device] = None) -> Any:
+    """Drop-in PyTorch wrapper for subgroup-accelerated Vulkan ``pahoe.nn.layernorm``."""
+    torch = _import_torch("torch_layernorm()")
+    dev = device or default_device()
+    out = _pahoe_nn.layernorm(
+        _tensor_to_pahoe(x, dev),
+        _tensor_to_pahoe(weight, dev),
+        _tensor_to_pahoe(bias, dev),
+        eps=eps,
+    )
+    return _pahoe_to_tensor(out, torch, like=x)
+
+
+def torch_fused_attention(
+    q: Any,
+    k: Any,
+    v: Any,
+    *,
+    scale: Optional[float] = None,
+    causal: bool = False,
+    device: Optional[Device] = None,
+) -> Any:
+    """Drop-in PyTorch wrapper for FlashAttention-style Vulkan ``pahoe.nn.fused_attention``."""
+    torch = _import_torch("torch_fused_attention()")
+    dev = device or default_device()
+    out = _pahoe_nn.fused_attention(
+        _tensor_to_pahoe(q, dev),
+        _tensor_to_pahoe(k, dev),
+        _tensor_to_pahoe(v, dev),
+        scale=scale,
+        causal=causal,
+    )
+    return _pahoe_to_tensor(out, torch, like=q)
+
+
+def torch_rmsnorm_module(
+    normalized_shape: int,
+    *,
+    eps: float = 1e-6,
+    device: Optional[Device] = None,
+) -> Any:
+    """Create a ``torch.nn.Module`` backed by Vulkan Slang ``pahoe.nn.rmsnorm``."""
+    torch = _import_torch("torch_rmsnorm_module()")
+    dim = int(normalized_shape)
+
+    class PahoeRMSNorm(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones((dim,), dtype=torch.float32))
+            self.eps = float(eps)
+            self._pahoe_device = device
+
+        def forward(self, x: Any) -> Any:
+            return torch_rmsnorm(x, self.weight, eps=self.eps, device=self._pahoe_device)
+
+    return PahoeRMSNorm()
+
+
+def torch_layernorm_module(
+    normalized_shape: int,
+    *,
+    eps: float = 1e-5,
+    device: Optional[Device] = None,
+) -> Any:
+    """Create a ``torch.nn.Module`` backed by Vulkan Slang ``pahoe.nn.layernorm``."""
+    torch = _import_torch("torch_layernorm_module()")
+    dim = int(normalized_shape)
+
+    class PahoeLayerNorm(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones((dim,), dtype=torch.float32))
+            self.bias = torch.nn.Parameter(torch.zeros((dim,), dtype=torch.float32))
+            self.eps = float(eps)
+            self._pahoe_device = device
+
+        def forward(self, x: Any) -> Any:
+            return torch_layernorm(x, self.weight, self.bias, eps=self.eps, device=self._pahoe_device)
+
+    return PahoeLayerNorm()
+
+
+def torch_fused_attention_module(
+    *,
+    scale: Optional[float] = None,
+    causal: bool = False,
+    device: Optional[Device] = None,
+) -> Any:
+    """Create a ``torch.nn.Module`` backed by Vulkan Slang ``pahoe.nn.fused_attention``."""
+    torch = _import_torch("torch_fused_attention_module()")
+
+    class PahoeFusedAttention(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.scale = scale
+            self.causal = bool(causal)
+            self._pahoe_device = device
+
+        def forward(self, q: Any, k: Any, v: Any) -> Any:
+            return torch_fused_attention(q, k, v, scale=self.scale, causal=self.causal, device=self._pahoe_device)
+
+    return PahoeFusedAttention()
+
+
+__all__ = [
+    "torch_slang_op",
+    "torch_softmax",
+    "torch_log_softmax",
+    "torch_rmsnorm",
+    "torch_layernorm",
+    "torch_fused_attention",
+    "torch_rmsnorm_module",
+    "torch_layernorm_module",
+    "torch_fused_attention_module",
+]

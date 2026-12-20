@@ -5,7 +5,7 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 
-from . import array, arrow, bench, cache, eda, features, mcmc, mini_llama, nn, runtime, slang_rt, testing
+from . import array, arrow, bench, cache, eda, features, mcmc, mini_llama, nn, runtime, slang_rt, testing, torch_bridge
 from .array import (
     Array,
     arange,
@@ -79,6 +79,7 @@ __all__ = [
     "runtime",
     "slang_rt",
     "testing",
+    "torch_bridge",
     # Core runtime
     "Buffer",
     "Device",
