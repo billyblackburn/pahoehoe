@@ -176,3 +176,29 @@ def polars_expr(
         return pl.from_arrow(out_col)
 
     return struct_expr.map_batches(_multi_batch, return_dtype=return_dtype)
+
+
+def pandas_apply(
+    fn: Callable[..., Column],
+    *series: Any,
+    name: Optional[str] = None,
+    device: Optional[Device] = None,
+) -> Any:
+    """Apply a GPU `Column`-level function to one or more `pandas.Series` and return a `pandas.Series`.
+
+    Example
+    -------
+    ```python
+    df["ratio"] = pahoe.arrow.pandas_apply(pa_gpu.div, df["a"], df["b"], name="ratio")
+    ```
+    """
+    if not series:
+        raise ValueError("pandas_apply() requires at least one pandas.Series argument")
+    dev = device or default_device()
+    gpu_cols = [Column.from_pandas(s, device=dev) for s in series]
+    out_col = fn(*gpu_cols)
+    if not isinstance(out_col, Column):
+        raise TypeError(
+            f"pandas_apply() GPU function must return a pahoe.arrow.Column, got {type(out_col).__name__}"
+        )
+    return out_col.to_pandas(name=name)

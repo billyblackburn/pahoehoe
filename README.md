@@ -47,7 +47,7 @@
 | **NumPy** | `__array_ufunc__` (`np.exp`, `np.add`, … float4 `Load4`/`Store4`), Array API 2023.12, DLPack |
 | **SciPy** | `minimize_slang` (`L-BFGS-B`), `least_squares_slang` (`trf`/`lm`), `linear_operator` (`cg`/`gmres`/`eigsh`), `solve_ivp_slang` (`RK45`/`BDF`) |
 | **PyTorch** | `torch_slang_op` (`autograd.Function` via `bwd_diff`), drop-in `RMSNorm`/`LayerNorm`/`FusedAttention` modules & functional layers |
-| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `eda` `.to_arrow()`/`.to_polars()`/`.to_pandas()` + `__arrow_c_stream__` |
+| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply`, `eda` `.to_arrow()`/`.to_polars()`/`.to_pandas()` + `__arrow_c_stream__` |
 | **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
 | **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
@@ -66,7 +66,7 @@ From source (with `pixi` toolchain):
 
 ```bash
 pixi install && pixi run build && pixi run install-editable
-pixi run test-vvl              # Full 95-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
+pixi run test-vvl              # Full 96-test suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
 
@@ -111,7 +111,7 @@ pahoehoe/
 ├── apps/         # 8 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 95 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 96 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 

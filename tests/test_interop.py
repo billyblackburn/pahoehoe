@@ -464,6 +464,42 @@ def test_column_to_pandas_and_to_geopandas_contract(device, monkeypatch):
         pa_gpu.to_geopandas(tbl, geometry_col="missing_geom")
 
 
+def test_column_from_pandas_and_pandas_apply(device, monkeypatch):
+    """Verify Column.from_pandas() and pahoe.arrow.pandas_apply() preserve nulls and fail loudly."""
+    import sys
+    import types
+
+    class _FakeSeries:
+        def __init__(self, data, name=None):
+            self._data = data
+            self.name = name
+
+        def to_numpy(self):
+            return np.array(self._data, dtype=object) if any(v is None for v in self._data) else np.asarray(self._data)
+
+    fake_pd = types.ModuleType("pandas")
+    fake_pd.Series = _FakeSeries
+    monkeypatch.setitem(sys.modules, "pandas", fake_pd)
+
+    s_a = _FakeSeries([10.0, None, 30.0, 40.0], name="a")
+    s_b = _FakeSeries([2.0, 5.0, None, 8.0], name="b")
+
+    col_a = pa_gpu.from_pandas(s_a, device=device)
+    assert col_a.name == "a"
+    assert col_a.to_list() == [10.0, None, 30.0, 40.0]
+
+    # GPU division via pandas_apply preserves nulls on both sides
+    out = pa_gpu.pandas_apply(pa_gpu.div, s_a, s_b, name="ratio", device=device)
+    assert isinstance(out, _FakeSeries)
+    assert out.name == "ratio"
+    assert out._data == [5.0, None, None, 5.0]
+
+    with pytest.raises(ValueError, match="at least one"):
+        pa_gpu.pandas_apply(pa_gpu.div, device=device)
+    with pytest.raises(TypeError, match="pahoe.arrow.Column"):
+        pa_gpu.pandas_apply(lambda a: 123, s_a, device=device)
+
+
 def test_safetensors_roundtrip_gpu_arrays_and_metadata(device, tmp_path):
     """Zero-dependency safetensors save/load round-trips float32, int32, bool GPU Arrays + metadata."""
     weights = {

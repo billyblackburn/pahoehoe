@@ -199,6 +199,57 @@ class Column:
         return cls._from_host_data(host, dev)
 
     @classmethod
+    def from_pandas(cls, series: Any, *, name: Optional[str] = None, device: Optional[Device] = None) -> "Column":
+        """Import a `pandas.Series` into a GPU `Column` (prefers Arrow when real pandas + pyarrow exist)."""
+        dev = device or default_device()
+        col_name = name if name is not None else (getattr(series, "name", None) or "")
+        import sys
+
+        pd_mod = sys.modules.get("pandas")
+        if pd_mod is not None and hasattr(pd_mod, "__version__"):
+            try:
+                import pyarrow as pa
+
+                pa_arr = pa.array(series, from_pandas=True)
+                col = cls.from_arrow(pa_arr, device=dev)
+                if col_name and col.name != col_name:
+                    col.field = ArrowField(
+                        name=str(col_name),
+                        dtype=col.field.dtype,
+                        nullable=col.field.nullable,
+                        metadata=col.field.metadata,
+                    )
+                return col
+            except (ImportError, AttributeError, TypeError):
+                pass
+
+        raw_vals = series.to_numpy() if hasattr(series, "to_numpy") else series
+        arr = np.asarray(raw_vals)
+        if arr.dtype == object:
+            # Handle Python lists/object Series containing None (e.g. nullable float/int/bool stubs)
+            non_null = [v for v in arr.tolist() if v is not None]
+            if not non_null:
+                return cls.from_numpy(
+                    np.zeros((arr.size,), dtype=np.float64),
+                    validity=np.zeros((arr.size,), dtype=np.bool_),
+                    name=str(col_name),
+                    device=dev,
+                )
+            if all(isinstance(v, bool) for v in non_null):
+                dt = np.bool_
+                fill = False
+            elif all(isinstance(v, int) and not isinstance(v, bool) for v in non_null):
+                dt = np.int64
+                fill = 0
+            else:
+                dt = np.float64
+                fill = 0.0
+            vals = np.array([fill if v is None else v for v in arr.tolist()], dtype=dt)
+            valid = np.array([v is not None for v in arr.tolist()], dtype=np.bool_)
+            return cls.from_numpy(vals, validity=valid, name=str(col_name), device=dev)
+        return cls.from_numpy(arr, name=str(col_name), device=dev)
+
+    @classmethod
     def from_numpy(
         cls,
         values: np.ndarray,
