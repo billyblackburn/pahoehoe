@@ -9,8 +9,10 @@ These stay in ordinary NumPy / SciPy APIs; `pahoehoe` only supplies the GPU back
 - [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
 - [`scipy_lbfgs_photonics.py`](scipy_lbfgs_photonics.py) — 2D Maxwell FDTD inverse beam splitter using `scipy.optimize.minimize`, `pahoe.scipy_objective`, and the reusable `pahoe.photonic_fdtd(...)` handle (requires optional SciPy).
 
-Full recipes for SciPy, Polars, DuckDB, PyArrow, pandas, PyTorch, scikit-learn-style preprocessing,
-ArviZ, GeoPandas/Lonboard, and IPython live in [`docs/plugins.md`](../docs/plugins.md).
+Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) (guide:
+[`plugins/README.md`](plugins/README.md)): NumPy, SciPy, Polars, DuckDB, PyArrow/GeoArrow,
+GeoPandas, Lonboard, pandas, PyTorch, scikit-learn-style preprocessing, ArviZ, IPython, and
+HuggingFace `.safetensors`.
 
 ## Custom kernels — no pluggable Python/Vulkan library
 

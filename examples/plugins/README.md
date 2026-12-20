@@ -1,7 +1,27 @@
 # pahoehoe plugin guide — stay in your existing Python tooling
 
 `pahoehoe` has one required dependency (`numpy`) and pluggable, lazily-imported bridges for
-the tools you already use. Install only the packages you actually use:
+the tools you already use. Each plugin has a runnable or copy-paste example in this folder:
+
+- [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
+- [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
+- [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
+- [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
+- [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
+- [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
+- [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
+- [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
+- [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
+- [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
+- [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
+- [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
+- [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load and HF loader note
+- [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
+
+Run any script directly, e.g. `python examples/plugins/polars_example.py`. The combined
+CI-tested demo for installed packages is [`../python_tooling.py`](../python_tooling.py).
+
+Install only the packages you actually use:
 
 ```bash
 pip install pahoehoe                 # numpy + Vulkan/Slang runtime
@@ -110,8 +130,8 @@ with scipy.fft.set_backend(pahoe.fft.scipy_backend(device=dev)):
 Shortcut wrappers `pahoe.minimize_slang`, `pahoe.least_squares_slang`, and
 `pahoe.solve_ivp_slang` are also available.
 
-Run [`examples/scipy_quickstart.py`](../examples/scipy_quickstart.py) or
-[`examples/scipy_lbfgs_photonics.py`](../examples/scipy_lbfgs_photonics.py) for complete scripts.
+Run [`../scipy_quickstart.py`](../scipy_quickstart.py) or
+[`../scipy_lbfgs_photonics.py`](../scipy_lbfgs_photonics.py) for complete scripts.
 
 ---
 
@@ -373,4 +393,4 @@ model.save_safetensors("mini_llama.safetensors")
 - **PyTorch** and **SciPy** GPU calls require those optional packages to be installed; without
   them the corresponding bridge functions raise an actionable `ImportError`.
 - **Custom-kernel domains** (photonics FDTD, EDA profiling kernels, pure-Slang MiniLlama) have
-  no drop-in zero-CUDA Vulkan package yet; see [`examples/README.md`](../examples/README.md).
+  no drop-in zero-CUDA Vulkan package yet; see [`../README.md`](../README.md).

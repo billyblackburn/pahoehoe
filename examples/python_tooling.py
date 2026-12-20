@@ -1,7 +1,7 @@
 """Show pahoehoe plugins with traditional Python tooling: NumPy, PyArrow, Polars, DuckDB.
 
 SciPy, pandas, PyTorch, ArviZ, GeoPandas, Lonboard, and IPython recipes live in
-``docs/plugins.md`` (their packages are optional and lazy-imported).
+``examples/plugins/`` (their packages are optional and lazy-imported).
 
 Run:
     python examples/python_tooling.py

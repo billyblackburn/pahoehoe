@@ -102,61 +102,13 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 [`examples/scipy_lbfgs_photonics.py`](examples/scipy_lbfgs_photonics.py) for standard SciPy
 `minimize` driving a Slang `[Differentiable]` FDTD adjoint.
 
-## Plugin cookbook — stay in your existing Python tooling
+## Plugin examples — stay in your existing Python tooling
 
-Full copy-paste recipes for **NumPy, SciPy, Polars, DuckDB, PyArrow/GeoArrow, pandas, PyTorch,
-scikit-learn-style preprocessing, ArviZ, Jupyter/IPython, and HuggingFace `.safetensors`**:
-[`docs/plugins.md`](docs/plugins.md). Runnable verified plugins: [`examples/python_tooling.py`](examples/python_tooling.py).
-
-```python
-# Polars: inline GPU plugin expression inside a normal LazyFrame
-import polars as pl, pahoe
-from pahoe import arrow as pa_gpu
-
-df = pl.DataFrame({"x": [10.0, None, 30.0], "y": [2.0, 4.0, None]})
-out = (
-    df.lazy()
-    .with_columns(
-        pa_gpu.polars_expr(
-            lambda a, b: pa_gpu.div(a, b),     # GPU kernel, NULL-preserving
-            "x", "y", return_dtype=pl.Float64, device=dev,
-        ).alias("ratio")
-    )
-    .filter(pl.col("ratio").is_not_null())
-    .collect()
-)
-```
-
-```python
-# DuckDB: register a GPU Arrow UDF, then call it from normal SQL
-import duckdb, pahoe
-from pahoe import arrow as pa_gpu
-
-con = duckdb.connect()
-pa_gpu.register_duckdb_udf(
-    con, "gpu_div", lambda a, b: pa_gpu.div(a, b),
-    ["DOUBLE", "DOUBLE"], "DOUBLE", device=dev,
-)
-rows = con.execute("""
-    SELECT name, gpu_div(x, y) AS ratio
-    FROM (VALUES ('a', 10.0, 2.0), ('b', NULL, 4.0), ('c', 30.0, NULL)) t(name, x, y)
-    ORDER BY name
-""").fetchall()                                 # [('a', 5.0), ('b', None), ('c', None)]
-```
-
-| Package | Drop-in example |
-| --- | --- |
-| **NumPy** | `x = pahoe.asarray(x_np); y = np.fft.rfft2(x); s = np.cumsum(x)` |
-| **SciPy** | `obj = pahoe.scipy_objective(loss_and_grad_gpu, shape=x0.shape); minimize(obj, x0, jac=True)` — also `scipy_residuals`, `linear_operator`, `ode_rhs`, `pahoe.fft.scipy_backend()` |
-| **PyArrow / GeoArrow** | `col = pahoe.arrow.Column.from_arrow(pa_array, device=dev); col.to_pyarrow()`; `geom = pahoe.arrow.points_from_lon_lat(lon, lat); pahoe.arrow.to_geoparquet(table, "map.parquet")` |
-| **pandas** | `df["ratio"] = pahoe.arrow.pandas_apply(pahoe.arrow.div, df["x"], df["y"])` |
-| **PyTorch** | `norm = pahoe.torch.torch_rmsnorm_module(512); y = norm(x_torch)`; `pahoe.torch.torch_fused_attention(q, k, v)` / `pahoe.torch_slang_op(fwd, bwd)` |
-| **scikit-learn-style** | `pipe = pahoe.features.FeaturePipeline([...]); pipe.fit(train, device=dev); out = pipe.transform(test, as_type="polars")` |
-| **ArviZ** | `idata = pahoe.mcmc.sample_hmc("linear_regression", x=x, y=y).to_arviz()` |
-| **Jupyter/IPython** | `%load_ext pahoe.magic` then `%%slang my_kernel --entry main --device dev` |
-| **HuggingFace** | `model = pahoe.mini_llama.MiniLlama.from_hf_llama_safetensors("hf_llama_dir")` (zero-dep `.safetensors`) |
-
-For custom fused kernels, use `pahoe.compile_kernel(...)` (see `llms.txt` / [`examples/maxwell_photonics.py`](examples/maxwell_photonics.py)).
+Per-package runnable examples live in [`examples/plugins/`](examples/plugins/): NumPy, SciPy,
+Polars, DuckDB, PyArrow/GeoArrow, pandas, PyTorch, scikit-learn-style preprocessing, ArviZ,
+Jupyter/IPython, and HuggingFace `.safetensors`. See
+[`examples/plugins/README.md`](examples/plugins/README.md) for the full guide and
+[`examples/python_tooling.py`](examples/python_tooling.py) for the combined CI-tested demo.
 
 ## More Reactive marimo Apps & Examples
 
