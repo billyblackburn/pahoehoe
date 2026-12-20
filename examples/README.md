@@ -22,7 +22,7 @@ kernels in `pahoehoe`, behind reusable functions rather than raw shader boilerpl
 
 - [`maxwell_photonics.py`](maxwell_photonics.py) — Adam topology optimization using `pahoe.photonic_fdtd(...)` (Slang `bwd_diff` FDTD kernels, CI-tested).
 - [`eda_power_plants.py`](eda_power_plants.py) — Polars/Arrow/DuckDB EDA with GPU profiling, drift, and `pahoe.eda.capacity_factor(...)`.
-- [`mini_llama.py`](mini_llama.py) — pure-Slang Llama training without PyTorch.
+- [`mini_llama.py`](mini_llama.py) — pure-Slang Llama training + mixed Q4_0/Q8_0/F16 GGUF save/reload/inference (also `--gguf PATH` for existing llama GGUFs).
 
 Pluggable alternatives outside the zero-CUDA Vulkan path:
 

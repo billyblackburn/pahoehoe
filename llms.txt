@@ -111,6 +111,7 @@ w_dense = reader.load_tensor("blk.0.attn_q.weight")        # Slang dequant -> fl
 model = MiniLlama.from_gguf("model.gguf")                  # packed Q4_0/Q8_0/F16 inference
 logits, _ = model.forward(tokens)                          # fused Slang dequant+matmul
 model.dequantize()                                         # dense float32 weights for training
+# model.save_gguf("out.gguf", tensor_types={"blk.0.attn_q.weight": "Q4_0"})  # export GGUF
 ```
 
 ## Core API Surface
@@ -124,7 +125,7 @@ model.dequantize()                                         # dense float32 weigh
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
 - `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
 - `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + fused Slang `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0)
-- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`), and `from_gguf()` with packed Q4_0/Q8_0/F16 linear weights + `dequantize()` for training
+- `pahoe.mini_llama` — Pure-Slang Vulkan Llama-style transformer (`MiniLlama`, RoPE, RMSNorm, SwiGLU, AdamW), pickle-free `save_safetensors()`/`load_safetensors()` full checkpoints, `from_hf_llama_safetensors()` for HuggingFace `LlamaForCausalLM` `config.json` + single/sharded F32/F16/BF16 weights (GQA expansion, `[out, in]` transpose, tied embeddings; zero PyTorch/`transformers`), and `from_gguf()`/`save_gguf()` with packed Q4_0/Q8_0/F16 linear weights + `dequantize()` for training; `examples/mini_llama.py` trains + runs a mixed-quant GGUF round-trip, and `apps/mini_llama.py` loads/export GGUF interactively.
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
 - `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack

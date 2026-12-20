@@ -458,6 +458,50 @@ def test_mini_llama_from_gguf_mixed_quantized_gqa_and_dequantize(device, tmp_pat
     assert reloaded.tokenizer.decode([0, 1, 2]) == "abc"
 
 
+def test_mini_llama_save_gguf_roundtrip(device, tmp_path):
+    chars = list("abcdefgh")
+    tok = CharTokenizer(chars)
+    cfg = MiniLlamaConfig(vocab_size=8, d_model=32, n_heads=2, n_layers=1, d_ff=64, seq_len=6)
+    model = MiniLlama(cfg, tok, seed=5, device=device)
+    tensor_types = {
+        "token_embd.weight": "Q8_0",
+        "output.weight": "Q8_0",
+        "blk.0.attn_q.weight": "Q4_0",
+        "blk.0.attn_v.weight": "F16",
+        "blk.0.ffn_down.weight": "Q8_0",
+    }
+    path = model.save_gguf(tmp_path / "saved.gguf", tensor_types=tensor_types)
+    reader = GGUFReader(path)
+    assert reader.metadata["general.architecture"] == "llama"
+    assert reader.metadata["tokenizer.ggml.tokens"] == chars
+    assert reader.metadata["llama.attention.head_count"] == 2
+    assert reader.tensor_info("token_embd.weight").type_name == "Q8_0"
+    assert reader.tensor_info("blk.0.attn_q.weight").type_name == "Q4_0"
+    assert reader.tensor_info("blk.0.attn_norm.weight").type_name == "F32"
+    assert reader.tensor_info("blk.0.attn_k.weight").shape == (32, 32)
+
+    loaded = MiniLlama.from_gguf(path, device=device)
+    wrappers = {name for name, p in loaded.params.items() if isinstance(p, GGUFWeight)}
+    assert wrappers == {"lm_head", "l0.wq", "l0.wv", "l0.w_down"}
+    tokens = np.array([[0, 1, 2, 3, 4, 5]], dtype=np.int32)
+    packed_logits, _ = loaded.forward(tokens)
+    assert packed_logits.shape == (6, 8) and np.isfinite(packed_logits.to_numpy()).all()
+    loaded.dequantize()
+    dense_logits, _ = loaded.forward(tokens)
+    np.testing.assert_allclose(packed_logits.to_numpy(), dense_logits.to_numpy(), rtol=1e-5, atol=1e-5)
+    with pytest.raises(RuntimeError, match="dequantize"):
+        MiniLlama.from_gguf(path, device=device).save_gguf(tmp_path / "blocked.gguf")
+
+    # Default tensor types are F32 and preserve dense logits exactly.
+    f32_path = model.save_gguf(tmp_path / "dense.gguf")
+    assert GGUFReader(f32_path).tensor_info("blk.0.attn_q.weight").type_name == "F32"
+    dense_loaded = MiniLlama.from_gguf(f32_path, device=device)
+    assert not any(isinstance(p, GGUFWeight) for p in dense_loaded.params.values())
+    ref_logits, _ = model.forward(tokens)
+    roundtrip_logits, _ = dense_loaded.forward(tokens)
+    np.testing.assert_allclose(roundtrip_logits.to_numpy(), ref_logits.to_numpy(), rtol=1e-5, atol=1e-5)
+
+
 def test_gguf_parser_and_loader_error_cases(device, tmp_path):
     with pytest.raises(FileNotFoundError):
         GGUFReader(tmp_path / "missing.gguf")

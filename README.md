@@ -32,7 +32,7 @@
 | Zero-PyTorch Mini-Llama (`34,202 tok/s` on RTX 5090 · Pure Slang Transformer + HuggingFace `.safetensors`) |
 | :---: |
 | ![Zero-PyTorch Mini-Llama on Vulkan — Loss Curve and 4-Step Live Generation Progression](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/mini_llama.png) |
-| `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` (F32/F16/BF16) loading & checkpointing. |
+| `pixi run app-llama` ([`apps/mini_llama.py`](apps/mini_llama.py)) — pure-Slang transformer with HuggingFace `.safetensors` & GGUF (Q4_0/Q8_0/F16 packed inference) loading and checkpointing. |
 
 ## Where `pahoehoe` sits — the 1-dep bridge
 

@@ -594,6 +594,7 @@ packed = reader.load_quantized("blk.0.attn_q.weight", device=dev)  # GGUFWeight 
 model = MiniLlama.from_gguf("model.gguf", device=dev)  # linear weights stay packed on Vulkan
 logits, _ = model.forward(tokens)                       # fused Slang dequant + matmul
 # model.dequantize()  # materialize dense float32 Arrays for training / checkpoint saving
+# dense_model.save_gguf("out.gguf", tensor_types={"blk.0.attn_q.weight": "Q4_0"})  # export
 ```
 
 `MiniLlama.from_gguf` supports `general.architecture == "llama"` checkpoints with F32/F16/BF16/
@@ -601,8 +602,10 @@ Q4_0/Q8_0 tensors, GQA K/V expansion, tied embeddings fallback, and a greedy tok
 tokenizer fallback from `tokenizer.ggml.tokens` (pass `tokenizer=` for production models).
 Quantized models are inference-only while weights stay packed; call `dequantize()` before
 `forward_backward`, `train`, or checkpoint saving. Unsupported tensor types (for example Q4_K)
-raise a clear error. The zero-dep `pahoe.save_gguf` writer supports F32/F16/BF16/Q4_0/Q8_0
-round-trips and powers [`gguf_example.py`](gguf_example.py).
+raise a clear error. The zero-dep `pahoe.save_gguf` writer and `MiniLlama.save_gguf()` support
+F32/F16/BF16/Q4_0/Q8_0 export and power [`gguf_example.py`](gguf_example.py), the default
+[`examples/mini_llama.py`](../mini_llama.py) training + GGUF round-trip, and the marimo
+[`apps/mini_llama.py`](../../apps/mini_llama.py) trainer/GGUF loader (`pixi run app-llama`).
 
 ---
 

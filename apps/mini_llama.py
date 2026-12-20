@@ -12,7 +12,8 @@ def _():
     import pahoe
     from pahoe.mini_llama import BUILTIN_CORPORA, CharTokenizer, MiniLlama, MiniLlamaConfig
 
-    return BUILTIN_CORPORA, CharTokenizer, MiniLlama, MiniLlamaConfig, Path, mo, pahoe
+    ckpt_dir = Path.home() / ".cache" / "pahoehoe" / "checkpoints"
+    return BUILTIN_CORPORA, CharTokenizer, MiniLlama, MiniLlamaConfig, ckpt_dir, mo, pahoe
 
 
 @app.cell
@@ -24,14 +25,15 @@ def _(mo, pahoe):
         # pahoehoe — Zero-PyTorch Mini-Llama on Vulkan
 
         **Device:** `{info.name}` (`Vulkan {info.api_version}`, `{info.driver_name}`) ·
-        **Architecture:** RMSNorm + RoPE + Causal Attention + `[Differentiable]` SwiGLU + GPU AdamW
+        **Architecture:** RMSNorm + RoPE + Causal Attention + `[Differentiable]` SwiGLU + GPU AdamW ·
+        **GGUF:** zero-dep llama GGUF load/save with packed Q4_0/Q8_0/F16 fused Slang inference
         """
     )
     return (dev,)
 
 
 @app.cell
-def _(BUILTIN_CORPORA, mo):
+def _(BUILTIN_CORPORA, ckpt_dir, mo):
     corpus_picker = mo.ui.dropdown(
         options=list(BUILTIN_CORPORA.keys()) + ["Custom Text"],
         value="Shakespeare Sonnets",
@@ -49,18 +51,55 @@ def _(BUILTIN_CORPORA, mo):
     lr_slider = mo.ui.slider(0.001, 0.01, value=0.005, step=0.0005, show_value=True, full_width=True, label="Peak LR")
     train_btn = mo.ui.run_button(label="Train / Continue on GPU")
     reset_btn = mo.ui.run_button(label="Reset Weights", kind="warn")
-    save_btn = mo.ui.run_button(label="Save Checkpoint")
-    load_btn = mo.ui.run_button(label="Load Checkpoint")
+    save_btn = mo.ui.run_button(label="Save .npz Checkpoint")
+    load_btn = mo.ui.run_button(label="Load .npz Checkpoint")
 
+    gguf_path = mo.ui.text(
+        value=str(ckpt_dir / "mini_llama.gguf"),
+        placeholder="/path/to/llama.gguf",
+        full_width=True,
+        label="GGUF checkpoint path (llama architecture; pass tokenizer= for production text models)",
+    )
+    dequantize_on_load = mo.ui.checkbox(
+        value=False,
+        label="Dequantize GGUF on load (dense float32 — enables training and checkpoint saving)",
+    )
+    load_gguf_btn = mo.ui.run_button(label="Load GGUF")
+    save_gguf_btn = mo.ui.run_button(label="Save GGUF (Q4_0/Q8_0/F16)")
+    dequant_btn = mo.ui.run_button(label="Dequantize Packed Weights")
+
+    gguf_controls = mo.vstack(
+        [
+            gguf_path,
+            dequantize_on_load,
+            mo.hstack([load_gguf_btn, save_gguf_btn, dequant_btn], gap=1),
+        ],
+        gap=0.5,
+    )
     mo.vstack(
         [
             mo.hstack([corpus_picker, model_preset], widths="equal", gap=2),
             mo.hstack([steps_slider, lr_slider], widths="equal", gap=2),
             mo.hstack([train_btn, reset_btn, save_btn, load_btn], gap=1),
+            mo.accordion({"GGUF checkpoints (llama.cpp format, zero extra packages)": gguf_controls}),
         ],
         gap=0.75,
     )
-    return corpus_picker, load_btn, lr_slider, model_preset, reset_btn, save_btn, steps_slider, train_btn
+    return (
+        corpus_picker,
+        dequant_btn,
+        dequantize_on_load,
+        gguf_path,
+        load_btn,
+        load_gguf_btn,
+        lr_slider,
+        model_preset,
+        reset_btn,
+        save_btn,
+        save_gguf_btn,
+        steps_slider,
+        train_btn,
+    )
 
 
 @app.cell
@@ -77,7 +116,7 @@ def _(BUILTIN_CORPORA, corpus_picker, mo):
 
 @app.cell
 def _(mo):
-    # Persistent model state across Train / Continue / Reset clicks
+    # Persistent model state across Train / Continue / Reset / GGUF clicks
     get_state, set_state = mo.state({"model": None, "key": None, "last_stats": None, "msg": "Ready to train."})
     return get_state, set_state
 
@@ -88,17 +127,23 @@ def _(
     CharTokenizer,
     MiniLlama,
     MiniLlamaConfig,
-    Path,
+    ckpt_dir,
     corpus_picker,
     custom_text,
+    dequant_btn,
+    dequantize_on_load,
     dev,
     get_state,
+    gguf_path,
     load_btn,
+    load_gguf_btn,
     lr_slider,
     mo,
     model_preset,
+    pahoe,
     reset_btn,
     save_btn,
+    save_gguf_btn,
     set_state,
     steps_slider,
     train_btn,
@@ -110,9 +155,15 @@ def _(
     if len(text_source) < 512:
         text_source = (text_source + "\n") * (512 // max(len(text_source), 1) + 2)
 
-    ckpt_path = Path.home() / ".cache" / "pahoehoe" / "checkpoints" / "mini_llama.npz"
+    ckpt_path = ckpt_dir / "mini_llama.npz"
+    gguf_cache_path = ckpt_dir / "mini_llama.gguf"
     state = dict(get_state())
+    model = state.get("model")
+    key = state.get("key")
+    last_stats = state.get("last_stats")
+    msg = state.get("msg", "Ready to train.")
     cfg_key = (corpus_picker.value, model_preset.value, len(text_source))
+    changed = False
 
     def _new_model() -> MiniLlama:
         tok = CharTokenizer.from_text(text_source)
@@ -122,38 +173,134 @@ def _(
             cfg = MiniLlamaConfig(vocab_size=tok.vocab_size, d_model=64, n_heads=4, n_layers=1, d_ff=160, seq_len=48)
         return MiniLlama(cfg, tok, seed=42, device=dev)
 
-    if state["model"] is None or state["key"] != cfg_key or reset_btn.value:
-        model = _new_model()
-        state = {"model": model, "key": cfg_key, "last_stats": None, "msg": "Initialized fresh weights."}
-        set_state(state)
-    else:
-        model = state["model"]
+    def _packed_count(m: MiniLlama) -> int:
+        return sum(isinstance(param, pahoe.GGUFWeight) for param in m.params.values())
 
-    if load_btn.value:
-        if ckpt_path.exists():
-            model = MiniLlama.load_checkpoint(ckpt_path, device=dev)
-            state = {"model": model, "key": cfg_key, "last_stats": None, "msg": f"Loaded checkpoint ({model.step_num} steps)."}
-            set_state(state)
+    def _mixed_gguf_types(m: MiniLlama) -> dict[str, str]:
+        cfg = m.config
+        # Q4_0/Q8_0 pack 32 values per block; require inner dims divisible by 32.
+        if cfg.d_model % 32 != 0 or cfg.d_ff % 32 != 0:
+            return {}
+        types = {"token_embd.weight": "Q8_0", "output.weight": "Q8_0"}
+        for i in range(cfg.n_layers):
+            pfx = f"blk.{i}"
+            types.update(
+                {
+                    f"{pfx}.attn_q.weight": "Q4_0",
+                    f"{pfx}.attn_k.weight": "Q4_0",
+                    f"{pfx}.attn_v.weight": "Q8_0",
+                    f"{pfx}.attn_output.weight": "Q4_0",
+                    f"{pfx}.ffn_gate.weight": "F16",
+                    f"{pfx}.ffn_up.weight": "Q8_0",
+                    f"{pfx}.ffn_down.weight": "Q4_0",
+                }
+            )
+        return types
+
+    if load_gguf_btn.value:
+        changed = True
+        raw_path = gguf_path.value.strip()
+        if not raw_path:
+            msg = "Enter a GGUF checkpoint path before clicking Load GGUF."
         else:
-            state["msg"] = f"No checkpoint found at {ckpt_path}."
-            set_state(state)
+            try:
+                model = MiniLlama.from_gguf(
+                    raw_path,
+                    device=dev,
+                    dequantize=bool(dequantize_on_load.value),
+                )
+                key = cfg_key
+                last_stats = None
+                packed = _packed_count(model)
+                if packed:
+                    msg = (
+                        f"Loaded GGUF `{raw_path}` ({model.num_parameters:,} params, {packed} packed "
+                        f"quantized matrices, vocab={model.tokenizer.vocab_size}) — inference-only; "
+                        "use Dequantize Packed Weights to enable training."
+                    )
+                else:
+                    msg = (
+                        f"Loaded GGUF `{raw_path}` as dense float32 ({model.num_parameters:,} params, "
+                        f"vocab={model.tokenizer.vocab_size}) — training/checkpointing enabled."
+                    )
+            except (OSError, RuntimeError, ValueError, KeyError, NotImplementedError) as exc:
+                msg = f"GGUF load failed: {exc}"
+    elif load_btn.value:
+        changed = True
+        if ckpt_path.exists():
+            try:
+                model = MiniLlama.load_checkpoint(ckpt_path, device=dev)
+                key = cfg_key
+                last_stats = None
+                msg = f"Loaded checkpoint `{ckpt_path}` ({model.step_num} steps)."
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                msg = f"Checkpoint load failed: {exc}"
+        else:
+            msg = f"No checkpoint found at {ckpt_path}."
+    elif model is None or reset_btn.value or key != cfg_key:
+        changed = True
+        model = _new_model()
+        key = cfg_key
+        last_stats = None
+        msg = "Initialized fresh weights."
+
+    if dequant_btn.value:
+        changed = True
+        packed_before = _packed_count(model)
+        if packed_before:
+            model.dequantize()
+            msg = (
+                f"Dequantized {packed_before} packed GGUF matrices to dense float32 — "
+                "training and checkpoint saving enabled."
+            )
+        else:
+            msg = "Model already has dense float32 weights; nothing to dequantize."
+
+    if save_gguf_btn.value:
+        changed = True
+        try:
+            tensor_types = _mixed_gguf_types(model)
+            out_path = model.save_gguf(gguf_cache_path, tensor_types=tensor_types)
+            mode = "mixed Q4_0/Q8_0/F16" if tensor_types else "F32"
+            msg = (
+                f"Saved {mode} GGUF to `{out_path}` ({out_path.stat().st_size:,} bytes). "
+                "Click Load GGUF to reload it with packed fused Slang inference."
+            )
+        except (RuntimeError, TypeError, ValueError) as exc:
+            msg = f"GGUF save skipped: {exc}"
 
     if train_btn.value:
-        res = model.train(text_source, steps=int(steps_slider.value), batch_size=12, lr=float(lr_slider.value), seed=42)
-        state["last_stats"] = res
-        state["msg"] = (
-            f"Trained +{steps_slider.value} steps (total {model.step_num}) in {res.elapsed_s:.2f}s "
-            f"({res.tokens_per_sec:,.0f} tok/s) — loss {res.losses[0]:.3f} -> {res.final_loss:.3f}"
-        )
-        set_state(state)
+        changed = True
+        try:
+            res = model.train(
+                text_source,
+                steps=int(steps_slider.value),
+                batch_size=12,
+                lr=float(lr_slider.value),
+                seed=42,
+            )
+            last_stats = res
+            msg = (
+                f"Trained +{steps_slider.value} steps (total {model.step_num}) in {res.elapsed_s:.2f}s "
+                f"({res.tokens_per_sec:,.0f} tok/s) — loss {res.losses[0]:.3f} -> {res.final_loss:.3f}"
+            )
+        except (RuntimeError, ValueError) as exc:
+            msg = f"Training skipped: {exc}"
 
     if save_btn.value:
-        model.save_checkpoint(ckpt_path)
-        state["msg"] = f"Saved checkpoint to `{ckpt_path}` ({model.step_num} steps)."
-        set_state(state)
+        changed = True
+        try:
+            model.save_checkpoint(ckpt_path)
+            msg = f"Saved checkpoint to `{ckpt_path}` ({model.step_num} steps)."
+        except RuntimeError as exc:
+            msg = f"Checkpoint save skipped: {exc}"
+
+    if changed:
+        set_state({"model": model, "key": key, "last_stats": last_stats, "msg": msg})
 
     # Render inline SVG loss curve (zero matplotlib, zero virtual-file 404s)
     hist = model.loss_history
+    packed_now = _packed_count(model)
     if len(hist) >= 2:
         w, h, pad = 640, 150, 18
         lo_y, hi_y = min(hist), max(hist)
@@ -172,13 +319,22 @@ def _(
             f"</svg>"
         )
         chart_view = mo.Html(svg)
+    elif packed_now:
+        chart_view = mo.callout(
+            mo.md(
+                f"**{model.num_parameters:,} params** (`vocab={model.tokenizer.vocab_size}`) with "
+                f"**{packed_now} packed quantized matrices** — generation uses fused Slang "
+                "dequant+matmul; click **Dequantize Packed Weights** to enable training/checkpointing."
+            ),
+            kind="info",
+        )
     else:
         chart_view = mo.callout(
             mo.md(f"**{model.num_parameters:,} params** (`vocab={model.tokenizer.vocab_size}`). Click **Train / Continue on GPU** to start!"),
             kind="info",
         )
 
-    mo.vstack([mo.md(f"**Status:** {state['msg']}"), chart_view], gap=0.5)
+    mo.vstack([mo.md(f"**Status:** {msg}"), chart_view], gap=0.5)
     return (model,)
 
 

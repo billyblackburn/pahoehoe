@@ -12,13 +12,13 @@ import struct
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
 from .array import Array, asarray, default_device, permute_dims, zeros
 from .cache import shader_path
-from .gguf import GGUFReader, GGUFWeight, quantized_matmul
+from .gguf import GGUFReader, GGUFWeight, quantized_matmul, save_gguf
 from .runtime import Device
 from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
 
@@ -749,6 +749,62 @@ class MiniLlama:
             "loss_history_json": json.dumps(self.loss_history),
         }
         return save_safetensors(self.params, path, metadata=meta)
+
+    def save_gguf(
+        self,
+        path: str | Path,
+        *,
+        tensor_types: Optional[Mapping[str, str]] = None,
+    ) -> Path:
+        """Save dense MiniLlama weights, config, and tokenizer as a llama GGUF v3 file.
+
+        ``tensor_types`` maps standard GGUF tensor names (e.g. ``blk.0.attn_q.weight``) to
+        ``F32``/``F16``/``BF16``/``Q4_0``/``Q8_0``; omitted tensors are written as ``F32``.
+        Q4_0/Q8_0 require the inner (logical column) dimension of each tensor to be a
+        multiple of 32. Load back with :meth:`MiniLlama.from_gguf`; packed weights run
+        inference through fused Slang dequant+matmul until :meth:`dequantize` is called.
+        """
+        self._require_dense_params("Saving GGUF")
+        cfg = self.config
+        metadata: Dict[str, Any] = {
+            "general.architecture": "llama",
+            "general.name": "pahoehoe.mini_llama",
+            "llama.embedding_length": cfg.d_model,
+            "llama.block_count": cfg.n_layers,
+            "llama.attention.head_count": cfg.n_heads,
+            "llama.attention.head_count_kv": cfg.n_heads,
+            "llama.feed_forward_length": cfg.d_ff,
+            "llama.context_length": cfg.seq_len,
+            "llama.attention.layer_norm_rms_epsilon": cfg.rms_eps,
+            "llama.rope.freq_base": cfg.rope_base,
+            "llama.vocab_size": cfg.vocab_size,
+            "tokenizer.ggml.tokens": [str(t) for t in self.tokenizer.itos],
+        }
+
+        def _logical_linear(name: str) -> np.ndarray:
+            # MiniLlama stores linear weights as [in, out]; GGUF uses logical [out, in].
+            return np.ascontiguousarray(self.params[name].to_numpy().T)
+
+        tensors: Dict[str, np.ndarray] = {
+            "token_embd.weight": self.params["tok_emb"].to_numpy(),
+            "output_norm.weight": self.params["rms_f"].to_numpy(),
+            "output.weight": _logical_linear("lm_head"),
+        }
+        for i in range(cfg.n_layers):
+            pfx = f"blk.{i}"
+            tensors[f"{pfx}.attn_norm.weight"] = self.params[f"l{i}.rms1"].to_numpy()
+            tensors[f"{pfx}.ffn_norm.weight"] = self.params[f"l{i}.rms2"].to_numpy()
+            for suffix, pname in (
+                ("attn_q", "wq"),
+                ("attn_k", "wk"),
+                ("attn_v", "wv"),
+                ("attn_output", "wo"),
+                ("ffn_gate", "w_gate"),
+                ("ffn_up", "w_up"),
+                ("ffn_down", "w_down"),
+            ):
+                tensors[f"{pfx}.{suffix}.weight"] = _logical_linear(f"l{i}.{pname}")
+        return save_gguf(path, tensors, metadata=metadata, tensor_types=tensor_types)
 
     @classmethod
     def load_safetensors(cls, path: str | Path, *, device: Optional[Device] = None) -> "MiniLlama":
