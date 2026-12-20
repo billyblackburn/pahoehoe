@@ -3,27 +3,24 @@ import marimo
 __generated_with = "0.26.1"
 app = marimo.App(
     width="full",
-    app_title="pahoehoe — GPU Power Plant EDA & Feature Lab",
+    app_title="pahoehoe — Power Plant EDA (Polars/Parquet) & GPU Feature Lab",
 )
 
 
 @app.cell
 def _():
+    import math
     import time
     import urllib.request
     from pathlib import Path
 
     import duckdb
     import marimo as mo
-    import numpy as np
     import pahoe
     import polars as pl
-    import pyarrow as pa
-    from pahoe import arrow as pa_gpu
-    from pahoe import eda
     from pahoe import features as feat
 
-    return Path, duckdb, eda, feat, mo, np, pa, pa_gpu, pahoe, pl, time, urllib
+    return Path, duckdb, feat, math, mo, pahoe, pl, time, urllib
 
 
 @app.cell
@@ -32,36 +29,40 @@ def _(mo, pahoe):
     info = dev.info()
     mo.md(
         f"""
-        # pahoehoe — GPU Power Plant EDA, Drift & Feature Lab
+        # pahoehoe — Power Plant EDA (Polars/Parquet) & GPU Feature Lab
 
         **Device:** `{info.name}` (`Vulkan {info.api_version}`, `{info.driver_name}`, `float64={info.has_float64}`, `int64={info.has_int64}`)
 
-        Reactive marimo app over the public WRI Global Power Plant CSV (cached once to `~/.cache/pahoehoe/datasets/`) using **Arrow C Data Interface + Vulkan/Slang GPU** (`pahoe.arrow`, `pahoe.eda`, `pahoe.features`, Polars, and DuckDB).
+        Reactive marimo app over the public WRI Global Power Plant CSV (cached once and converted to Parquet in `~/.cache/pahoehoe/datasets/`). **Polars, Parquet, and DuckDB** handle EDA end-to-end; section 4 uses `pahoe.features` for the GPU preprocessing pipeline.
 
         **Key findings at a glance:**
         - **Missingness & negatives:** `commissioning_year` is 50.1% null and `generation_gwh_2017` is 72.8% null (with real `-934.9 GWh` pumped-storage/net-consumer lows); `estimated_generation_gwh_2017` is 5.1% null.
         - **Count ≠ capacity:** Solar leads in plant count (10,665), while Coal (1,965.5 GW) and Gas (1,493.1 GW) dominate installed GW and Nuclear has the largest average plant (2,091.9 MW).
-        - **Era drift (`<2000` vs `>=2010`):** `capacity_mw` (PSI 0.422), `longitude` (0.433), and `latitude` (0.201) shift sharply as smaller distributed renewables replace large centralized legacy plants.
-        - **Slang GPU audit bug catch:** 16 US `Other`-fuel plants all hit `CF ≈ 2.251` (>225% of 24/7 max) — an upstream WRI 2017 estimator ratio bug, not random noise.
+        - **Era shift (`<2000` vs `>=2010`):** mean `capacity_mw` falls from 251 to 146 MW, longitude/latitude PSI ≈ 0.30/0.27, and the fuel mix moves from hydro/coal/gas toward solar/wind.
+        - **Capacity-factor audit (Polars):** 16 US `Other`-fuel plants all hit `CF ≈ 2.251` (>225% of 24/7 max) — an upstream WRI 2017 estimator ratio bug, not random noise.
         """
     )
     return (dev,)
 
 
 @app.cell
-def _(Path, np, pa, pl, time, urllib):
+def _(Path, pl, time, urllib):
     DATA_URL = (
         "https://raw.githubusercontent.com/wri/global-power-plant-database/master/"
         "output_database/global_power_plant_database.csv"
     )
-    CACHE_PATH = Path.home() / ".cache" / "pahoehoe" / "datasets" / "global_power_plant_database.csv"
-    if not CACHE_PATH.exists():
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        urllib.request.urlretrieve(DATA_URL, CACHE_PATH)
+    CACHE_DIR = Path.home() / ".cache" / "pahoehoe" / "datasets"
+    CSV_PATH = CACHE_DIR / "global_power_plant_database.csv"
+    PARQUET_PATH = CACHE_DIR / "global_power_plant_database.parquet"
 
-    t0 = time.perf_counter()
-    raw_df = pl.read_csv(CACHE_PATH, infer_schema_length=10_000)
-    load_ms = (time.perf_counter() - t0) * 1e3
+    # Download CSV once, convert once to Parquet, then reuse the columnar cache on every run.
+    if not PARQUET_PATH.exists():
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        if not CSV_PATH.exists():
+            urllib.request.urlretrieve(DATA_URL, CSV_PATH)
+        pl.read_csv(CSV_PATH, infer_schema_length=10_000, ignore_errors=False).write_parquet(
+            PARQUET_PATH, compression="zstd"
+        )
 
     focus_cols = [
         "country",
@@ -75,25 +76,13 @@ def _(Path, np, pa, pl, time, urllib):
         "latitude",
         "longitude",
     ]
-    base_df = raw_df.select(focus_cols)
+    t0 = time.perf_counter()
+    # Lazy scan prunes unused CSV columns and decodes only the focus projection from Parquet.
+    base_df = pl.scan_parquet(PARQUET_PATH).select(focus_cols).collect()
+    load_ms = (time.perf_counter() - t0) * 1e3
+    parquet_kb = PARQUET_PATH.stat().st_size / 1024
     all_fuels = sorted(base_df["primary_fuel"].drop_nulls().unique().to_list())
-
-    # Attach GeoArrow EPSG:4326 point column for spatial bbox + CRS metadata verification
-    lon = base_df["longitude"].to_numpy()
-    lat = base_df["latitude"].to_numpy()
-    coords_flat = np.empty(len(base_df) * 2, dtype=np.float64)
-    coords_flat[0::2] = lon
-    coords_flat[1::2] = lat
-    geom_arr = pa.FixedSizeListArray.from_arrays(pa.array(coords_flat, type=pa.float64()), 2)
-    crs_meta = {
-        b"ARROW:extension:name": b"geoarrow.point",
-        b"ARROW:extension:metadata": b'{"crs":{"id":{"authority":"EPSG","code":4326}}}',
-    }
-    full_arrow_tbl = base_df.to_arrow().append_column(
-        pa.field("location", pa.list_(pa.float64(), 2), metadata=crs_meta),
-        geom_arr,
-    )
-    return all_fuels, base_df, full_arrow_tbl, load_ms
+    return all_fuels, base_df, load_ms, parquet_kb
 
 
 @app.cell
@@ -103,7 +92,6 @@ def _(all_fuels, mo):
         value=[],
         label="Filter primary_fuel (empty = all 34,936 plants)",
     )
-    num_bins = mo.ui.slider(8, 64, value=20, step=4, label="GPU Histogram Bins")
     legacy_before = mo.ui.slider(1960, 2005, value=2000, step=5, label="Legacy Era (< year)")
     modern_from = mo.ui.slider(2000, 2018, value=2010, step=2, label="Modern Era (>= year)")
     clip_mw = mo.ui.slider(500.0, 10000.0, value=2000.0, step=250.0, label="Feature Clipper Upper MW")
@@ -113,7 +101,7 @@ def _(all_fuels, mo):
         [
             mo.md("## Controls"),
             fuel_filter,
-            mo.hstack([num_bins, legacy_before, modern_from]),
+            mo.hstack([legacy_before, modern_from]),
             mo.hstack([clip_mw, top_k_fuels]),
         ]
     )
@@ -122,85 +110,120 @@ def _(all_fuels, mo):
         fuel_filter,
         legacy_before,
         modern_from,
-        num_bins,
         top_k_fuels,
     )
 
 
 @app.cell
-def _(
-    base_df,
-    dev,
-    eda,
-    fuel_filter,
-    full_arrow_tbl,
-    load_ms,
-    mo,
-    num_bins,
-    pl,
-    time,
-):
-    if fuel_filter.value:
-        active_df = base_df.filter(pl.col("primary_fuel").is_in(fuel_filter.value))
-        active_input = active_df
-    else:
-        active_df = base_df
-        active_input = full_arrow_tbl
+def _(base_df, fuel_filter, load_ms, mo, parquet_kb, pl, time):
+    active_df = (
+        base_df.filter(pl.col("primary_fuel").is_in(fuel_filter.value))
+        if fuel_filter.value
+        else base_df
+    )
 
-    t1 = time.perf_counter()
-    dataset_profile = eda.profile(active_input, seed=42, sample_rows=5, num_bins=num_bins.value, device=dev)
-    prof_ms = (time.perf_counter() - t1) * 1e3
+    def _profile_table(df: pl.DataFrame) -> pl.DataFrame:
+        rows = []
+        for name in df.columns:
+            s = df.get_column(name)
+            n = s.len()
+            nulls = s.null_count()
+            row = {
+                "column": name,
+                "dtype": str(s.dtype),
+                "count": n - nulls,
+                "null_count": nulls,
+                "null_rate": (nulls / n) if n else 0.0,
+                "min": None,
+                "max": None,
+                "mean": None,
+                "std": None,
+                "unique": s.n_unique(),
+                "top_values": "",
+            }
+            if s.dtype.is_numeric():
+                clean = s.drop_nulls()
+                if clean.len():
+                    row["min"] = float(clean.min())
+                    row["max"] = float(clean.max())
+                    row["mean"] = float(clean.mean())
+                    if clean.len() > 1:
+                        row["std"] = float(clean.std())
+            else:
+                vc = s.drop_nulls().value_counts(sort=True).head(5)
+                value_col, count_col = vc.columns
+                row["top_values"] = ", ".join(
+                    f"{v} ({c:,})"
+                    for v, c in zip(vc[value_col].to_list(), vc[count_col].to_list())
+                )
+            rows.append(row)
+        return pl.DataFrame(rows)
 
-    bbox_note = ""
-    if "location" in dataset_profile.columns and dataset_profile.columns["location"].bbox:
-        bbox_note = f"\n- **GeoArrow EPSG:4326 BBox:** `{dataset_profile.columns['location'].bbox}`"
+    numeric_cols = [
+        c
+        for c in ("capacity_mw", "estimated_generation_gwh_2017", "latitude", "longitude")
+        if c in active_df.columns
+    ]
+    corr_rows = []
+    for i, a in enumerate(numeric_cols):
+        for b in numeric_cols[i + 1 :]:
+            value = active_df.select(pl.corr(a, b)).item()
+            corr_rows.append({"a": a, "b": b, "pearson_r": None if value is None else float(value)})
+    corr_df = pl.DataFrame(corr_rows)
 
-    # Explain the headline profile findings so readers do not have to interpret raw tables.
-    profile_bullets = []
-    comm = dataset_profile.columns.get("commissioning_year")
-    gen = dataset_profile.columns.get("generation_gwh_2017")
-    est_gen = dataset_profile.columns.get("estimated_generation_gwh_2017")
-    if comm is not None and comm.null_rate >= 0.25:
-        profile_bullets.append(
-            f"- **`commissioning_year` is {comm.null_rate * 100:.1f}% missing** "
-            f"({comm.null_count:,} plants): older/retired and unreported plants lack a build year, so year-based splits cover a subset."
+    _t_profile = time.perf_counter()
+    summary = _profile_table(active_df)
+    prof_ms = (time.perf_counter() - _t_profile) * 1e3
+
+    bbox = active_df.select(
+        pl.col("longitude").min().alias("lon_min"),
+        pl.col("longitude").max().alias("lon_max"),
+        pl.col("latitude").min().alias("lat_min"),
+        pl.col("latitude").max().alias("lat_max"),
+    ).row(0, named=True)
+
+    bullets = []
+    comm_nulls = active_df["commissioning_year"].null_count()
+    gen_nulls = active_df["generation_gwh_2017"].null_count()
+    est_nulls = active_df["estimated_generation_gwh_2017"].null_count()
+    if active_df.height and comm_nulls / active_df.height >= 0.25:
+        bullets.append(
+            f"- **`commissioning_year` is {comm_nulls / active_df.height * 100:.1f}% missing** "
+            f"({comm_nulls:,} plants): older/retired and unreported plants lack a build year."
         )
-    if gen is not None and gen.null_rate >= 0.25:
-        tail = ""
-        if est_gen is not None:
-            tail = (
-                f" Use `estimated_generation_gwh_2017` ({est_gen.null_rate * 100:.1f}% missing) "
-                "for broader coverage, while keeping the raw column's missingness visible."
-            )
-        profile_bullets.append(
-            f"- **`generation_gwh_2017` is {gen.null_rate * 100:.1f}% missing** ({gen.null_count:,} plants)." + tail
+    if active_df.height and gen_nulls / active_df.height >= 0.25:
+        bullets.append(
+            f"- **`generation_gwh_2017` is {gen_nulls / active_df.height * 100:.1f}% missing** "
+            f"({gen_nulls:,} plants); `estimated_generation_gwh_2017` is "
+            f"{est_nulls / active_df.height * 100:.1f}% missing ({est_nulls:,} plants)."
         )
-    if gen is not None and gen.min is not None and float(gen.min) < 0:
-        profile_bullets.append(
-            f"- **Negative `generation_gwh_2017` values (min {gen.min:.1f} GWh)** are real net-consumer "
-            "records (e.g. pumped-storage or facility loads), not parse errors."
+    gen_min = active_df["generation_gwh_2017"].min()
+    if gen_min is not None and float(gen_min) < 0:
+        bullets.append(
+            f"- **Negative `generation_gwh_2017` values (min {float(gen_min):.1f} GWh)** are real "
+            "net-consumer (pumped-storage/facility load) records, not parse errors."
         )
-    if profile_bullets:
-        profile_bullets.append(
-            "- **Count is not capacity:** the profile counts plant records; the DuckDB fuel-mix table in section 5 "
-            "shows how a handful of large coal/gas plants dominate installed MW while solar leads plant count."
-        )
-        profile_bullets.append(
-            "- **GeoArrow location** is validated as EPSG:4326 lon/lat points for all rows, giving the spatial bbox above."
-        )
-        profile_note = "**What this profile tells us** (" + (
-            "filtered fuel selection" if fuel_filter.value else "all 34,936 plants"
-        ) + ")\n" + "\n".join(profile_bullets)
-    else:
-        profile_note = "**What this profile tells us:** no high-null or negative-generation anomalies stand out for this selection."
+    bullets.extend(
+        [
+            "- **Count is not capacity:** the DuckDB fuel-mix table in section 5 shows how large "
+            "coal/gas plants dominate installed MW while solar leads plant count.",
+            f"- **WGS84 bbox (lon/lat, EPSG:4326):** `{bbox['lon_min']:.4f}..{bbox['lon_max']:.4f}`, "
+            f"`{bbox['lat_min']:.4f}..{bbox['lat_max']:.4f}`.",
+        ]
+    )
+    profile_note = "**What this profile tells us** (" + (
+        "filtered fuel selection" if fuel_filter.value else "all 34,936 plants"
+    ) + ")\n" + "\n".join(bullets)
 
     mo.vstack(
         [
             mo.md(
-                f"## 1. GPU Dataset Profile\n"
-                f"- **CSV Load:** `{load_ms:.1f} ms` | **GPU EDA Profile:** `{prof_ms:.1f} ms`{bbox_note}"
+                f"## 1. Polars Dataset Profile (Parquet-backed)\n"
+                f"- **Parquet size:** `{parquet_kb:,.0f} KiB` | **Lazy Parquet load:** `{load_ms:.1f} ms` | "
+                f"**Polars summary:** `{prof_ms:.1f} ms`"
             ),
-            mo.md(dataset_profile.to_markdown()),
+            mo.ui.table(summary),
+            mo.accordion({"Numeric correlations (Pearson)": mo.ui.table(corr_df)}),
             mo.md(profile_note),
         ]
     )
@@ -208,58 +231,167 @@ def _(
 
 
 @app.cell
-def _(active_df, dev, eda, legacy_before, mo, modern_from, pl):
+def _(active_df, legacy_before, math, modern_from, mo, pl):
     drift_cols = ["capacity_mw", "primary_fuel", "estimated_generation_gwh_2017", "latitude", "longitude"]
     legacy_df = active_df.filter(pl.col("commissioning_year") < legacy_before.value).select(drift_cols)
     modern_df = active_df.filter(pl.col("commissioning_year") >= modern_from.value).select(drift_cols)
 
+    def _psi(base: pl.Series, cand: pl.Series, *, bins: int = 10, eps: float = 1e-6) -> float:
+        base_valid = base.cast(pl.Float64).drop_nulls()
+        cand_valid = cand.cast(pl.Float64).drop_nulls()
+        if base_valid.len() == 0 or cand_valid.len() == 0:
+            return 0.0
+        lo = min(float(base_valid.min()), float(cand_valid.min()))
+        hi = max(float(base_valid.max()), float(cand_valid.max()))
+        if not math.isfinite(lo) or not math.isfinite(hi) or hi <= lo:
+            return 0.0
+        span = hi - lo
+
+        def _distribution(series: pl.Series) -> pl.DataFrame:
+            binned = (
+                pl.DataFrame({"x": series.cast(pl.Float64)})
+                .select(
+                    ((pl.col("x") - lo) / span * bins)
+                    .floor()
+                    .clip(0, bins - 1)
+                    .cast(pl.Int64)
+                    .alias("bin")
+                )
+                .group_by("bin")
+                .len()
+                .rename({"len": "count"})
+            )
+            return (
+                pl.DataFrame({"bin": range(bins)})
+                .join(binned, on="bin", how="left")
+                .with_columns(pl.col("count").fill_null(0).cast(pl.Float64))
+                .with_columns((pl.col("count") / pl.col("count").sum()).clip(eps, 1.0).alias("pct"))
+            )
+
+        joined = (
+            _distribution(base_valid)
+            .rename({"count": "count_base", "pct": "pct_base"})
+            .join(
+                _distribution(cand_valid).rename({"count": "count_cand", "pct": "pct_cand"}),
+                on="bin",
+                how="inner",
+            )
+        )
+        value = joined.select(
+            ((pl.col("pct_cand") - pl.col("pct_base")) * (pl.col("pct_cand") / pl.col("pct_base")).log()).sum()
+        ).item()
+        return float(value)
+
+    def _shares(df: pl.DataFrame) -> pl.DataFrame:
+        vc = df.get_column("primary_fuel").drop_nulls().value_counts(normalize=True)
+        value_col, prop_col = vc.columns
+        return vc.rename({value_col: "primary_fuel", prop_col: "share"})
+
     if len(legacy_df) > 1 and len(modern_df) > 1:
-        drift_report = eda.compare(legacy_df, modern_df, device=dev)
-        psi_alerts = [a for a in drift_report.alerts if a.kind == "psi_drift"]
-        if psi_alerts:
+        _drift_rows = []
+        for col in ("capacity_mw", "estimated_generation_gwh_2017", "latitude", "longitude"):
+            base = legacy_df.get_column(col).cast(pl.Float64)
+            cand = modern_df.get_column(col).cast(pl.Float64)
+            bv, cv = base.drop_nulls(), cand.drop_nulls()
+            if bv.len() == 0 or cv.len() == 0:
+                continue
+            b_mean, c_mean = float(bv.mean()), float(cv.mean())
+            b_std, c_std = float(bv.std() or 0.0), float(cv.std() or 0.0)
+            pooled = math.sqrt((b_std * b_std + c_std * c_std) / 2.0)
+            _drift_rows.append(
+                {
+                    "column": col,
+                    "legacy_mean": b_mean,
+                    "modern_mean": c_mean,
+                    "legacy_null_rate": base.null_count() / max(legacy_df.height, 1),
+                    "modern_null_rate": cand.null_count() / max(modern_df.height, 1),
+                    "status_shift_sigma": ((c_mean - b_mean) / pooled) if pooled > 1e-12 else 0.0,
+                    "psi": _psi(base, cand),
+                }
+            )
+        drift_df = pl.DataFrame(_drift_rows).with_columns(pl.col(pl.Float64).round(4)).sort("psi", descending=True)
+        fuel_drift = (
+            _shares(legacy_df)
+            .rename({"share": "legacy_share"})
+            .join(
+                _shares(modern_df).rename({"share": "modern_share"}),
+                on="primary_fuel",
+                how="full",
+                coalesce=True,
+            )
+            .with_columns(
+                pl.col("legacy_share").fill_null(0.0),
+                pl.col("modern_share").fill_null(0.0),
+            )
+            .with_columns((pl.col("modern_share") - pl.col("legacy_share")).alias("share_delta"))
+            .with_columns(pl.col(pl.Float64).round(4))
+            .sort("modern_share", descending=True)
+            .head(8)
+        )
+        strong = drift_df.filter(pl.col("psi") >= 0.2)
+        if strong.height:
             psi_list = ", ".join(
-                f"`{a.column}` (PSI={a.metric:.3f})" if a.metric is not None else f"`{a.column}`"
-                for a in psi_alerts
+                f"`{row['column']}` (PSI={row['psi']:.3f})" for row in strong.iter_rows(named=True)
             )
             drift_note = (
-                "**What this means:** PSI ≥ 0.2 means the histogram distribution shifted materially between eras. "
-                f"Here {psi_list} drifted: new builds are smaller, more distributed renewables "
-                "(solar/wind) replacing large centralized legacy plants, and the build geography moved "
-                "(latitude/longitude drift), not just random sampling noise."
+                "**What this means:** PSI ≥ 0.2 means distributions shifted materially between eras. "
+                f"Here {psi_list} drifted; mean capacity fell as distributed renewables replaced large "
+                "centralized legacy plants, and build geography moved — a real era shift, not sampling noise."
             )
         else:
             drift_note = (
                 "**What this means:** no numeric histogram PSI ≥ 0.2 alert fired for this selection; "
-                "see any schema/null/mean alerts above for remaining differences."
+                "compare the mean/null-rate and fuel-share columns for remaining differences."
             )
         drift_view = mo.vstack(
             [
                 mo.md(
-                    f"## 2. Era Drift (`< {legacy_before.value}`, n={len(legacy_df):,}) vs (`>= {modern_from.value}`, n={len(modern_df):,})\n\n"
-                    + drift_report.to_markdown()
+                    f"## 2. Era Drift (`< {legacy_before.value}`, n={len(legacy_df):,}) vs "
+                    f"(`>= {modern_from.value}`, n={len(modern_df):,})"
                 ),
+                mo.ui.table(drift_df),
+                mo.md("### Primary Fuel Share Shift"),
+                mo.ui.table(fuel_drift),
                 mo.md(drift_note),
             ]
         )
     else:
-        drift_report = None
         drift_view = mo.md("## 2. Era Drift\n*Not enough rows in one of the selected eras.*")
     drift_view
 
 
 @app.cell
-def _(active_df, dev, eda, mo, pa_gpu, pl):
-    cf_col = eda.capacity_factor(
-        pa_gpu.from_arrow(active_df["estimated_generation_gwh_2017"], device=dev),
-        pa_gpu.from_arrow(active_df["capacity_mw"], device=dev),
-        name="cf_2017",
+def _(active_df, mo, pl, time):
+    _t_cf = time.perf_counter()
+    gen = pl.col("estimated_generation_gwh_2017").cast(pl.Float64)
+    cap = pl.col("capacity_mw").cast(pl.Float64)
+    cf_expr = (
+        pl.when(gen.is_null() | cap.is_null())
+        .then(pl.lit(None, dtype=pl.Float64))
+        .when(cap <= 0.0)
+        .then(pl.lit(0.0, dtype=pl.Float64))
+        .otherwise(gen / (cap * 8.76))
+    )
+    cf_df = active_df.with_columns(cf_expr.alias("cf_2017"))
+    cf_stats = (
+        cf_df.select(
+            pl.col("cf_2017").count().alias("valid"),
+            pl.col("cf_2017").null_count().alias("null"),
+            pl.col("cf_2017").mean().alias("mean"),
+            pl.col("cf_2017").std().alias("std"),
+            pl.col("cf_2017").min().alias("min"),
+            pl.col("cf_2017").max().alias("max"),
+        )
+        .with_columns(pl.col(pl.Float64).round(4))
     )
     anomalies_df = (
-        active_df.with_columns(cf_col.to_polars("cf_2017"))
-        .filter(pl.col("cf_2017") > 1.0)
+        cf_df.filter(pl.col("cf_2017") > 1.0)
         .sort("cf_2017", descending=True)
         .select(["country", "name", "primary_fuel", "capacity_mw", "estimated_generation_gwh_2017", "cf_2017"])
     )
+    neg_count = cf_df.filter(pl.col("cf_2017") < 0.0).height
+    cf_ms = (time.perf_counter() - _t_cf) * 1e3
+
     if len(anomalies_df):
         cf_min = float(anomalies_df["cf_2017"].min())
         cf_max = float(anomalies_df["cf_2017"].max())
@@ -272,22 +404,25 @@ def _(active_df, dev, eda, mo, pa_gpu, pl):
             f"**Why this matters:** 1 MW running 24/7 for a full year can produce at most `8.76 GWh`, "
             f"so `estimated_generation_gwh_2017 / (capacity_mw * 8.76)` cannot physically exceed 1.0. "
             f"The **{len(anomalies_df):,}** flagged rows reach {cf_text}{same_ratio} "
-            f"(fuel: {fuels}; country: {countries}). A shared multiplier like this points to an upstream WRI "
-            "2017 generation-estimator ratio bug rather than random sensor noise — a finding summary statistics "
-            "(max/mean) alone would not explain."
+            f"(fuel: {fuels}; country: {countries}). A shared multiplier points to an upstream WRI "
+            "2017 generation-estimator ratio bug rather than random sensor noise."
         )
     else:
         audit_note = "**Why this matters:** no plant in this selection exceeds the physical 100% capacity-factor ceiling."
     mo.vstack(
         [
             mo.md(
-                f"## 3. Custom Slang GPU Audit: Capacity Factor > 100%\n"
-                f"Flagged **{len(anomalies_df):,}** physically impossible plants (`estimated_generation_gwh_2017 / (capacity_mw * 8.76) > 1.0`):"
+                f"## 3. Polars Capacity-Factor Audit (> 100%) — `{cf_ms:.1f} ms`\n"
+                f"Computed with native Polars nullable expressions (`null` inputs stay null, "
+                f"`capacity <= 0` maps to 0.0); flagged **{len(anomalies_df):,}** plants with CF > 1.0 "
+                f"and **{neg_count:,}** with CF < 0.0:"
             ),
+            mo.ui.table(cf_stats),
             mo.ui.table(anomalies_df.head(20)),
             mo.md(audit_note),
         ]
     )
+    return
 
 
 @app.cell
@@ -322,8 +457,9 @@ def _(
         feat_view = mo.vstack(
             [
                 mo.md(
-                    f"## 4. Leakage-Safe `pahoe.features` Pipeline\n"
-                    f"Fitted strictly on **Legacy train** (`n={len(train_split):,}`), transformed **Modern test** (`n={len(test_split):,}`):"
+                    f"## 4. Leakage-Safe GPU `pahoe.features` Pipeline\n"
+                    f"Fitted strictly on **Legacy train** (`n={len(train_split):,}`), transformed "
+                    f"**Modern test** (`n={len(test_split):,}`) on Vulkan:"
                 ),
                 mo.ui.table(test_transformed.head(10)),
                 mo.md(
@@ -338,7 +474,7 @@ def _(
         )
     else:
         pipe = None
-        feat_view = mo.md("## 4. Leakage-Safe `pahoe.features` Pipeline\n*Not enough rows in train/test split.*")
+        feat_view = mo.md("## 4. Leakage-Safe GPU `pahoe.features` Pipeline\n*Not enough rows in train/test split.*")
     feat_view
 
 
@@ -357,14 +493,14 @@ def _(active_df, duckdb, mo):
         ORDER BY total_gw DESC
         """
     ).pl()
-    rows = fuel_summary.to_dicts()
+    _fuel_rows = fuel_summary.to_dicts()
     fuel_note = "**How to read this:** select a fuel filter above to compare subsets."
-    if rows:
-        by_count = sorted(rows, key=lambda r: r["plants"] or 0, reverse=True)[:3]
-        by_cap = sorted(rows, key=lambda r: r["total_gw"] or 0, reverse=True)[:3]
+    if _fuel_rows:
+        by_count = sorted(_fuel_rows, key=lambda r: r["plants"] or 0, reverse=True)[:3]
+        by_cap = sorted(_fuel_rows, key=lambda r: r["total_gw"] or 0, reverse=True)[:3]
         count_txt = ", ".join(f"{r['primary_fuel']} ({r['plants']:,})" for r in by_count)
         cap_txt = ", ".join(f"{r['primary_fuel']} {r['total_gw']:.1f} GW" for r in by_cap)
-        nuclear = next((r for r in rows if r["primary_fuel"] == "Nuclear"), None)
+        nuclear = next((r for r in _fuel_rows if r["primary_fuel"] == "Nuclear"), None)
         nuclear_txt = ""
         if nuclear is not None:
             nuclear_txt = (
@@ -375,7 +511,7 @@ def _(active_df, duckdb, mo):
             "**How to read this:** plant count is not installed capacity. "
             f"By count: {count_txt}. By capacity: {cap_txt}.{nuclear_txt} "
             "Solar has the most plants but far less total GW because the average solar plant is small; "
-            "fewer, large coal/gas/nuclear plants dominate capacity — explaining the `capacity_mw` era drift above."
+            "fewer, large coal/gas/nuclear plants dominate capacity — explaining the `capacity_mw` era shift above."
         )
     if not mo.running_in_notebook():
         print(f"power_plants_eda.py OK ({len(active_df):,} plants, {len(fuel_summary)} fuel types)")

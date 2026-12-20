@@ -7,6 +7,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
+- [`../eda_power_plants.py`](../eda_power_plants.py) — real-world Polars/Parquet EDA, drift, and native capacity-factor audit + DuckDB SQL
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
 - [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
@@ -246,7 +247,8 @@ lf.with_columns(
 col = pa_gpu.Column.from_arrow(df["x"], device=dev)
 series = col.to_polars("x")
 
-# GPU EDA / drift; accepts Polars DataFrame/LazyFrame and exports back
+# Optional custom GPU EDA/drift helpers (Polars handles EDA natively; prefer
+# native lazy expressions/Parquet as in ../eda_power_plants.py unless a kernel is hot)
 prof = eda.profile(df, device=dev)
 drift = eda.compare(base_df, cur_df, device=dev)
 drift_polars = drift.to_polars()
@@ -254,7 +256,9 @@ drift_polars = drift.to_polars()
 
 Your Polars query planner, joins, filters, and I/O stay in Polars; only the columns passed to
 `polars_expr` / `polars_batch_fn` run on Vulkan. Polars' native
-`collect(engine="gpu")` engine is CUDA/ROCm only (cuDF/hipDF), not Vulkan.
+`collect(engine="gpu")` engine is CUDA/ROCm only (cuDF/hipDF), not Vulkan. Real-world EDA
+(profiling, drift/PSI, capacity-factor derived columns over Parquet) should stay in Polars/DuckDB;
+see [`../eda_power_plants.py`](../eda_power_plants.py).
 
 ---
 
@@ -618,5 +622,6 @@ F32/F16/BF16/Q4_0/Q8_0 export and power [`gguf_example.py`](gguf_example.py), th
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
 - **PyTorch** and **SciPy** GPU calls require those optional packages to be installed; without
   them the corresponding bridge functions raise an actionable `ImportError`.
-- **Custom-kernel domains** (photonics FDTD, EDA profiling kernels, pure-Slang MiniLlama) have
-  no drop-in zero-CUDA Vulkan package yet; see [`../README.md`](../README.md).
+- **Custom-kernel domains** (photonics FDTD, pure-Slang MiniLlama) have no drop-in zero-CUDA
+  Vulkan package yet; see [`../README.md`](../README.md). EDA workflows stay in Polars/DuckDB over
+  Parquet unless a specific kernel earns GPU offload through `pahoe.arrow`.
