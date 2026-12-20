@@ -103,6 +103,7 @@ jobs:
         with:
           name: release-dists
           path: wheelhouse/*
+          retention-days: 3
 
   publish-pypi:
     needs: build-and-release
