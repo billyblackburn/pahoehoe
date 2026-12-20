@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import types
 
 import numpy as np
 import pahoe
@@ -830,3 +831,93 @@ def test_array_api_2023_12_completeness(dev):
     np.testing.assert_allclose(xp.vecdot(x, x).to_numpy(), np.sum(x.to_numpy() ** 2, axis=-1))
     assert int(xp.argmin(x).to_numpy()) == 0
     assert int(xp.count_nonzero(x > 2.0).to_numpy()) == 2
+
+
+def test_array_api_namespace_info(dev):
+    x = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
+    xp = x.__array_namespace__("2023.12")
+
+    # Module-like, hashable namespace with a stable name for ecosystem dispatch.
+    assert isinstance(xp, types.ModuleType)
+    assert xp.__name__ == "pahoe"
+    assert isinstance(hash(xp), int)
+
+    info = xp.__array_namespace_info__()
+    assert info.capabilities() == {"boolean indexing": False, "data-dependent shapes": True}
+    assert info.default_dtypes(device=dev) == {
+        "real floating": xp.float32,
+        "complex floating": xp.complex64,
+        "integral": xp.int32,
+        "indexing": xp.int32,
+        "boolean": xp.bool,
+    }
+
+    has_float64 = dev.info().has_float64
+    expected = {"bool", "int32", "float32", "complex64"}
+    if has_float64:
+        expected |= {"float64", "complex128"}
+    dtypes = info.dtypes(device=dev)
+    assert set(dtypes) == expected
+    for name, dt in dtypes.items():
+        assert dt == getattr(xp, name)
+
+    assert set(info.dtypes(device=dev, kind="integral")) == {"int32"}
+    assert set(info.dtypes(device=dev, kind="bool")) == {"bool"}
+    expected_real = {"float32", "float64"} if has_float64 else {"float32"}
+    assert set(info.dtypes(device=dev, kind="real floating")) == expected_real
+    assert set(info.dtypes(device=dev, kind=("real floating", "bool"))) == (
+        expected_real | {"bool"}
+    )
+    assert info.dtypes()["float32"] == xp.float32
+
+    devices = info.devices()
+    assert isinstance(devices, tuple) and len(devices) >= 1
+    assert all(hasattr(d, "info") for d in devices)
+    with pytest.raises(ValueError, match="Device handles"):
+        info.dtypes(device="cpu")
+
+
+def test_array_api_asarray_copy_semantics(dev):
+    x = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
+    xp = x.__array_namespace__("2023.12")
+
+    assert xp.asarray(x) is x
+    assert xp.asarray(x, copy=None) is x
+    assert xp.asarray(x, copy=False) is x
+
+    copied = xp.asarray(x, copy=True)
+    assert copied is not x and copied.buffer is not x.buffer
+    np.testing.assert_array_equal(copied.to_numpy(), x.to_numpy())
+
+    # Host transfer and dtype/device conversion require a copy, so copy=False raises.
+    with pytest.raises(ValueError, match="copy=False"):
+        xp.asarray([1.0, 2.0], device=dev, copy=False)
+    with pytest.raises(ValueError, match="copy=False"):
+        xp.asarray(x, dtype=xp.int32, copy=False)
+    with pytest.raises(TypeError, match="copy must be bool or None"):
+        xp.asarray(x, copy="yes")
+
+    cast_copy = xp.asarray(x, dtype=xp.int32, copy=True)
+    assert cast_copy.dtype == xp.int32 and cast_copy is not x and cast_copy.buffer is not x.buffer
+    np.testing.assert_array_equal(cast_copy.to_numpy(), np.array([1, 2, 3], dtype=np.int32))
+
+
+def test_slice_ellipsis_safe_with_non_slice_keys(dev):
+    arr_np = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    arr = pahoe.asarray(arr_np, device=dev)
+
+    np.testing.assert_array_equal(arr[..., 1].to_numpy(), arr_np[..., 1])
+    np.testing.assert_array_equal(arr[1, ..., ::2].to_numpy(), arr_np[1, ..., ::2])
+    np.testing.assert_array_equal(arr[..., None].to_numpy(), arr_np[..., None])
+    with pytest.raises(IndexError, match="single ellipsis"):
+        _ = arr[..., ...]
+
+    # Unsupported array-index keys fail with a clean TypeError instead of dispatching
+    # ``Array.__eq__`` while checking for Ellipsis membership.
+    mask = pahoe.asarray([True, False], device=dev)
+    with pytest.raises(TypeError, match="Unsupported index type"):
+        _ = arr[mask]
+    with pytest.raises(TypeError, match="Unsupported index type"):
+        _ = arr[1, mask]
+    with pytest.raises(TypeError, match="Unsupported index type"):
+        _ = arr[..., mask]

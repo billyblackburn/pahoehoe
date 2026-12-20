@@ -631,16 +631,42 @@ class Array:
 # Creation & copy functions
 # ---------------------------------------------------------------------------
 
-def asarray(obj, *, dtype: Optional[object] = None, device: Optional[Device] = None) -> Array:
+def asarray(
+    obj,
+    *,
+    dtype: Optional[object] = None,
+    device: Optional[Device] = None,
+    copy: Optional[builtins.bool] = None,
+) -> Array:
+    """Convert ``obj`` to a Vulkan-backed ``Array`` (Array API 2023.12).
+
+    ``copy`` follows Array API semantics: ``None`` reuses an existing Array when
+    possible, ``False`` raises ``ValueError`` rather than copying, and ``True``
+    guarantees a fresh Array/buffer.
+    """
+    if copy is not None and not isinstance(copy, (builtins.bool, np.bool_)):
+        raise TypeError(f"copy must be bool or None, got {type(copy).__name__}")
+    if copy is not None:
+        copy = builtins.bool(copy)
+
     if isinstance(obj, Array):
         sem = _normalize_dtype(dtype) if dtype is not None else obj.dtype
-        if (device is None or obj.device is device) and sem == obj.dtype:
-            return obj
         dev = device or obj.device
+        same = obj.device is dev and sem == obj.dtype
+        if copy is False:
+            if not same:
+                raise ValueError(
+                    "asarray(copy=False) cannot change dtype or device without copying"
+                )
+            return obj
+        if same:
+            return obj.copy() if copy is True else obj
         if _is_64bit_dtype(sem):
             _require_float64(dev, str(sem))
         arr = obj.to_numpy()
     else:
+        if copy is False:
+            raise ValueError("asarray(copy=False) requires an existing pahoe.Array")
         np_arr = np.asarray(obj)
         sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np_arr)
         arr = np_arr
@@ -2179,12 +2205,14 @@ def where(condition, x, y) -> Array:
 def _slice_array(x: Array, key) -> Array:
     if not isinstance(key, tuple):
         key = (key,)
-    # Count non-newaxis entries for Ellipsis expansion
+    # Count non-newaxis entries for Ellipsis expansion. Compare by identity only:
+    # equality against a pahoe.Array index would dispatch an elementwise GPU kernel.
     n_non_new = builtins.sum(1 for k in key if k is not None and k is not Ellipsis)
-    if Ellipsis in key:
-        idx = key.index(Ellipsis)
-        if Ellipsis in key[idx + 1 :]:
-            raise IndexError("an index can only have a single ellipsis ('...')")
+    ellipsis_positions = [i for i, k in enumerate(key) if k is Ellipsis]
+    if len(ellipsis_positions) > 1:
+        raise IndexError("an index can only have a single ellipsis ('...')")
+    if ellipsis_positions:
+        idx = ellipsis_positions[0]
         n_fill = builtins.max(0, x.ndim - n_non_new)
         key = key[:idx] + (slice(None),) * n_fill + key[idx + 1 :]
     real_keys = [k for k in key if k is not None]
@@ -4366,8 +4394,74 @@ _register_fft_nep18()
 # Python Array API 2023.12 namespace object
 # ---------------------------------------------------------------------------
 
-array_api = types.SimpleNamespace(
+class _ArrayNamespace(types.ModuleType):
+    """Hashable module-like Array API namespace with a stable ``__name__``."""
+
+    def __init__(self, name: str, **members: Any) -> None:
+        super().__init__(name)
+        self.__dict__.update(members)
+
+
+def _namespace_device(device: Optional[Device]) -> Device:
+    if device is None:
+        return default_device()
+    if not isinstance(device, Device):
+        raise ValueError(
+            f"pahoe devices must be Device handles, got {type(device).__name__}"
+        )
+    return device
+
+
+class _ArrayNamespaceInfo:
+    """Array API 2023.12 namespace introspection (``__array_namespace_info__``)."""
+
+    def capabilities(self) -> Dict[str, builtins.bool]:
+        # ``unique_*`` return data-sized outputs; boolean-array indexing is unsupported.
+        return {"boolean indexing": False, "data-dependent shapes": True}
+
+    def default_dtypes(self, *, device: Optional[Device] = None) -> Dict[str, np.dtype]:
+        _namespace_device(device)
+        return {
+            "real floating": float32,
+            "complex floating": complex64,
+            "integral": int32,
+            "indexing": int32,
+            "boolean": bool_,
+        }
+
+    def dtypes(
+        self, *, device: Optional[Device] = None, kind: Any = None
+    ) -> Dict[str, np.dtype]:
+        dev = _namespace_device(device)
+        entries = [
+            ("bool", bool_),
+            ("int32", int32),
+            ("float32", float32),
+            ("complex64", complex64),
+        ]
+        if dev.info().has_float64:
+            entries.extend([("float64", float64), ("complex128", complex128)])
+        if kind is None:
+            return dict(entries)
+        return {name: dt for name, dt in entries if isdtype(dt, kind)}
+
+    def devices(self) -> Tuple[Device, ...]:
+        # Arrays carry explicit Device handles; enumerate the process-wide default.
+        return (default_device(),)
+
+
+_ARRAY_NAMESPACE_INFO = _ArrayNamespaceInfo()
+
+
+def __array_namespace_info__() -> _ArrayNamespaceInfo:
+    """Return Array API 2023.12 namespace info (capabilities, dtypes, devices)."""
+    return _ARRAY_NAMESPACE_INFO
+
+
+array_api = _ArrayNamespace(
+    "pahoe",
     __array_api_version__=__array_api_version__,
+    __array_namespace_info__=__array_namespace_info__,
     # Dtypes & constants
     float32=float32,
     float64=float64,
