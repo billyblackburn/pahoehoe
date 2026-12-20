@@ -1,6 +1,13 @@
-// array/typed_binary.slang — Typed 4D-broadcast elementwise arithmetic and comparisons.
+// array/typed_binary.slang — Typed 4D-broadcast elementwise arithmetic, comparisons,
+// math, logical, and bitwise binary ops.
 // DType codes: 0 = float32, 1 = int32, 2 = bool (stored as 0/1 in a 32-bit slot).
-// Op codes: 0 add, 1 sub, 2 mul, 3 div, 4 pow, 5 max, 6 min, 7 eq, 8 lt, 9 le, 10 gt, 11 ge.
+// Op codes:
+//   0 add, 1 sub, 2 mul, 3 div, 4 pow, 5 max, 6 min,
+//   7 eq, 8 lt, 9 le, 10 gt, 11 ge, 12 ne,
+//   13 floor_divide, 14 remainder, 15 fmod, 16 atan2, 17 hypot, 18 copysign,
+//   19 fmax, 20 fmin, 21 logaddexp, 22 nextafter,
+//   23 logical_and, 24 logical_or, 25 logical_xor,
+//   26 bitwise_and, 27 bitwise_or, 28 bitwise_xor, 29 left_shift, 30 right_shift.
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint> A;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> B;
@@ -22,6 +29,75 @@ struct BinPC {
 
 [[vk::push_constant]]
 ConstantBuffer<BinPC> pc;
+
+float f_hypot(float a, float b) {
+    float x = abs(a);
+    float y = abs(b);
+    if (isinf(x) || isinf(y)) return asfloat(0x7F800000u);
+    if (isnan(x) || isnan(y)) return asfloat(0x7FC00000u);
+    float hi = max(x, y);
+    float lo = min(x, y);
+    if (hi == 0.0f) return 0.0f;
+    float r = lo / hi;
+    return hi * sqrt(1.0f + r * r);
+}
+
+float f_copysign(float a, float b) {
+    return asfloat((asuint(a) & 0x7FFFFFFFu) | (asuint(b) & 0x80000000u));
+}
+
+float f_logaddexp(float a, float b) {
+    if (isnan(a) || isnan(b)) return asfloat(0x7FC00000u);
+    float hi = max(a, b);
+    float lo = min(a, b);
+    if (hi == lo && isinf(hi)) return hi;
+    float e = exp(lo - hi);
+    float u = 1.0f + e;
+    return hi + ((u == 1.0f) ? e : log(u) * (e / (u - 1.0f)));
+}
+
+float f_remainder(float a, float b) {
+    if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
+    float r = fmod(a, b);
+    if (r != 0.0f && ((r < 0.0f) != (b < 0.0f))) r += b;
+    return r;
+}
+
+float f_fmod(float a, float b) {
+    return (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) ? asfloat(0x7FC00000u) : fmod(a, b);
+}
+
+float f_nextafter(float x, float y) {
+    if (isnan(x) || isnan(y)) return asfloat(0x7FC00000u);
+    if (x == y) return y;
+    if (x == 0.0f) return asfloat((y < 0.0f) ? 0x80000001u : 0x00000001u);
+    uint ux = asuint(x);
+    bool inc = (x < y) == (x > 0.0f);
+    return asfloat(inc ? (ux + 1u) : (ux - 1u));
+}
+
+int i_floor_div(int a, int b) {
+    if (b == 0) return 0;
+    if (a == (-2147483647 - 1) && b == -1) return (-2147483647 - 1);
+    int q = a / b;
+    int r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) q -= 1;
+    return q;
+}
+
+int i_remainder(int a, int b) {
+    if (b == 0) return 0;
+    if (a == (-2147483647 - 1) && b == -1) return 0;
+    int r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) r += b;
+    return r;
+}
+
+int i_fmod(int a, int b) {
+    if (b == 0) return 0;
+    if (a == (-2147483647 - 1) && b == -1) return 0;
+    return a % b;
+}
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -51,7 +127,20 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         bbits = B[ib];
     }
 
-    if (pc.op >= 7u) {
+    // Logical ops (23..25): return 0/1 bool for any input dtype (NaN != 0.0f is true).
+    if (pc.op >= 23u && pc.op <= 25u) {
+        bool ta = (pc.dt == 0u) ? (asfloat(abits) != 0.0f) : (asint(abits) != 0);
+        bool tb = (pc.dt == 0u) ? (asfloat(bbits) != 0.0f) : (asint(bbits) != 0);
+        bool res = false;
+        if (pc.op == 23u) res = ta && tb;
+        else if (pc.op == 24u) res = ta || tb;
+        else res = (ta != tb);
+        Y[i] = res ? 1u : 0u;
+        return;
+    }
+
+    // Comparisons (7..12): return 0/1 bool.
+    if (pc.op >= 7u && pc.op <= 12u) {
         bool cond = false;
         if (pc.dt == 0u) {
             float a = asfloat(abits);
@@ -76,6 +165,24 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
+    // Bitwise ops (26..30): int32 or bool (masked to 0/1).
+    if (pc.op >= 26u && pc.op <= 30u) {
+        int a = asint(abits);
+        int b = asint(bbits);
+        int r = 0;
+        if (pc.op == 26u) r = a & b;
+        else if (pc.op == 27u) r = a | b;
+        else if (pc.op == 28u) r = a ^ b;
+        else if (pc.op == 29u) r = (b < 0 || b >= 32) ? 0 : (a << b);
+        else r = (b < 0 || b >= 32) ? ((a < 0) ? -1 : 0) : (a >> b);
+        if (pc.dt == 2u) {
+            Y[i] = (r != 0) ? 1u : 0u;
+        } else {
+            Y[i] = asuint(r);
+        }
+        return;
+    }
+
     if (pc.dt == 0u) {
         float a = asfloat(abits);
         float b = asfloat(bbits);
@@ -85,8 +192,18 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         else if (pc.op == 2u) r = a * b;
         else if (pc.op == 3u) r = a / b;
         else if (pc.op == 4u) r = pow(a, b);
-        else if (pc.op == 5u) r = max(a, b);
-        else r = min(a, b);
+        else if (pc.op == 5u) r = (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b);
+        else if (pc.op == 6u) r = (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b);
+        else if (pc.op == 13u) r = floor(a / b);
+        else if (pc.op == 14u) r = f_remainder(a, b);
+        else if (pc.op == 15u) r = f_fmod(a, b);
+        else if (pc.op == 16u) r = atan2(a, b);
+        else if (pc.op == 17u) r = f_hypot(a, b);
+        else if (pc.op == 18u) r = f_copysign(a, b);
+        else if (pc.op == 19u) r = isnan(a) ? b : (isnan(b) ? a : max(a, b));
+        else if (pc.op == 20u) r = isnan(a) ? b : (isnan(b) ? a : min(a, b));
+        else if (pc.op == 21u) r = f_logaddexp(a, b);
+        else r = f_nextafter(a, b);
         Y[i] = asuint(r);
     } else if (pc.dt == 1u) {
         int a = asint(abits);
@@ -107,8 +224,12 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
                 if (e != 0u) base_v *= base_v;
             }
             r = p;
-        } else if (pc.op == 5u) r = max(a, b);
-        else r = min(a, b);
+        } else if (pc.op == 5u || pc.op == 19u) r = max(a, b);
+        else if (pc.op == 6u || pc.op == 20u) r = min(a, b);
+        else if (pc.op == 13u) r = i_floor_div(a, b);
+        else if (pc.op == 14u) r = i_remainder(a, b);
+        else if (pc.op == 15u) r = i_fmod(a, b);
+        else r = 0;
         Y[i] = asuint(r);
     } else {
         int a = (asint(abits) != 0) ? 1 : 0;
@@ -117,10 +238,12 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         if (pc.op == 0u) r = a + b;
         else if (pc.op == 1u) r = a - b;
         else if (pc.op == 2u) r = a * b;
-        else if (pc.op == 3u) r = (b != 0) ? (a / b) : 0;
+        else if (pc.op == 3u || pc.op == 13u) r = (b != 0) ? (a / b) : 0;
         else if (pc.op == 4u) r = a * b;
-        else if (pc.op == 5u) r = max(a, b);
-        else r = min(a, b);
+        else if (pc.op == 5u || pc.op == 19u) r = max(a, b);
+        else if (pc.op == 6u || pc.op == 20u) r = min(a, b);
+        else if (pc.op == 14u || pc.op == 15u) r = (b != 0) ? (a % b) : 0;
+        else r = 0;
         Y[i] = asuint((r != 0) ? 1 : 0);
     }
 }

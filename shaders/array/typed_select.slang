@@ -15,7 +15,7 @@ struct SelectPC {
     uint4 out_shape;   // where/slice/transpose: 4D shape | concat: (dst_offset, 0, 0, 0)
     uint4 s0;          // where: cond_strides | slice/transpose: in_strides
     uint4 s1;          // where: a_strides    | slice: starts
-    uint4 s2;          // where: b_strides    | slice: steps
+    int4  s2;          // where: b_strides    | slice: steps (signed for negative flip/step)
 };
 
 [[vk::push_constant]]
@@ -35,7 +35,7 @@ void typed_where_4d(uint3 tid : SV_DispatchThreadID) {
 
     uint ic = c0 * pc.s0.x + c1 * pc.s0.y + c2 * pc.s0.z + c3 * pc.s0.w;
     uint ia = c0 * pc.s1.x + c1 * pc.s1.y + c2 * pc.s1.z + c3 * pc.s1.w;
-    uint ib = c0 * pc.s2.x + c1 * pc.s2.y + c2 * pc.s2.z + c3 * pc.s2.w;
+    uint ib = c0 * uint(pc.s2.x) + c1 * uint(pc.s2.y) + c2 * uint(pc.s2.z) + c3 * uint(pc.s2.w);
     uint cv = In0[ic];
     bool truth = (pc.p1 == 0u) ? (asfloat(cv) != 0.0f) : (asint(cv) != 0);
     Out[i] = truth ? In1[ia] : In2[ib];
@@ -53,11 +53,11 @@ void typed_slice_4d(uint3 tid : SV_DispatchThreadID) {
     uint c1 = rem % pc.out_shape.y; rem /= pc.out_shape.y;
     uint c0 = rem;
 
-    uint ia = (pc.s1.x + c0 * pc.s2.x) * pc.s0.x
-            + (pc.s1.y + c1 * pc.s2.y) * pc.s0.y
-            + (pc.s1.z + c2 * pc.s2.z) * pc.s0.z
-            + (pc.s1.w + c3 * pc.s2.w) * pc.s0.w;
-    Out[i] = In0[ia];
+    int ia = (int(pc.s1.x) + int(c0) * pc.s2.x) * int(pc.s0.x)
+           + (int(pc.s1.y) + int(c1) * pc.s2.y) * int(pc.s0.y)
+           + (int(pc.s1.z) + int(c2) * pc.s2.z) * int(pc.s0.z)
+           + (int(pc.s1.w) + int(c3) * pc.s2.w) * int(pc.s0.w);
+    Out[i] = In0[uint(ia)];
 }
 
 [shader("compute")]

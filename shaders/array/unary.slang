@@ -40,6 +40,56 @@ struct Gelu : IUnaryOp {
 struct Clip : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return clamp(x, p0, p1); } }
 struct Fill : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return p0; } }
 struct Arange : IUnaryOp  { static float apply(float x, uint i, float p0, float p1) { return p0 + float(i) * p1; } }
+struct Floor : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return floor(x); } }
+struct Ceil : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return ceil(x); } }
+struct Trunc : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return trunc(x); } }
+struct Round : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return round(x); } }
+struct Sign : IUnaryOp {
+    // Explicit NaN propagation: Slang's built-in sign(NaN) returns -1.0f.
+    static float apply(float x, uint i, float p0, float p1) {
+        return isnan(x) ? x : ((x > 0.0f) ? 1.0f : ((x < 0.0f) ? -1.0f : 0.0f));
+    }
+}
+struct Exp2 : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return exp2(x); } }
+struct Expm1 : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x)) return x;
+        if (abs(x) < 0.5f) {
+            return x * (1.0f + x * (0.5f + x * (1.0f / 6.0f + x * (1.0f / 24.0f + x * (1.0f / 120.0f + x * (1.0f / 720.0f + x * (1.0f / 5040.0f + x * (1.0f / 40320.0f))))))));
+        }
+        return exp(x) - 1.0f;
+    }
+}
+struct Log2 : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return log2(x); } }
+struct Log10 : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return log10(x); } }
+struct Log1p : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x) || x < -1.0f) return asfloat(0x7FC00000u);
+        if (x == -1.0f) return asfloat(0xFF800000u);
+        if (isinf(x)) return x;
+        float u = 1.0f + x;
+        if (u == 1.0f) return x;
+        return log(u) * (x / (u - 1.0f));
+    }
+}
+struct Cbrt : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x) || isinf(x) || x == 0.0f) return x;
+        float ax = abs(x);
+        float y = exp2(log2(ax) * (1.0f / 3.0f));
+        y = y - (y * y * y - ax) / (3.0f * y * y);
+        return asfloat((asuint(y) & 0x7FFFFFFFu) | (asuint(x) & 0x80000000u));
+    }
+}
+struct Tan : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return tan(x); } }
+struct Sinh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return sinh(x); } }
+struct Cosh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return cosh(x); } }
+struct Asin : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return asin(x); } }
+struct Acos : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return acos(x); } }
+struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return atan(x); } }
+struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return asinh(x); } }
+struct Acosh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return acosh(x); } }
+struct Atanh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return atanh(x); } }
 
 void run_unary<Op : IUnaryOp>(uint tid_x) {
     uint base = tid_x * 4u;
@@ -102,3 +152,23 @@ void run_gen<Op : IUnaryOp>(uint tid_x) {
 [shader("compute")] [numthreads(256, 1, 1)] void unary_clip(uint3 tid : SV_DispatchThreadID)    { run_unary<Clip>(tid.x); }
 [shader("compute")] [numthreads(256, 1, 1)] void unary_fill(uint3 tid : SV_DispatchThreadID)    { run_gen<Fill>(tid.x); }
 [shader("compute")] [numthreads(256, 1, 1)] void unary_arange(uint3 tid : SV_DispatchThreadID)  { run_gen<Arange>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_floor(uint3 tid : SV_DispatchThreadID)   { run_unary<Floor>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_ceil(uint3 tid : SV_DispatchThreadID)    { run_unary<Ceil>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_trunc(uint3 tid : SV_DispatchThreadID)   { run_unary<Trunc>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_round(uint3 tid : SV_DispatchThreadID)   { run_unary<Round>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_sign(uint3 tid : SV_DispatchThreadID)    { run_unary<Sign>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_exp2(uint3 tid : SV_DispatchThreadID)    { run_unary<Exp2>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_expm1(uint3 tid : SV_DispatchThreadID)   { run_unary<Expm1>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_log2(uint3 tid : SV_DispatchThreadID)    { run_unary<Log2>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_log10(uint3 tid : SV_DispatchThreadID)   { run_unary<Log10>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_log1p(uint3 tid : SV_DispatchThreadID)   { run_unary<Log1p>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_cbrt(uint3 tid : SV_DispatchThreadID)    { run_unary<Cbrt>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_tan(uint3 tid : SV_DispatchThreadID)     { run_unary<Tan>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_sinh(uint3 tid : SV_DispatchThreadID)    { run_unary<Sinh>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_cosh(uint3 tid : SV_DispatchThreadID)    { run_unary<Cosh>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_asin(uint3 tid : SV_DispatchThreadID)    { run_unary<Asin>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_acos(uint3 tid : SV_DispatchThreadID)    { run_unary<Acos>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_atan(uint3 tid : SV_DispatchThreadID)    { run_unary<Atan>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_asinh(uint3 tid : SV_DispatchThreadID)   { run_unary<Asinh>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_acosh(uint3 tid : SV_DispatchThreadID)   { run_unary<Acosh>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void unary_atanh(uint3 tid : SV_DispatchThreadID)   { run_unary<Atanh>(tid.x); }

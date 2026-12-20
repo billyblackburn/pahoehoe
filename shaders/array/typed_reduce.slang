@@ -1,5 +1,5 @@
 // array/typed_reduce.slang — Typed reductions over raw 32-bit slots (float32/int32/bool).
-// Ops: 0 sum, 1 prod, 2 max, 3 min, 4 all, 5 any, 6 argmax.
+// Ops: 0 sum, 1 prod, 2 max, 3 min, 4 all, 5 any, 6 argmax, 7 argmin.
 // DType codes: 0 = float32, 1 = int32, 2 = bool (stored as 0/1 in a 32-bit slot).
 // One full 256-thread workgroup per output element (barrier tree is wave-size portable).
 
@@ -29,15 +29,15 @@ groupshared uint smem_idx[WG];
 float f_identity(uint op) {
     if (op == 0u) return 0.0f;
     if (op == 1u) return 1.0f;
-    if (op == 2u) return -3.402823466e+38f;
-    return 3.402823466e+38f;
+    if (op == 2u) return asfloat(0xFF800000u);
+    return asfloat(0x7F800000u);
 }
 
 float f_combine(float a, float b, uint op) {
     if (op == 0u) return a + b;
     if (op == 1u) return a * b;
-    if (op == 2u) return max(a, b);
-    return min(a, b);
+    if (op == 2u) return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b);
+    return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b);
 }
 
 int i_identity(uint op) {
@@ -69,18 +69,23 @@ uint bool_bits(bool b) {
     return b ? 1u : 0u;
 }
 
-bool argmax_better(uint vb, uint ib, uint vb2, uint ib2, uint dt) {
+bool argext_better(uint vb, uint ib, uint vb2, uint ib2, uint dt, bool is_min) {
     if (ib == 0xFFFFFFFFu) return false;
     if (ib2 == 0xFFFFFFFFu) return true;
     if (dt == 0u) {
         float a = asfloat(vb);
         float b = asfloat(vb2);
-        if (a != b) return a > b;
+        bool na = isnan(a);
+        bool nb = isnan(b);
+        if (na && nb) return ib < ib2;
+        if (na) return true;
+        if (nb) return false;
+        if (a != b) return is_min ? (a < b) : (a > b);
         return ib < ib2;
     }
     int a = asint(vb);
     int b = asint(vb2);
-    if (a != b) return a > b;
+    if (a != b) return is_min ? (a < b) : (a > b);
     return ib < ib2;
 }
 
@@ -120,12 +125,13 @@ void typed_reduce(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         return;
     }
 
-    if (pc.op == 6u) {
+    if (pc.op == 6u || pc.op == 7u) {
+        bool is_min = (pc.op == 7u);
         uint best_bits = 0u;
         uint best_idx = 0xFFFFFFFFu;
         for (uint r = l; r < pc.reduce_len; r += WG) {
             uint u = X[base + r * pc.inner];
-            if (argmax_better(u, r, best_bits, best_idx, pc.in_dt)) {
+            if (argext_better(u, r, best_bits, best_idx, pc.in_dt, is_min)) {
                 best_bits = u;
                 best_idx = r;
             }
@@ -135,7 +141,7 @@ void typed_reduce(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         GroupMemoryBarrierWithGroupSync();
         for (uint stride = WG / 2u; stride > 0u; stride >>= 1u) {
             if (l < stride) {
-                if (argmax_better(smem_bits[l + stride], smem_idx[l + stride], smem_bits[l], smem_idx[l], pc.in_dt)) {
+                if (argext_better(smem_bits[l + stride], smem_idx[l + stride], smem_bits[l], smem_idx[l], pc.in_dt, is_min)) {
                     smem_bits[l] = smem_bits[l + stride];
                     smem_idx[l] = smem_idx[l + stride];
                 }

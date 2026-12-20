@@ -27,15 +27,23 @@ struct ReduceSum : IReduceOp {
 }
 
 struct ReduceMax : IReduceOp {
-    static float identity() { return -3.402823466e+38f; }
-    static float combine(float a, float b) { return max(a, b); }
-    static float wave_reduce(float v) { return WaveActiveMax(v); }
+    static float identity() { return asfloat(0xFF800000u); }
+    static float combine(float a, float b) {
+        return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b);
+    }
+    static float wave_reduce(float v) {
+        return WaveActiveAnyTrue(isnan(v)) ? asfloat(0x7FC00000u) : WaveActiveMax(v);
+    }
 }
 
 struct ReduceMin : IReduceOp {
-    static float identity() { return 3.402823466e+38f; }
-    static float combine(float a, float b) { return min(a, b); }
-    static float wave_reduce(float v) { return WaveActiveMin(v); }
+    static float identity() { return asfloat(0x7F800000u); }
+    static float combine(float a, float b) {
+        return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b);
+    }
+    static float wave_reduce(float v) {
+        return WaveActiveAnyTrue(isnan(v)) ? asfloat(0x7FC00000u) : WaveActiveMin(v);
+    }
 }
 
 static const uint WG = 256u;
@@ -119,7 +127,7 @@ void reduce_argmax(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     uint i = out_idx % pc.inner;
     uint base = o * pc.reduce_len * pc.inner + i;
 
-    float best_v = -3.402823466e+38f;
+    float best_v = asfloat(0xFF800000u);
     uint best_i = 0u;
     for (uint r = lid.x; r < pc.reduce_len; r += WG) {
         float v = asfloat(X.Load((base + r * pc.inner) * 4u));
@@ -144,7 +152,7 @@ void reduce_argmax(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     GroupMemoryBarrierWithGroupSync();
 
     if (wave_id == 0u) {
-        float v = -3.402823466e+38f;
+        float v = asfloat(0xFF800000u);
         uint idx = 0xFFFFFFFFu;
         for (uint w = lane; w < num_waves; w += wave_size) {
             float sv = smem[w];

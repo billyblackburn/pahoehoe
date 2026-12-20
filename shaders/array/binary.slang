@@ -19,6 +19,52 @@ struct BinaryPC {
 [[vk::push_constant]]
 ConstantBuffer<BinaryPC> pc;
 
+float f_hypot(float a, float b) {
+    float x = abs(a);
+    float y = abs(b);
+    if (isinf(x) || isinf(y)) return asfloat(0x7F800000u);
+    if (isnan(x) || isnan(y)) return asfloat(0x7FC00000u);
+    float hi = max(x, y);
+    float lo = min(x, y);
+    if (hi == 0.0f) return 0.0f;
+    float r = lo / hi;
+    return hi * sqrt(1.0f + r * r);
+}
+
+float f_copysign(float a, float b) {
+    return asfloat((asuint(a) & 0x7FFFFFFFu) | (asuint(b) & 0x80000000u));
+}
+
+float f_logaddexp(float a, float b) {
+    if (isnan(a) || isnan(b)) return asfloat(0x7FC00000u);
+    float hi = max(a, b);
+    float lo = min(a, b);
+    if (hi == lo && isinf(hi)) return hi;
+    float e = exp(lo - hi);
+    float u = 1.0f + e;
+    return hi + ((u == 1.0f) ? e : log(u) * (e / (u - 1.0f)));
+}
+
+float f_remainder(float a, float b) {
+    if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
+    float r = fmod(a, b);
+    if (r != 0.0f && ((r < 0.0f) != (b < 0.0f))) r += b;
+    return r;
+}
+
+float f_fmod(float a, float b) {
+    return (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) ? asfloat(0x7FC00000u) : fmod(a, b);
+}
+
+float f_nextafter(float x, float y) {
+    if (isnan(x) || isnan(y)) return asfloat(0x7FC00000u);
+    if (x == y) return y;
+    if (x == 0.0f) return asfloat((y < 0.0f) ? 0x80000001u : 0x00000001u);
+    uint ux = asuint(x);
+    bool inc = (x < y) == (x > 0.0f);
+    return asfloat(inc ? (ux + 1u) : (ux - 1u));
+}
+
 interface IBinaryOp {
     static float apply(float a, float b);
 }
@@ -28,8 +74,18 @@ struct Sub : IBinaryOp { static float apply(float a, float b) { return a - b; } 
 struct Mul : IBinaryOp { static float apply(float a, float b) { return a * b; } }
 struct Div : IBinaryOp { static float apply(float a, float b) { return a / b; } }
 struct Pow : IBinaryOp { static float apply(float a, float b) { return pow(a, b); } }
-struct Max : IBinaryOp { static float apply(float a, float b) { return max(a, b); } }
-struct Min : IBinaryOp { static float apply(float a, float b) { return min(a, b); } }
+struct Max : IBinaryOp { static float apply(float a, float b) { return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b); } }
+struct Min : IBinaryOp { static float apply(float a, float b) { return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b); } }
+struct Atan2 : IBinaryOp     { static float apply(float a, float b) { return atan2(a, b); } }
+struct Hypot : IBinaryOp     { static float apply(float a, float b) { return f_hypot(a, b); } }
+struct Copysign : IBinaryOp  { static float apply(float a, float b) { return f_copysign(a, b); } }
+struct Fmax : IBinaryOp      { static float apply(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); } }
+struct Fmin : IBinaryOp      { static float apply(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : min(a, b)); } }
+struct LogAddExp : IBinaryOp { static float apply(float a, float b) { return f_logaddexp(a, b); } }
+struct FloorDiv : IBinaryOp  { static float apply(float a, float b) { return floor(a / b); } }
+struct Remainder : IBinaryOp { static float apply(float a, float b) { return f_remainder(a, b); } }
+struct Fmod : IBinaryOp      { static float apply(float a, float b) { return f_fmod(a, b); } }
+struct NextAfter : IBinaryOp { static float apply(float a, float b) { return f_nextafter(a, b); } }
 struct Eq  : IBinaryOp { static float apply(float a, float b) { return (a == b) ? 1.0f : 0.0f; } }
 struct Lt  : IBinaryOp { static float apply(float a, float b) { return (a <  b) ? 1.0f : 0.0f; } }
 struct Le  : IBinaryOp { static float apply(float a, float b) { return (a <= b) ? 1.0f : 0.0f; } }
@@ -131,4 +187,14 @@ void run_binary<Op : IBinaryOp>(uint tid_x) {
 [shader("compute")] [numthreads(256, 1, 1)] void binary_lt(uint3 tid : SV_DispatchThreadID)  { run_binary<Lt>(tid.x); }
 [shader("compute")] [numthreads(256, 1, 1)] void binary_le(uint3 tid : SV_DispatchThreadID)  { run_binary<Le>(tid.x); }
 [shader("compute")] [numthreads(256, 1, 1)] void binary_gt(uint3 tid : SV_DispatchThreadID)  { run_binary<Gt>(tid.x); }
-[shader("compute")] [numthreads(256, 1, 1)] void binary_ge(uint3 tid : SV_DispatchThreadID)  { run_binary<Ge>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_ge(uint3 tid : SV_DispatchThreadID)        { run_binary<Ge>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_atan2(uint3 tid : SV_DispatchThreadID)     { run_binary<Atan2>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_hypot(uint3 tid : SV_DispatchThreadID)     { run_binary<Hypot>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_copysign(uint3 tid : SV_DispatchThreadID)  { run_binary<Copysign>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_fmax(uint3 tid : SV_DispatchThreadID)      { run_binary<Fmax>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_fmin(uint3 tid : SV_DispatchThreadID)      { run_binary<Fmin>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_logaddexp(uint3 tid : SV_DispatchThreadID) { run_binary<LogAddExp>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_floor_div(uint3 tid : SV_DispatchThreadID) { run_binary<FloorDiv>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_remainder(uint3 tid : SV_DispatchThreadID) { run_binary<Remainder>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_fmod(uint3 tid : SV_DispatchThreadID)      { run_binary<Fmod>(tid.x); }
+[shader("compute")] [numthreads(256, 1, 1)] void binary_nextafter(uint3 tid : SV_DispatchThreadID) { run_binary<NextAfter>(tid.x); }

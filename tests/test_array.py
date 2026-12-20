@@ -496,3 +496,337 @@ def test_numpy_array_ufunc_gpu_dispatch(dev):
         np.exp(x, out=buf)
     with pytest.raises(TypeError):
         np.add.outer(x, x)
+
+
+def test_extended_unary_ufuncs_and_predicates(dev):
+    rng = np.random.default_rng(101)
+    for n in (1, 3, 5, 1027):
+        pos_np = rng.uniform(0.15, 3.0, size=(n,)).astype(np.float32)
+        unit_np = rng.uniform(-0.85, 0.85, size=(n,)).astype(np.float32)
+        sgn_np = rng.uniform(-3.0, 3.0, size=(n,)).astype(np.float32)
+        ge1_np = rng.uniform(1.05, 5.0, size=(n,)).astype(np.float32)
+
+        pos = pahoe.asarray(pos_np, device=dev)
+        unit = pahoe.asarray(unit_np, device=dev)
+        sgn = pahoe.asarray(sgn_np, device=dev)
+        ge1 = pahoe.asarray(ge1_np, device=dev)
+
+        for ufunc, arr, ref_np in (
+            (np.positive, sgn, sgn_np),
+            (np.floor, sgn, sgn_np),
+            (np.ceil, sgn, sgn_np),
+            (np.trunc, sgn, sgn_np),
+            (np.rint, sgn, sgn_np),
+            (np.sign, sgn, sgn_np),
+            (np.exp2, unit, unit_np),
+            (np.expm1, unit, unit_np),
+            (np.log2, pos, pos_np),
+            (np.log10, pos, pos_np),
+            (np.log1p, unit, unit_np),
+            (np.cbrt, sgn, sgn_np),
+            (np.tan, unit, unit_np),
+            (np.sinh, unit, unit_np),
+            (np.cosh, unit, unit_np),
+            (np.arcsin, unit, unit_np),
+            (np.arccos, unit, unit_np),
+            (np.arctan, sgn, sgn_np),
+            (np.asinh, sgn, sgn_np),
+            (np.acosh, ge1, ge1_np),
+            (np.atanh, unit, unit_np),
+        ):
+            got = ufunc(arr)
+            assert isinstance(got, pahoe.Array), f"{ufunc.__name__} did not return pahoe.Array"
+            np.testing.assert_allclose(got.to_numpy(), ufunc(ref_np), rtol=1e-4, atol=1e-4)
+
+    # Special IEEE values: sign(NaN/0/+-inf), predicates, nan_to_num, round
+    spec_np = np.array([-np.inf, -2.5, -0.0, 0.0, 0.5, 1.5, 2.5, np.inf, np.nan], dtype=np.float32)
+    spec = pahoe.asarray(spec_np, device=dev)
+    np.testing.assert_allclose(np.sign(spec).to_numpy(), np.sign(spec_np), equal_nan=True)
+    np.testing.assert_array_equal(np.isnan(spec).to_numpy(), np.isnan(spec_np))
+    np.testing.assert_array_equal(np.isinf(spec).to_numpy(), np.isinf(spec_np))
+    np.testing.assert_array_equal(np.isfinite(spec).to_numpy(), np.isfinite(spec_np))
+    np.testing.assert_array_equal(np.signbit(spec).to_numpy(), np.signbit(spec_np))
+    np.testing.assert_array_equal(np.logical_not(spec).to_numpy(), np.logical_not(spec_np))
+    np.testing.assert_allclose(
+        np.nan_to_num(spec, nan=-9.0, posinf=99.0, neginf=-99.0).to_numpy(),
+        np.nan_to_num(spec_np, nan=-9.0, posinf=99.0, neginf=-99.0),
+    )
+
+    r_np = np.array([-1.234, 0.0, 2.567, 3.14159], dtype=np.float32)
+    r = pahoe.asarray(r_np, device=dev)
+    np.testing.assert_allclose(np.round(r).to_numpy(), np.round(r_np), atol=1e-5)
+    np.testing.assert_allclose(np.round(r, decimals=2).to_numpy(), np.round(r_np, decimals=2), atol=1e-4)
+
+    # Integer sign & bitwise invert (int32, bool_, and loud TypeError on float32)
+    iv_np = np.array([-5, 0, 7, 15], dtype=np.int32)
+    iv = pahoe.asarray(iv_np, device=dev)
+    assert np.sign(iv).dtype == np.int32
+    np.testing.assert_array_equal(np.sign(iv).to_numpy(), np.sign(iv_np))
+    assert (~iv).dtype == np.int32
+    np.testing.assert_array_equal((~iv).to_numpy(), ~iv_np)
+    np.testing.assert_array_equal(np.invert(iv).to_numpy(), np.invert(iv_np))
+
+    bv_np = np.array([True, False, True], dtype=np.bool_)
+    bv = pahoe.asarray(bv_np, device=dev)
+    assert (~bv).dtype == np.bool_
+    np.testing.assert_array_equal((~bv).to_numpy(), ~bv_np)
+    np.testing.assert_array_equal(np.logical_not(bv).to_numpy(), np.logical_not(bv_np))
+
+    with pytest.raises(TypeError):
+        _ = ~r
+
+
+def test_extended_binary_ufuncs_and_operators(dev):
+    rng = np.random.default_rng(102)
+    a_np = rng.uniform(-5.0, 5.0, size=(2, 3, 1, 5)).astype(np.float32)
+    b_np = rng.uniform(0.5, 4.0, size=(1, 3, 4, 5)).astype(np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+
+    # 4D broadcast + float4 matching-shape path
+    af_np = rng.uniform(-5.0, 5.0, size=(1027,)).astype(np.float32)
+    bf_np = rng.uniform(0.5, 4.0, size=(1027,)).astype(np.float32)
+    af = pahoe.asarray(af_np, device=dev)
+    bf = pahoe.asarray(bf_np, device=dev)
+
+    for ufunc in (
+        np.arctan2,
+        np.hypot,
+        np.copysign,
+        np.fmax,
+        np.fmin,
+        np.logaddexp,
+        np.floor_divide,
+        np.remainder,
+        np.mod,
+        np.fmod,
+        np.nextafter,
+    ):
+        got_fast = ufunc(af, bf)
+        got_bc = ufunc(a, b)
+        assert isinstance(got_fast, pahoe.Array) and isinstance(got_bc, pahoe.Array)
+        np.testing.assert_allclose(got_fast.to_numpy(), ufunc(af_np, bf_np), rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(got_bc.to_numpy(), ufunc(a_np, b_np), rtol=1e-4, atol=1e-4)
+
+    # Operators // and %
+    np.testing.assert_allclose((af // bf).to_numpy(), af_np // bf_np, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose((af % bf).to_numpy(), af_np % bf_np, rtol=1e-4, atol=1e-4)
+
+    # hypot extreme magnitudes & NaN vs inf; maximum/minimum vs fmax/fmin on NaNs
+    hx_np = np.array([1e30, 1e-30, np.inf, np.nan, -3.0], dtype=np.float32)
+    hy_np = np.array([1e30, 1e-30, np.nan, 1.0, 4.0], dtype=np.float32)
+    hx = pahoe.asarray(hx_np, device=dev)
+    hy = pahoe.asarray(hy_np, device=dev)
+    np.testing.assert_allclose(np.hypot(hx, hy).to_numpy(), np.hypot(hx_np, hy_np), rtol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(np.maximum(hx, hy).to_numpy(), np.maximum(hx_np, hy_np), equal_nan=True)
+    np.testing.assert_allclose(np.minimum(hx, hy).to_numpy(), np.minimum(hx_np, hy_np), equal_nan=True)
+    np.testing.assert_allclose(np.fmax(hx, hy).to_numpy(), np.fmax(hx_np, hy_np), equal_nan=True)
+    np.testing.assert_allclose(np.fmin(hx, hy).to_numpy(), np.fmin(hx_np, hy_np), equal_nan=True)
+    np.testing.assert_allclose(
+        np.logaddexp(pahoe.asarray([np.inf, -np.inf, np.nan], device=dev), pahoe.asarray([np.inf, -np.inf, 1.0], device=dev)).to_numpy(),
+        np.logaddexp(np.array([np.inf, -np.inf, np.nan], np.float32), np.array([np.inf, -np.inf, 1.0], np.float32)),
+        equal_nan=True,
+    )
+
+    # Logical binary ops across float/int/bool
+    la_np = np.array([0.0, 1.5, np.nan, -2.0], dtype=np.float32)
+    lb_np = np.array([0.0, 0.0, 1.0, 3.0], dtype=np.float32)
+    la = pahoe.asarray(la_np, device=dev)
+    lb = pahoe.asarray(lb_np, device=dev)
+    for ufunc in (np.logical_and, np.logical_or, np.logical_xor):
+        got = ufunc(la, lb)
+        assert got.dtype == np.bool_
+        np.testing.assert_array_equal(got.to_numpy(), ufunc(la_np, lb_np))
+
+    # Bitwise ops & int32 floor_divide/remainder/fmod
+    ia_np = np.array([-7, -1, 0, 5, 13], dtype=np.int32)
+    ib_np = np.array([3, 2, 1, 2, 4], dtype=np.int32)
+    ia = pahoe.asarray(ia_np, device=dev)
+    ib = pahoe.asarray(ib_np, device=dev)
+    np.testing.assert_array_equal((ia // ib).to_numpy(), ia_np // ib_np)
+    np.testing.assert_array_equal((ia % ib).to_numpy(), ia_np % ib_np)
+    np.testing.assert_array_equal(np.fmod(ia, ib).to_numpy(), np.fmod(ia_np, ib_np))
+    np.testing.assert_array_equal((ia & ib).to_numpy(), ia_np & ib_np)
+    np.testing.assert_array_equal((ia | ib).to_numpy(), ia_np | ib_np)
+    np.testing.assert_array_equal((ia ^ ib).to_numpy(), ia_np ^ ib_np)
+    sh_np = np.array([0, 1, 2, 3, 4], dtype=np.int32)
+    sh = pahoe.asarray(sh_np, device=dev)
+    np.testing.assert_array_equal((ia << sh).to_numpy(), ia_np << sh_np)
+    np.testing.assert_array_equal((ia >> sh).to_numpy(), ia_np >> sh_np)
+
+    ba_np = np.array([True, True, False, False], dtype=np.bool_)
+    bb_np = np.array([True, False, True, False], dtype=np.bool_)
+    ba = pahoe.asarray(ba_np, device=dev)
+    bb = pahoe.asarray(bb_np, device=dev)
+    assert (ba & bb).dtype == np.bool_
+    np.testing.assert_array_equal((ba & bb).to_numpy(), ba_np & bb_np)
+    np.testing.assert_array_equal((ba | bb).to_numpy(), ba_np | bb_np)
+    np.testing.assert_array_equal((ba ^ bb).to_numpy(), ba_np ^ bb_np)
+
+    with pytest.raises(TypeError):
+        _ = af & bf
+
+
+def test_numpy_array_function_dispatch(dev):
+    rng = np.random.default_rng(103)
+    x_np = rng.normal(size=(2, 3, 4)).astype(np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+
+    # Multi-axis reductions & ddof=1
+    np.testing.assert_allclose(np.sum(x, axis=(0, 2)).to_numpy(), np.sum(x_np, axis=(0, 2)), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.prod(x, axis=(0, 2)).to_numpy(), np.prod(x_np, axis=(0, 2)), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.mean(x, axis=(0, 2), keepdims=True).to_numpy(), np.mean(x_np, axis=(0, 2), keepdims=True), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.max(x, axis=(0, 2)).to_numpy(), np.max(x_np, axis=(0, 2)), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(np.min(x, axis=(0, 2)).to_numpy(), np.min(x_np, axis=(0, 2)), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(np.var(x, axis=-1, ddof=1).to_numpy(), np.var(x_np, axis=-1, ddof=1), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.std(x, axis=(0, 2), ddof=1).to_numpy(), np.std(x_np, axis=(0, 2), ddof=1), rtol=1e-4, atol=1e-4)
+    np.testing.assert_array_equal(np.argmin(x, axis=-1).to_numpy(), np.argmin(x_np, axis=-1).astype(np.int32))
+    np.testing.assert_array_equal(np.count_nonzero(x > 0.0, axis=-1).to_numpy(), np.count_nonzero(x_np > 0.0, axis=-1).astype(np.int32))
+
+    # NaN-aware reductions (incl. all-NaN row and +-inf)
+    xn_np = np.array([[1.0, np.nan, 3.0], [np.nan, np.nan, np.nan], [-np.inf, 2.0, np.inf]], dtype=np.float32)
+    xn = pahoe.asarray(xn_np, device=dev)
+    np.testing.assert_allclose(np.nansum(xn, axis=1).to_numpy(), np.nansum(xn_np, axis=1), rtol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(np.nanprod(xn[:2], axis=1).to_numpy(), np.nanprod(xn_np[:2], axis=1), rtol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(np.nanmean(xn[:2], axis=1).to_numpy(), np.nanmean(xn_np[:2], axis=1), rtol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(np.nanmax(xn, axis=1).to_numpy(), np.nanmax(xn_np, axis=1), equal_nan=True)
+    np.testing.assert_allclose(np.nanmin(xn, axis=1).to_numpy(), np.nanmin(xn_np, axis=1), equal_nan=True)
+    np.testing.assert_allclose(np.nanvar(xn[:1], axis=1, ddof=1).to_numpy(), np.nanvar(xn_np[:1], axis=1, ddof=1), rtol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(np.nanstd(xn[:1], axis=1, ddof=1).to_numpy(), np.nanstd(xn_np[:1], axis=1, ddof=1), rtol=1e-5, equal_nan=True)
+    assert np.isnan(np.max(xn).to_numpy())
+    assert np.isnan(np.min(xn).to_numpy())
+    assert int(np.argmax(xn[0]).to_numpy()) == 1
+    assert int(np.argmin(xn[0]).to_numpy()) == 1
+
+    # where, clip (both & one-sided), shape & joining ops
+    np.testing.assert_allclose(np.where(x > 0.0, x, -x).to_numpy(), np.where(x_np > 0.0, x_np, -x_np), atol=1e-6)
+    np.testing.assert_allclose(np.clip(x, -0.5, 0.5).to_numpy(), np.clip(x_np, -0.5, 0.5), atol=1e-6)
+    np.testing.assert_allclose(np.clip(x, 0.0, None).to_numpy(), np.clip(x_np, 0.0, None), atol=1e-6)
+    np.testing.assert_allclose(np.clip(x, None, 0.0).to_numpy(), np.clip(x_np, None, 0.0), atol=1e-6)
+    np.testing.assert_allclose(np.clip(x, min=-0.2).to_numpy(), np.clip(x_np, min=-0.2), atol=1e-6)
+
+    np.testing.assert_allclose(np.reshape(x, (6, 4)).to_numpy(), np.reshape(x_np, (6, 4)))
+    np.testing.assert_allclose(np.ravel(x).to_numpy(), np.ravel(x_np))
+    np.testing.assert_allclose(np.squeeze(np.expand_dims(x, 1), axis=1).to_numpy(), x_np)
+    np.testing.assert_allclose(np.transpose(x, (2, 0, 1)).to_numpy(), np.transpose(x_np, (2, 0, 1)))
+    np.testing.assert_allclose(np.swapaxes(x, 0, 2).to_numpy(), np.swapaxes(x_np, 0, 2))
+    np.testing.assert_allclose(np.moveaxis(x, 0, -1).to_numpy(), np.moveaxis(x_np, 0, -1))
+    np.testing.assert_allclose(np.concatenate([x, x], axis=1).to_numpy(), np.concatenate([x_np, x_np], axis=1))
+    np.testing.assert_allclose(np.stack([x, x], axis=0).to_numpy(), np.stack([x_np, x_np], axis=0))
+
+    m1_np = rng.normal(size=(3, 4)).astype(np.float32)
+    m2_np = rng.normal(size=(3, 4)).astype(np.float32)
+    m1, m2 = pahoe.asarray(m1_np, device=dev), pahoe.asarray(m2_np, device=dev)
+    np.testing.assert_allclose(np.vstack([m1, m2]).to_numpy(), np.vstack([m1_np, m2_np]))
+    np.testing.assert_allclose(np.hstack([m1, m2]).to_numpy(), np.hstack([m1_np, m2_np]))
+    parts = np.split(m1, 2, axis=1)
+    assert len(parts) == 2
+    for got_p, ref_p in zip(parts, np.split(m1_np, 2, axis=1)):
+        np.testing.assert_allclose(got_p.to_numpy(), ref_p)
+
+    # broadcast, flip, roll, tile, repeat, tril, triu, diag, diagonal, trace, meshgrid
+    np.testing.assert_allclose(np.broadcast_to(m1[:, :1], (3, 4)).to_numpy(), np.broadcast_to(m1_np[:, :1], (3, 4)))
+    ba, bb = np.broadcast_arrays(m1[:, :1], m2[:1, :])
+    ra, rb = np.broadcast_arrays(m1_np[:, :1], m2_np[:1, :])
+    np.testing.assert_allclose(ba.to_numpy(), ra)
+    np.testing.assert_allclose(bb.to_numpy(), rb)
+
+    np.testing.assert_allclose(np.flip(m1).to_numpy(), np.flip(m1_np))
+    np.testing.assert_allclose(np.flip(m1, axis=1).to_numpy(), np.flip(m1_np, axis=1))
+    np.testing.assert_allclose(np.roll(m1, -1, axis=1).to_numpy(), np.roll(m1_np, -1, axis=1))
+    np.testing.assert_allclose(np.roll(m1, 5).to_numpy(), np.roll(m1_np, 5))
+    np.testing.assert_allclose(np.tile(m1, (2, 3)).to_numpy(), np.tile(m1_np, (2, 3)))
+    np.testing.assert_allclose(np.repeat(m1, 2, axis=1).to_numpy(), np.repeat(m1_np, 2, axis=1))
+    np.testing.assert_allclose(np.tril(m1, k=1).to_numpy(), np.tril(m1_np, k=1))
+    np.testing.assert_allclose(np.triu(m1, k=-1).to_numpy(), np.triu(m1_np, k=-1))
+    np.testing.assert_allclose(np.diagonal(m1, offset=1).to_numpy(), np.diagonal(m1_np, offset=1))
+    np.testing.assert_allclose(np.diag(pahoe.asarray([1.0, 2.0, 3.0], device=dev), k=-1).to_numpy(), np.diag(np.array([1.0, 2.0, 3.0], np.float32), k=-1))
+    np.testing.assert_allclose(np.trace(m1, offset=1).to_numpy(), np.trace(m1_np, offset=1), rtol=1e-5)
+
+    gx_np = np.arange(3, dtype=np.float32)
+    gy_np = np.arange(4, dtype=np.float32)
+    gx, gy = pahoe.asarray(gx_np, device=dev), pahoe.asarray(gy_np, device=dev)
+    for idx_mode in ("xy", "ij"):
+        XX, YY = np.meshgrid(gx, gy, indexing=idx_mode)
+        RX, RY = np.meshgrid(gx_np, gy_np, indexing=idx_mode)
+        np.testing.assert_allclose(XX.to_numpy(), RX)
+        np.testing.assert_allclose(YY.to_numpy(), RY)
+
+    # copy & *_like
+    assert isinstance(np.copy(m1), pahoe.Array)
+    np.testing.assert_allclose(np.zeros_like(m1).to_numpy(), np.zeros_like(m1_np))
+    np.testing.assert_allclose(np.ones_like(m1).to_numpy(), np.ones_like(m1_np))
+    np.testing.assert_allclose(np.full_like(m1, 7.0).to_numpy(), np.full_like(m1_np, 7.0))
+    assert np.empty_like(m1).shape == m1.shape
+
+    # matmul (1D/2D/broadcast batched) + dot/outer/vecdot/vdot/inner
+    v1_np = rng.normal(size=(4,)).astype(np.float32)
+    v2_np = rng.normal(size=(4,)).astype(np.float32)
+    v1, v2 = pahoe.asarray(v1_np, device=dev), pahoe.asarray(v2_np, device=dev)
+    np.testing.assert_allclose(np.matmul(v1, v2).to_numpy(), np.matmul(v1_np, v2_np), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.matmul(m1, v2).to_numpy(), np.matmul(m1_np, v2_np), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.matmul(v1, m1.T).to_numpy(), np.matmul(v1_np, m1_np.T), rtol=1e-4, atol=1e-4)
+    bat_a = rng.normal(size=(2, 1, 3, 4)).astype(np.float32)
+    bat_b = rng.normal(size=(1, 5, 4, 2)).astype(np.float32)
+    np.testing.assert_allclose(
+        np.matmul(pahoe.asarray(bat_a, device=dev), pahoe.asarray(bat_b, device=dev)).to_numpy(),
+        np.matmul(bat_a, bat_b),
+        rtol=1e-4,
+        atol=1e-4,
+    )
+    np.testing.assert_allclose(np.dot(m1, m2.T).to_numpy(), np.dot(m1_np, m2_np.T), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.outer(v1, v2).to_numpy(), np.outer(v1_np, v2_np), rtol=1e-5)
+    np.testing.assert_allclose(np.vdot(m1, m2).to_numpy(), np.vdot(m1_np, m2_np), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.inner(m1, m2).to_numpy(), np.inner(m1_np, m2_np), rtol=1e-4, atol=1e-4)
+    if hasattr(np, "vecdot"):
+        np.testing.assert_allclose(np.vecdot(m1, m2).to_numpy(), np.vecdot(m1_np, m2_np), rtol=1e-4, atol=1e-4)
+
+    # Comparisons & dtype helpers
+    assert np.array_equal(m1, np.copy(m1)) is True
+    assert np.allclose(m1, m1 + 1e-7) is True
+    assert bool(np.isclose(pahoe.asarray([np.nan, np.inf], device=dev), pahoe.asarray([np.nan, np.inf], device=dev), equal_nan=True).all()) is True
+    assert np.result_type(pahoe.asarray([1], device=dev), m1) == np.float32
+    assert np.can_cast(pahoe.asarray([1], device=dev), np.float32) is True
+    assert np.can_cast(m1, np.int32) is False
+
+    # Negative slice steps & np.newaxis indexing
+    np.testing.assert_allclose(m1[::-1, ::-2].to_numpy(), m1_np[::-1, ::-2])
+    np.testing.assert_allclose(m1[:, np.newaxis, 1:4].to_numpy(), m1_np[:, np.newaxis, 1:4])
+
+    # Empty (0, 4) array safety under VVL + loud empty reduction errors
+    emp = pahoe.zeros((0, 4), device=dev)
+    assert emp.shape == (0, 4) and emp.size == 0
+    assert np.sum(emp).to_numpy() == 0.0
+    assert np.prod(emp).to_numpy() == 1.0
+    assert np.sum(emp, axis=0).shape == (4,)
+    assert np.sum(emp, axis=1).shape == (0,)
+    with pytest.raises(ValueError, match="zero-size array"):
+        _ = np.max(emp)
+    with pytest.raises(TypeError):
+        np.where(m1 > 0.0)
+    with pytest.raises(TypeError):
+        np.sum(m1, out=np.empty((), dtype=np.float32))
+
+
+def test_array_api_2023_12_completeness(dev):
+    x = pahoe.asarray([[1.0, 2.0], [3.0, 4.0]], device=dev)
+    xp = x.__array_namespace__("2023.12")
+    assert math.isclose(xp.pi, math.pi)
+    assert math.isclose(xp.e, math.e)
+    assert math.isinf(xp.inf) and math.isnan(xp.nan) and xp.newaxis is None
+    assert xp.can_cast(xp.int32, xp.float32) is True
+    assert xp.can_cast(xp.float32, xp.int32) is False
+    np.testing.assert_allclose(xp.eye(3, 4, k=1, device=dev).to_numpy(), np.eye(3, 4, k=1, dtype=np.float32))
+    np.testing.assert_allclose(xp.tril(x).to_numpy(), np.tril(x.to_numpy()))
+    np.testing.assert_allclose(xp.triu(x).to_numpy(), np.triu(x.to_numpy()))
+    np.testing.assert_allclose(xp.flip(x, axis=0).to_numpy(), np.flip(x.to_numpy(), axis=0))
+    np.testing.assert_allclose(xp.roll(x, 1, axis=1).to_numpy(), np.roll(x.to_numpy(), 1, axis=1))
+    np.testing.assert_allclose(xp.tile(x, (1, 2)).to_numpy(), np.tile(x.to_numpy(), (1, 2)))
+    np.testing.assert_allclose(xp.repeat(x, 2, axis=0).to_numpy(), np.repeat(x.to_numpy(), 2, axis=0))
+    u = xp.unstack(x, axis=0)
+    assert len(u) == 2
+    np.testing.assert_allclose(u[1].to_numpy(), np.array([3.0, 4.0], np.float32))
+    np.testing.assert_allclose(xp.matrix_transpose(x).to_numpy(), x.to_numpy().T)
+    np.testing.assert_allclose(xp.vecdot(x, x).to_numpy(), np.sum(x.to_numpy() ** 2, axis=-1))
+    assert int(xp.argmin(x).to_numpy()) == 0
+    assert int(xp.count_nonzero(x > 2.0).to_numpy()) == 2
