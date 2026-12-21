@@ -477,52 +477,106 @@ _LIVE_ARRAY_EXPORTS: Dict[int, Any] = {}
 _SCHEMA_CAPSULE_OWNERS: Dict[int, ArrowSchema] = {}
 _ARRAY_CAPSULE_OWNERS: Dict[int, ArrowArray] = {}
 
-
-@_RELEASE_SCHEMA_CB
-def _release_schema(ptr: int) -> None:
-    if not ptr:
-        return
-    c_schema = ctypes.cast(ptr, ctypes.POINTER(ArrowSchema)).contents
-    c_schema.release = None
-    key = c_schema.private_data
-    c_schema.private_data = None
-    if key:
-        _LIVE_SCHEMA_EXPORTS.pop(int(key), None)
+_PY_INCREF = ctypes.pythonapi.Py_IncRef
+_PY_INCREF.argtypes = [ctypes.py_object]
+_PY_INCREF.restype = None
 
 
-@_RELEASE_ARRAY_CB
-def _release_array(ptr: int) -> None:
-    if not ptr:
-        return
-    c_array = ctypes.cast(ptr, ctypes.POINTER(ArrowArray)).contents
-    c_array.release = None
-    key = c_array.private_data
-    c_array.private_data = None
-    if key:
-        _LIVE_ARRAY_EXPORTS.pop(int(key), None)
+def _pin_callback(callback: Any) -> Any:
+    """Keep a ctypes callback alive for the process lifetime.
+
+    External Arrow consumers (PyArrow, DuckDB, Ibis, ...) can retain exported
+    arrays past module teardown. Their raw C ``release`` pointers must stay
+    callable even after Python clears this module's globals at interpreter
+    shutdown, so the callback itself is pinned and captures its state in
+    closure cells instead of relying on module globals.
+    """
+    _PY_INCREF(callback)
+    return callback
 
 
-@_CAPSULE_DESTRUCTOR
-def _schema_capsule_destructor(capsule_ptr: int) -> None:
-    if _PyCapsule_IsValid_Raw(capsule_ptr, _SCHEMA_CAP_NAME):
-        ptr = _PyCapsule_GetPointer_Raw(capsule_ptr, _SCHEMA_CAP_NAME)
-        if ptr:
-            c_schema = _SCHEMA_CAPSULE_OWNERS.pop(int(ptr), None)
-            if c_schema is not None and c_schema.release:
-                fn = _RELEASE_SCHEMA_CB(c_schema.release)
-                fn(ptr)
+def _make_release_schema(
+    cast: Any = ctypes.cast,
+    ptr_type: Any = ctypes.POINTER(ArrowSchema),
+    live: Dict[int, Any] = _LIVE_SCHEMA_EXPORTS,
+) -> Any:
+    @_RELEASE_SCHEMA_CB
+    def release_schema(ptr: int) -> None:
+        if not ptr:
+            return
+        c_schema = cast(ptr, ptr_type).contents
+        c_schema.release = None
+        key = c_schema.private_data
+        c_schema.private_data = None
+        if key:
+            live.pop(int(key), None)
+
+    return release_schema
 
 
-@_CAPSULE_DESTRUCTOR
-def _array_capsule_destructor(capsule_ptr: int) -> None:
-    if _PyCapsule_IsValid_Raw(capsule_ptr, _ARRAY_CAP_NAME):
-        ptr = _PyCapsule_GetPointer_Raw(capsule_ptr, _ARRAY_CAP_NAME)
-        if ptr:
-            c_array = _ARRAY_CAPSULE_OWNERS.pop(int(ptr), None)
-            if c_array is not None and c_array.release:
-                fn = _RELEASE_ARRAY_CB(c_array.release)
-                fn(ptr)
+def _make_release_array(
+    cast: Any = ctypes.cast,
+    ptr_type: Any = ctypes.POINTER(ArrowArray),
+    live: Dict[int, Any] = _LIVE_ARRAY_EXPORTS,
+) -> Any:
+    @_RELEASE_ARRAY_CB
+    def release_array(ptr: int) -> None:
+        if not ptr:
+            return
+        c_array = cast(ptr, ptr_type).contents
+        c_array.release = None
+        key = c_array.private_data
+        c_array.private_data = None
+        if key:
+            live.pop(int(key), None)
 
+    return release_array
+
+
+def _make_schema_capsule_destructor(
+    is_valid: Any = _PyCapsule_IsValid_Raw,
+    get_pointer: Any = _PyCapsule_GetPointer_Raw,
+    cap_name: bytes = _SCHEMA_CAP_NAME,
+    owners: Dict[int, ArrowSchema] = _SCHEMA_CAPSULE_OWNERS,
+    release_cb_type: Any = _RELEASE_SCHEMA_CB,
+) -> Any:
+    @_CAPSULE_DESTRUCTOR
+    def schema_capsule_destructor(capsule_ptr: int) -> None:
+        if is_valid(capsule_ptr, cap_name):
+            ptr = get_pointer(capsule_ptr, cap_name)
+            if ptr:
+                c_schema = owners.pop(int(ptr), None)
+                if c_schema is not None and c_schema.release:
+                    fn = release_cb_type(c_schema.release)
+                    fn(ptr)
+
+    return schema_capsule_destructor
+
+
+def _make_array_capsule_destructor(
+    is_valid: Any = _PyCapsule_IsValid_Raw,
+    get_pointer: Any = _PyCapsule_GetPointer_Raw,
+    cap_name: bytes = _ARRAY_CAP_NAME,
+    owners: Dict[int, ArrowArray] = _ARRAY_CAPSULE_OWNERS,
+    release_cb_type: Any = _RELEASE_ARRAY_CB,
+) -> Any:
+    @_CAPSULE_DESTRUCTOR
+    def array_capsule_destructor(capsule_ptr: int) -> None:
+        if is_valid(capsule_ptr, cap_name):
+            ptr = get_pointer(capsule_ptr, cap_name)
+            if ptr:
+                c_array = owners.pop(int(ptr), None)
+                if c_array is not None and c_array.release:
+                    fn = release_cb_type(c_array.release)
+                    fn(ptr)
+
+    return array_capsule_destructor
+
+
+_release_schema = _pin_callback(_make_release_schema())
+_release_array = _pin_callback(_make_release_array())
+_schema_capsule_destructor = _pin_callback(_make_schema_capsule_destructor())
+_array_capsule_destructor = _pin_callback(_make_array_capsule_destructor())
 
 _RELEASE_SCHEMA_ADDR = ctypes.cast(_release_schema, ctypes.c_void_p).value
 _RELEASE_ARRAY_ADDR = ctypes.cast(_release_array, ctypes.c_void_p).value

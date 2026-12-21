@@ -359,7 +359,7 @@ class Column:
 
     def to_pyarrow(self) -> Any:
         import pyarrow as pa
-        return pa.array(self)
+        return _host_to_pyarrow(self._to_host_data(), pa)
 
     def to_polars(self, name: Optional[str] = None) -> Any:
         import polars as pl
@@ -510,6 +510,108 @@ class Column:
     def count(self) -> int:
         from . import ops
         return ops.count(self)
+
+
+def _arrow_type_to_pyarrow(dtype: ArrowType, pa: Any) -> Any:
+    """Convert an internal ArrowType to a native PyArrow DataType."""
+    if dtype.is_primitive:
+        if dtype.kind == "timestamp":
+            return pa.timestamp(dtype.unit, tz=dtype.tz)
+        factories = {
+            "bool": pa.bool_,
+            "int8": pa.int8,
+            "uint8": pa.uint8,
+            "int16": pa.int16,
+            "uint16": pa.uint16,
+            "int32": pa.int32,
+            "uint32": pa.uint32,
+            "int64": pa.int64,
+            "uint64": pa.uint64,
+            "float32": pa.float32,
+            "float64": pa.float64,
+            "date32": pa.date32,
+            "date64": pa.date64,
+        }
+        if dtype.name not in factories:
+            raise NotImplementedError(f"to_pyarrow() unsupported Arrow type {dtype.name!r}")
+        return factories[dtype.name]()
+    if dtype.is_string:
+        return pa.large_string() if dtype.kind == "large_utf8" else pa.string()
+    if dtype.is_binary:
+        return pa.large_binary() if dtype.kind == "large_binary" else pa.binary()
+    if dtype.kind == "list":
+        return pa.list_(_arrow_field_to_pyarrow(dtype.value_field, pa))
+    if dtype.kind == "large_list":
+        return pa.large_list(_arrow_field_to_pyarrow(dtype.value_field, pa))
+    if dtype.kind == "fixed_size_list":
+        return pa.list_(_arrow_field_to_pyarrow(dtype.value_field, pa), dtype.list_size)
+    if dtype.is_struct:
+        return pa.struct([_arrow_field_to_pyarrow(f, pa) for f in dtype.fields])
+    if dtype.is_dictionary:
+        return pa.dictionary(
+            _arrow_type_to_pyarrow(dtype.index_type, pa),
+            _arrow_type_to_pyarrow(dtype.value_type, pa),
+        )
+    raise NotImplementedError(f"to_pyarrow() unsupported Arrow type {dtype.name!r}")
+
+
+def _arrow_field_to_pyarrow(field: ArrowField, pa: Any) -> Any:
+    return pa.field(field.name, _arrow_type_to_pyarrow(field.dtype, pa), nullable=field.nullable)
+
+
+def _host_to_pyarrow(host: HostArrowData, pa: Any) -> Any:
+    """Build a PyArrow-owned Array from decoded host buffers (no ctypes callbacks).
+
+    ``pa.array(Column)`` goes through the Arrow C Data Interface and leaves PyArrow
+    holding a foreign buffer whose release callback is a Python/ctypes function. If an
+    external engine (DuckDB/Ibis, Polars, ...) retains that array until interpreter
+    shutdown, the callback can run after Python has begun finalizing. Constructing the
+    PyArrow buffers directly makes the result self-owned and safe to retain anywhere.
+    """
+    dtype = host.field.dtype
+    n = host.length
+    pa_type = _arrow_type_to_pyarrow(dtype, pa)
+    validity = pa.py_buffer(host.validity_bytes) if host.validity_bytes is not None else None
+    null_count = 0 if host.validity_bytes is None else n - count_valid_bits(host.validity_bytes, n)
+
+    def _buffer(data: Optional[bytes]) -> Any:
+        return pa.py_buffer(data or b"")
+
+    if dtype.is_boolean or dtype.is_primitive:
+        return pa.Array.from_buffers(
+            pa_type, n, [validity, _buffer(host.values_bytes)], null_count=null_count
+        )
+    if dtype.is_varlen_bytes:
+        return pa.Array.from_buffers(
+            pa_type,
+            n,
+            [validity, _buffer(host.offsets_bytes), _buffer(host.values_bytes)],
+            null_count=null_count,
+        )
+    if dtype.kind in ("list", "large_list"):
+        child = _host_to_pyarrow(host.children[0], pa)
+        return pa.Array.from_buffers(
+            pa_type, n, [validity, _buffer(host.offsets_bytes)], null_count=null_count, children=[child]
+        )
+    if dtype.kind == "fixed_size_list":
+        child = _host_to_pyarrow(host.children[0], pa)
+        return pa.Array.from_buffers(
+            pa_type, n, [validity], null_count=null_count, children=[child]
+        )
+    if dtype.is_struct:
+        children = [_host_to_pyarrow(ch, pa) for ch in host.children]
+        return pa.Array.from_buffers(
+            pa_type, n, [validity], null_count=null_count, children=children
+        )
+    if dtype.is_dictionary:
+        assert host.dictionary is not None
+        indices_type = _arrow_type_to_pyarrow(dtype.index_type, pa)
+        indices = pa.Array.from_buffers(
+            indices_type, n, [validity, _buffer(host.values_bytes)], null_count=null_count
+        )
+        dictionary = _host_to_pyarrow(host.dictionary, pa)
+        return pa.DictionaryArray.from_arrays(indices, dictionary)
+    raise NotImplementedError(f"to_pyarrow() not implemented for {dtype}")
 
 
 def _host_to_pylist(host: HostArrowData) -> list[Any]:

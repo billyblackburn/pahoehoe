@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import math
+import subprocess
+import sys
+import textwrap
 
 import numpy as np
 import pytest
@@ -362,3 +365,59 @@ def test_lazy_null_count_and_floor_div_semantics_vs_polars(device):
     f2 = pl.Series("b", [2.0, -2.0, -2.0, 2.0, 2.0], dtype=pl.Float64)
     fq = pa_gpu.from_arrow(f1, device=device) // pa_gpu.from_arrow(f2, device=device)
     _assert_arrow_list_equal(fq.to_list(), (f1 // f2).to_list())
+
+
+def test_to_pyarrow_returns_owned_array_without_cdata_exports(device):
+    """to_pyarrow() builds PyArrow-owned buffers safe to retain in DuckDB/Ibis at shutdown."""
+    from pahoe.arrow import cdata as arrow_cdata
+
+    src = pa.table(
+        {
+            "a": pa.array([1.0, None, 3.0], type=pa.float64()),
+            "b": pa.array([2.0, 4.0, None], type=pa.float64()),
+        }
+    )
+    col = pa_gpu.div(
+        pa_gpu.Column.from_arrow(src["a"], device=device),
+        pa_gpu.Column.from_arrow(src["b"], device=device),
+    )
+    before = set(arrow_cdata._LIVE_ARRAY_EXPORTS)
+    out = col.to_pyarrow()
+    assert out.to_pylist() == [0.5, None, None]
+    assert set(arrow_cdata._LIVE_ARRAY_EXPORTS) == before
+
+
+def test_arrow_cdata_release_callback_survives_module_globals_clear():
+    """C Data release callbacks must stay callable after Python clears module globals."""
+    script = textwrap.dedent(
+        """
+        import gc
+        import pyarrow as pa
+        import pahoe
+        from pahoe import arrow as pa_gpu
+        import pahoe.arrow.cdata as cd
+
+        dev = pahoe.default_device()
+        src = pa.table({
+            "a": pa.array([1.0, None, 3.0], type=pa.float64()),
+            "b": pa.array([2.0, 4.0, None], type=pa.float64()),
+        })
+        col = pa_gpu.div(
+            pa_gpu.Column.from_arrow(src["a"], device=dev),
+            pa_gpu.Column.from_arrow(src["b"], device=dev),
+        )
+        arr = pa.array(col)  # exercises __arrow_c_array__ / C Data release callback
+        assert arr.to_pylist() == [0.5, None, None]
+        # Simulate interpreter shutdown clearing module globals before an external
+        # consumer (DuckDB, Ibis, ...) releases its retained Arrow buffer.
+        for key in list(vars(cd)):
+            if not key.startswith("__"):
+                vars(cd).pop(key, None)
+        del arr
+        gc.collect()
+        """
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
