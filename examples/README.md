@@ -10,8 +10,9 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 
 Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) (guide:
 [`plugins/README.md`](plugins/README.md)): NumPy, SciPy, Xarray, Zarr, HDF5 (h5py), Polars,
-DuckDB, PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pillow, pandas, PyTorch, scikit-learn
-handoff/preprocessing, ArviZ, IPython, marimo, and HuggingFace `.safetensors`.
+DuckDB, Narwhals, Ibis, PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pillow, pandas,
+PyTorch, scikit-learn handoff/preprocessing, ArviZ, IPython, marimo, and HuggingFace
+`.safetensors`.
 
 ## Out of scope — leave domain runtimes and solvers upstream
 

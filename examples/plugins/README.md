@@ -10,6 +10,8 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
+- [`narwhals_example.py`](narwhals_example.py) — dataframe-agnostic GPU pipeline for pandas / Polars / PyArrow
+- [`ibis_example.py`](ibis_example.py) — Ibis join/group_by on DuckDB, GPU Arrow math, memtable + Parquet
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
 - [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
@@ -46,6 +48,8 @@ pip install zarr                     # optional chunked N-D array I/O
 pip install h5py                     # optional HDF5 dataset window I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 pip install pillow                   # optional image codecs / PNG/JPEG I/O
+pip install narwhals                 # optional dataframe-agnostic API
+pip install "ibis-framework[duckdb]" # optional Ibis expressions on DuckDB
 ```
 
 `import pahoe` only loads the core (`array`, `runtime`, `cache`, `slang_rt`). Optional packages
@@ -368,6 +372,72 @@ preserved. The same pattern works with any `Column -> Column` function.
 
 ---
 
+## Narwhals
+
+**Stepping in for:** maintaining a separate `pahoe.arrow` glue function for each dataframe
+library. Narwhals wraps pandas, Polars, and PyArrow with one API; export the frame through
+Arrow once, run GPU elementwise / Kleene-null / reduction ops in `pahoe.arrow`, then rebuild
+the result in the caller's native type via `to_native()`.
+
+Requires `pip install narwhals pyarrow` (pandas and Polars are optional backends exercised
+when installed).
+
+```python
+import narwhals as nw
+import pahoe
+from pahoe import arrow as pa_gpu
+
+def gpu_enrich(native_frame, *, device):
+    df = nw.from_native(native_frame)       # pandas / Polars / PyArrow
+    table = df.to_arrow()                   # one Arrow boundary for all backends
+    x = pa_gpu.Column.from_arrow(table["x"], device=device)
+    y = pa_gpu.Column.from_arrow(table["y"], device=device)
+    ratio = pa_gpu.div(x, y)                # GPU elementwise, NULL-preserving
+    table = table.append_column("ratio", ratio.to_pyarrow())
+    return nw.from_arrow(table, backend=df.__native_namespace__()).to_native()
+```
+
+The runnable [`narwhals_example.py`](narwhals_example.py) runs that one function on every
+installed backend (pandas, Polars, PyArrow), adding GPU `ratio`, Kleene AND, and a
+reduction-derived `x_share` column, then verifies the returned native types and values.
+
+---
+
+## Ibis
+
+**Stepping in for:** hand-written SQL strings around the DuckDB Arrow boundary. Ibis expressions
+own the relational plan (join, filter, group_by, order_by) on the default DuckDB backend;
+results materialize via `con.to_pyarrow(expr)`, cross into `pahoe.arrow` for GPU column math,
+and return via `ibis.memtable(pa_table)` for downstream queries or `to_parquet()`.
+
+Requires `pip install "ibis-framework[duckdb]" pyarrow`.
+
+```python
+import ibis
+import pahoe
+from pahoe import arrow as pa_gpu
+
+con = ibis.duckdb.connect()
+expr = (
+    readings.join(plants, "plant")
+    .filter(plants.mw > 0)
+    .group_by(["plant", "mw"])
+    .aggregate(gwh=readings.gwh.sum())
+)
+table = con.to_pyarrow(expr)                # Ibis/DuckDB -> Arrow
+gwh = pa_gpu.Column.from_arrow(table["gwh"], device=dev)
+mw = pa_gpu.Column.from_arrow(table["mw"], device=dev)
+table = table.append_column("gwh_per_mw", pa_gpu.div(gwh, mw).to_pyarrow())
+gpu_plants = ibis.memtable(table)           # back into Ibis for downstream queries / Parquet
+gpu_plants.to_parquet("gpu_plants.parquet")
+```
+
+The runnable [`ibis_example.py`](ibis_example.py) covers a three-table join, filter, group_by
+aggregate, GPU null-preserving division + null predicate + reduction, a downstream grouped
+query on the returned memtable, and a Parquet round-trip check.
+
+---
+
 ## PyArrow / GeoArrow / GeoParquet
 
 **Stepping in for:** PyArrow CPU array compute on GPU `Column`s, hand-built GeoArrow point
@@ -687,6 +757,8 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
 
 - **NumPy / SciPy / Polars / DuckDB / PyArrow / pandas** adapters bridge the operations listed in
   their sections above; they are not full reimplementations of every library feature on Vulkan.
+  **Narwhals** and **Ibis** are dataframe-agnostic / relational front ends that meet pahoehoe at
+  the same PyArrow boundary.
 - **Torch DLPack** handoff is CPU-staged in this version.
 - **Polars GPU engine** (`engine="gpu"`) and **cuDF/hipDF** are NVIDIA/AMD-native engines, not
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
