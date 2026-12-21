@@ -65,15 +65,42 @@ jobs:
           SLANG_TMP=$(mktemp -d)
           curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-${ARCH}-glibc-2.28.tar.gz" -o "$SLANG_TMP/slang.tar.gz"
           tar -xzf "$SLANG_TMP/slang.tar.gz" -C "$SLANG_TMP"
-          rm -rf dist wheelhouse
+          # Start from a clean build dir so scikit-build-core/CMake does not reuse the
+          # editable install's cache (which points at conda-forge Slang and raises the
+          # wheel glibc floor).
+          rm -rf build dist wheelhouse
           CMAKE_ARGS="-DSLANG_COMPILER_LIB=$SLANG_TMP/lib/libslang-compiler.so -DSLANG_INCLUDE_DIR=$SLANG_TMP/include" \
             pixi run python -m build --wheel --no-isolation
+          # Conda's compiler driver bakes $CONDA_PREFIX/lib into DT_RPATH. Normalize the
+          # wheel's shared libraries to $ORIGIN so auditwheel resolves the upstream
+          # glibc-2.28 Slang from LD_LIBRARY_PATH instead of the conda-forge copy.
+          pixi run python - <<'PY'
+          import pathlib, shutil, subprocess, tempfile, zipfile
+          wheel = next(pathlib.Path("dist").glob("*.whl"))
+          patchelf = shutil.which("patchelf") or "patchelf"
+          with tempfile.TemporaryDirectory() as td:
+              root = pathlib.Path(td)
+              with zipfile.ZipFile(wheel) as zf:
+                  zf.extractall(root)
+              for so in root.rglob("*.so*"):
+                  if so.is_file():
+                      subprocess.run([patchelf, "--set-rpath", "$ORIGIN", str(so)], check=True)
+              wheel.unlink()
+              with zipfile.ZipFile(wheel, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for path in sorted(root.rglob("*")):
+                      if path.is_file():
+                          zf.write(path, path.relative_to(root))
+          PY
           LD_LIBRARY_PATH="$SLANG_TMP/lib" \
             pixi run auditwheel repair --exclude libvulkan.so.1 -w wheelhouse dist/*.whl
           rm -rf "$SLANG_TMP"
           ls -lh wheelhouse/
-          # Verify the repaired wheel is a manylinux wheel for this architecture
-          ls wheelhouse/*manylinux_2_*_${ARCH}.whl || ls wheelhouse/*manylinux2014_${ARCH}.whl
+          # Verify the repaired wheel is a manylinux wheel with the expected x86_64 baseline
+          if [ "$ARCH" = "x86_64" ]; then
+            ls wheelhouse/*manylinux_2_2*_x86_64.whl || ls wheelhouse/*manylinux2014_x86_64.whl
+          else
+            ls wheelhouse/*manylinux_2_*_${ARCH}.whl || ls wheelhouse/*manylinux2014_${ARCH}.whl
+          fi
 
       - name: Build sdist (x86_64 once)
         if: matrix.arch == 'x86_64'
