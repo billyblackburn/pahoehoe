@@ -5,7 +5,7 @@ All notable changes to `pahoehoe` are documented here.
 ## [0.1.4] - 2026-12-21
 
 ### Fixed
-- **x86_64 release wheel baseline restored (`manylinux_2_24_x86_64`, upstream Slang glibc-2.28):** release builds now clear the CMake build cache before building the wheel and normalize conda compiler RPATHs to `$ORIGIN` before `auditwheel`, so the wheel bundles the upstream glibc-2.28 Slang instead of conda-forge Slang. The release guard again rejects x86_64 wheels above the `manylinux_2_24` baseline.
+- **Release wheel baseline restored (`manylinux_2_24_x86_64` / `manylinux_2_24_aarch64`, upstream Slang glibc-2.28):** release builds now clear the CMake build cache before building the wheel and normalize conda compiler RPATHs to `$ORIGIN` before `auditwheel`, so both wheels bundle the upstream glibc-2.28 Slang instead of conda-forge Slang and its extra `cmark-gfm`/`lz4`/`miniz` dependencies. The release guard again rejects x86_64 wheels above the `manylinux_2_24` baseline.
 
 ## [0.1.3] - 2026-12-21
 
