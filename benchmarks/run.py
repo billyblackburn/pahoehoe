@@ -16,6 +16,7 @@ import datetime
 import platform
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -234,6 +235,40 @@ def main() -> None:
             "timing": timing,
         }
 
+        # 6b. Fused GGUF quantized matmul: Y[64, 2048] = X[64, 2048] @ W[2048, 2048]^T
+        # Weights stay packed in GGUF Q4_0/Q8_0 blocks; no float32 weight matrix is materialized.
+        q_M, q_N, q_K = 64, 2048, 2048
+        q_x_np = rng.normal(size=(q_M, q_K)).astype(np.float32)
+        q_w_np = rng.normal(scale=0.02, size=(q_N, q_K)).astype(np.float32)
+        q_x = pahoe.asarray(q_x_np, device=dev)
+        for qtype, block_bytes in (("Q4_0", 18), ("Q8_0", 34)):
+            q_path = None
+            with tempfile.TemporaryDirectory() as q_td:
+                q_path = Path(q_td) / f"bench_{qtype}.gguf"
+                pahoe.save_gguf(q_path, {"w": q_w_np}, tensor_types={"w": qtype})
+                q_weight = pahoe.GGUFReader(q_path).load_quantized("w", device=dev)
+            assert isinstance(q_weight, pahoe.GGUFWeight)
+            # Time the fused Slang dequant+matmul dispatch only (reader/load are setup above).
+            q_gpu_ms, q_timing = _time_one(
+                lambda: pahoe.quantized_matmul(q_x, q_weight),
+                warmup=3,
+                repeats=10,
+            )
+            q_flops = 2.0 * q_M * q_N * q_K
+            q_weight_bytes = q_N * (q_K // 32) * block_bytes
+            q_key = f"gguf_{qtype.lower()}_matmul_{q_M}x{q_N}x{q_K}"
+            results[q_key] = {
+                "M": q_M,
+                "N": q_N,
+                "K": q_K,
+                "qtype": qtype,
+                "weight_bytes": q_weight_bytes,
+                "gpu_ms": round(q_gpu_ms, 3),
+                "gflops": round(q_flops / (q_gpu_ms * 1e-3) / 1e9, 1),
+                "weight_gb_s": round(q_weight_bytes / (q_gpu_ms * 1e-3) / 1e9, 1),
+                "timing": {"gpu": q_timing},
+            }
+
         # 7. Parallel-chain Bayesian HMC (256 chains x 160 draws = 40,960 draws, Slang bwd_diff)
         hmc_x = rng.uniform(-2.0, 2.0, size=60).astype(np.float32)
         hmc_y = (2.2 * hmc_x - 0.7 + rng.normal(0.0, 0.45, size=60)).astype(np.float32)
@@ -270,6 +305,8 @@ def main() -> None:
         "softmax_1024x512",
         "rmsnorm_1024x512",
         "fused_attention_4h_256x64",
+        "gguf_q4_0_matmul_64x2048x2048",
+        "gguf_q8_0_matmul_64x2048x2048",
         "hmc_40k",
     ):
         print(f"  {key}: {results[key]}")
