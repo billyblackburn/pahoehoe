@@ -8,16 +8,25 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
 - [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
+- [`dask_example.py`](dask_example.py) — `map_blocks` chunk-by-chunk Vulkan compute for out-of-core arrays
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`narwhals_example.py`](narwhals_example.py) — dataframe-agnostic GPU pipeline for pandas / Polars / PyArrow
 - [`ibis_example.py`](ibis_example.py) — Ibis join/group_by on DuckDB, GPU Arrow math, memtable + Parquet
+- [`datafusion_example.py`](datafusion_example.py) — DataFusion SQL plans over Arrow, GPU column math, Parquet
+- [`lance_example.py`](lance_example.py) — versioned Lance dataset scan, GPU column math, overwrite + time travel
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
 - [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
 - [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
 - [`pillow_example.py`](pillow_example.py) — PNG load/save with GPU luminance, FFT blur, and Sobel edges
+- [`skimage_example.py`](skimage_example.py) — scikit-image camera/Otsu/labeling + GPU FFT blur and Sobel edges
+- [`soundfile_example.py`](soundfile_example.py) — WAV I/O with GPU FFT low-pass filtering
+- [`laspy_example.py`](laspy_example.py) — LAS point-cloud I/O with GPU radial coordinate math
+- [`trimesh_example.py`](trimesh_example.py) — GPU vertex normalization on a trimesh mesh + PLY round-trip
+- [`pypde_example.py`](pypde_example.py) — py-pde periodic diffusion parity check against GPU finite differences
+- [`pyvista_example.py`](pyvista_example.py) — GPU height field + PyVista headless offscreen render
 - [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
 - [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
 - [`sklearn_example.py`](sklearn_example.py) — GPU FFT features → NumPy handoff → native sklearn estimator
@@ -50,6 +59,15 @@ pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF
 pip install pillow                   # optional image codecs / PNG/JPEG I/O
 pip install narwhals                 # optional dataframe-agnostic API
 pip install "ibis-framework[duckdb]" # optional Ibis expressions on DuckDB
+pip install datafusion               # optional Arrow SQL engine
+pip install pylance                  # optional Lance columnar datasets
+pip install "dask[array]"            # optional chunked out-of-core arrays
+pip install scikit-image             # optional image filtering / labeling
+pip install soundfile                # optional audio codecs / WAV I/O
+pip install laspy                    # optional LAS/LAZ point clouds
+pip install trimesh                  # optional mesh geometry / I/O
+pip install py-pde                   # optional PDE solver
+pip install pyvista                  # optional headless 3-D rendering
 ```
 
 `import pahoe` only loads the core (`array`, `runtime`, `cache`, `slang_rt`). Optional packages
@@ -275,6 +293,36 @@ window, and untouched fill outside it.
 
 ---
 
+## Dask
+
+**Stepping in for:** a CPU NumPy function inside `dask.array.map_blocks`. Dask owns graph
+construction, chunking, task scheduling, and result concatenation; each chunk is processed on
+`pahoe.Array` on Vulkan and returned as float32 NumPy data, keeping VRAM bounded to one block.
+
+Requires `pip install "dask[array]"`.
+
+```python
+import dask
+import dask.array as da
+import numpy as np
+import pahoe
+
+grid = da.from_array(raw_np, chunks=(4, 48, 64))
+
+def gpu_block(block):
+    x = pahoe.asarray(block, device=dev)
+    return pahoe.tanh(x * np.float32(0.5)).to_numpy()
+
+result = grid.map_blocks(gpu_block, dtype=np.float32)
+with dask.config.set(scheduler="synchronous"):
+    out = result.compute()
+```
+
+The runnable [`dask_example.py`](dask_example.py) walks all 16 chunks of a 3-D field and
+verifies parity with the NumPy reference.
+
+---
+
 ## Polars
 
 **Stepping in for:** a custom Polars column expression (the role of `pl.Expr.map_batches` or a
@@ -438,6 +486,67 @@ query on the returned memtable, and a Parquet round-trip check.
 
 ---
 
+## DataFusion
+
+**Stepping in for:** hand-written SQL orchestration around Arrow tables. DataFusion executes
+joins, filters, group-by aggregates, and ordering on Arrow record batches; the result crosses
+into `pahoe.arrow` for GPU elementwise/nulls/reductions, then returns as Arrow batches for
+downstream SQL and Parquet output.
+
+Requires `pip install datafusion pyarrow`.
+
+```python
+import datafusion
+import pahoe
+from pahoe import arrow as pa_gpu
+
+ctx = datafusion.SessionContext()
+ctx.register_record_batches("readings", [readings_arrow.to_batches()])
+table = ctx.sql(
+    "SELECT plant, mw, SUM(gwh) AS gwh FROM readings "
+    "GROUP BY plant, mw ORDER BY plant"
+).to_arrow_table()
+mw = pa_gpu.Column.from_arrow(table["mw"], device=dev)
+gwh = pa_gpu.Column.from_arrow(table["gwh"], device=dev)
+gpu_table = table.append_column("gwh_per_mw", pa_gpu.div(gwh, mw).to_pyarrow())
+ctx.register_record_batches("gpu_plants", [gpu_table.to_batches()])
+```
+
+The runnable [`datafusion_example.py`](datafusion_example.py) runs a join + filter + group_by
+SQL plan, verifies a grouped query on the returned Arrow batches, and writes Parquet through
+DataFusion.
+
+---
+
+## Lance
+
+**Stepping in for:** loading a Lance dataset into NumPy/pandas just to transform columns.
+Lance owns the versioned columnar store, Arrow schema, and scanner projection;
+`ds.scanner(...).to_table()` returns a PyArrow table for GPU math in `pahoe.arrow`, and
+`lance.write_dataset(..., mode="overwrite")` commits a new version while earlier versions stay
+readable.
+
+Requires `pip install pylance pyarrow`.
+
+```python
+import lance
+import pahoe
+from pahoe import arrow as pa_gpu
+
+ds = lance.write_dataset(source_arrow, "plants.lance")
+table = ds.scanner(columns=["plant", "mw", "gwh"]).to_table()
+mw = pa_gpu.Column.from_arrow(table["mw"], device=dev)
+gwh = pa_gpu.Column.from_arrow(table["gwh"], device=dev)
+enriched = table.append_column("gwh_per_mw", pa_gpu.div(gwh, mw).to_pyarrow())
+ds2 = lance.write_dataset(enriched, "plants.lance", mode="overwrite")
+original = lance.dataset("plants.lance", version=1).to_table()  # time travel
+```
+
+The runnable [`lance_example.py`](lance_example.py) verifies GPU null preservation, version 2
+contents, and version-1 readback.
+
+---
+
 ## PyArrow / GeoArrow / GeoParquet
 
 **Stepping in for:** PyArrow CPU array compute on GPU `Column`s, hand-built GeoArrow point
@@ -547,6 +656,201 @@ The runnable [`pillow_example.py`](pillow_example.py) draws a synthetic RGB PNG 
 runs luminance + Gaussian blur + Sobel edges on Vulkan, writes an `"L"` PNG with text
 metadata, reopens it, and checks parity against a NumPy FFT reference plus exact lossless
 pixel round-trip.
+
+---
+
+## scikit-image
+
+**Stepping in for:** CPU `skimage.filters.gaussian` / Sobel loops on image arrays.
+scikit-image owns the test image, Otsu threshold choice, connected-component labeling, and
+imageio I/O; `pahoe.Array` runs the 2-D FFT Gaussian blur and Sobel magnitude on Vulkan.
+
+Requires `pip install scikit-image`.
+
+```python
+from skimage import data, filters, io, measure
+import numpy as np
+import pahoe
+
+image = np.asarray(data.camera(), dtype=np.float32) / np.float32(255.0)
+blur = pahoe.fft.fftconvolve(
+    pahoe.asarray(image, device=dev), pahoe.asarray(gauss, device=dev), mode="same"
+)
+gx = pahoe.fft.fftconvolve(blur, sobel_x_gpu, mode="same")
+gy = pahoe.fft.fftconvolve(blur, sobel_y_gpu, mode="same")
+mag = pahoe.sqrt(gx * gx + gy * gy)
+threshold = filters.threshold_otsu(mag.to_numpy())
+mask = pahoe.where(mag > threshold, 1.0, 0.0).to_numpy()
+labels, n_regions = measure.label(mask > 0, connectivity=2, return_num=True)
+```
+
+The runnable [`skimage_example.py`](skimage_example.py) checks GPU edges against a NumPy FFT
+reference, labels the Otsu mask with scikit-image, writes PNG via `skimage.io.imsave`, and
+verifies readback.
+
+---
+
+## soundfile (audio)
+
+**Stepping in for:** CPU NumPy/SciPy FFT filtering after `soundfile.read()`. soundfile owns
+WAV/FLAC codecs, sample rate, channels, and float32 I/O; `pahoe.Array` runs rFFT -> frequency
+mask -> inverse rFFT on Vulkan before writing filtered audio.
+
+Requires `pip install soundfile`.
+
+```python
+import soundfile as sf
+import numpy as np
+import pahoe
+
+samples, sr = sf.read("mixed.wav", dtype="float32")
+audio_gpu = pahoe.asarray(samples, device=dev)
+spectrum = pahoe.fft.rfft(audio_gpu)
+freqs = pahoe.fft.rfftfreq(samples.size, d=1.0 / sr, device=dev)
+mask = pahoe.where(freqs <= 2000.0, 1.0, 0.0)
+filtered = pahoe.fft.irfft(spectrum * mask, n=samples.size).to_numpy()
+sf.write("filtered.wav", filtered, sr, subtype="FLOAT")
+```
+
+The runnable [`soundfile_example.py`](soundfile_example.py) verifies parity with a NumPy FFT
+reference, checks 440 Hz survives while 6 kHz is attenuated, and round-trips float32 WAV
+metadata.
+
+---
+
+## laspy
+
+**Stepping in for:** CPU NumPy point-attribute loops after `laspy.read()`. laspy owns LAS/LAZ
+headers, point formats, scaling/offsets, and file I/O; `pahoe.Array` computes point math on
+Vulkan and writes derived point fields back into a new LAS file.
+
+Requires `pip install laspy`.
+
+```python
+import laspy
+import numpy as np
+import pahoe
+
+src = laspy.read("scan.las")
+x = np.asarray(src.x, dtype=np.float32)
+y = np.asarray(src.y, dtype=np.float32)
+x_gpu = pahoe.asarray(x, device=dev)
+y_gpu = pahoe.asarray(y, device=dev)
+radial = pahoe.sqrt((x_gpu - np.float32(x.mean())) ** 2 + (y_gpu - np.float32(y.mean())) ** 2)
+score = radial.to_numpy() / radial.to_numpy().max()
+out = laspy.create(point_format=src.header.point_format, file_version=src.header.version)
+out.header.scales = src.header.scales
+out.header.offsets = src.header.offsets
+out.points = src.points.copy()
+out.intensity = np.rint(score * 65535).astype(np.uint16)
+out.write("scan_radial.las")
+```
+
+The runnable [`laspy_example.py`](laspy_example.py) checks radial distances against NumPy,
+writes a derived LAS with preserved header/attributes, and verifies the round-trip.
+
+---
+
+## trimesh
+
+**Stepping in for:** CPU NumPy vertex-coordinate transforms before rebuilding a trimesh mesh.
+trimesh owns topology, face indexing, watertightness checks, centroids, and PLY/STL I/O;
+`pahoe.Array` runs per-vertex normalization on Vulkan.
+
+Requires `pip install trimesh`.
+
+```python
+import trimesh
+import numpy as np
+import pahoe
+
+mesh = trimesh.creation.icosphere(subdivisions=2, radius=2.5)
+verts = np.asarray(mesh.vertices, dtype=np.float32)
+center = np.asarray(mesh.centroid, dtype=np.float32)
+x_gpu = pahoe.asarray(verts[:, 0] - center[0], device=dev)
+y_gpu = pahoe.asarray(verts[:, 1] - center[1], device=dev)
+z_gpu = pahoe.asarray(verts[:, 2] - center[2], device=dev)
+r = pahoe.sqrt(x_gpu * x_gpu + y_gpu * y_gpu + z_gpu * z_gpu)
+unit = np.stack([(x_gpu / r).to_numpy(), (y_gpu / r).to_numpy(), (z_gpu / r).to_numpy()], axis=1)
+normalized = trimesh.Trimesh(vertices=unit, faces=np.asarray(mesh.faces), process=False)
+```
+
+The runnable [`trimesh_example.py`](trimesh_example.py) verifies unit-sphere norms, preserves
+watertightness and area scaling, and exports/reloads a PLY mesh.
+
+---
+
+## py-pde
+
+**Stepping in for:** a fixed-grid explicit finite-difference diffusion inner loop. py-pde owns
+`CartesianGrid`, `ScalarField`, `DiffusionPDE`, boundary conditions, and reference time
+stepping; `pahoe.Array` runs the same periodic 5-point Laplacian + forward-Euler update on
+Vulkan, with parity checked against py-pde's `solve()`.
+
+Requires `pip install py-pde`.
+
+```python
+import numpy as np
+import pahoe
+import pde
+
+grid = pde.CartesianGrid([[0.0, 1.0], [0.0, 1.0]], [64, 64], periodic=True)
+field = pde.ScalarField(grid, data=initial, dtype=np.float64)
+ref = pde.DiffusionPDE(diffusivity=0.1).solve(
+    field, t_range=0.02, dt=0.0005, solver="euler", backend="numpy", tracker=None
+).data
+
+u = pahoe.asarray(initial.astype(np.float32), device=dev)
+dx = float(grid.axes_coords[0][1] - grid.axes_coords[0][0])
+factor = np.float32(0.1 * 0.0005 / (dx * dx))
+for _ in range(40):
+    lap = (
+        pahoe.roll(u, 1, 0) + pahoe.roll(u, -1, 0)
+        + pahoe.roll(u, 1, 1) + pahoe.roll(u, -1, 1)
+        - 4.0 * u
+    )
+    u = u + factor * lap
+```
+
+The runnable [`pypde_example.py`](pypde_example.py) reports max absolute parity (~6e-8)
+against py-pde over 40 Euler steps.
+
+---
+
+## PyVista
+
+**Stepping in for:** CPU NumPy surface-height computation before creating a PyVista mesh.
+PyVista/VTK owns `StructuredGrid`, point data, colormapping, camera, headless offscreen EGL
+rendering, and PNG screenshots; `pahoe.Array` computes the height field on Vulkan.
+
+Requires `pip install pyvista`.
+
+```python
+import os
+os.environ.setdefault("PYVISTA_OFF_SCREEN", "true")
+import numpy as np
+import pyvista as pv
+import pahoe
+
+xx, yy = np.meshgrid(
+    np.linspace(-1, 1, 80, dtype=np.float32), np.linspace(-1, 1, 80, dtype=np.float32)
+)
+x_gpu = pahoe.asarray(xx, device=dev)
+y_gpu = pahoe.asarray(yy, device=dev)
+z = (
+    pahoe.exp(-3.0 * (x_gpu * x_gpu + y_gpu * y_gpu))
+    * pahoe.cos(np.float32(2 * np.pi) * x_gpu)
+).to_numpy()
+grid = pv.StructuredGrid(xx, yy, z)
+plotter = pv.Plotter(off_screen=True, window_size=(320, 240))
+plotter.add_mesh(grid, scalars=z.ravel(order="F"), cmap="viridis")
+plotter.screenshot("surface.png")
+plotter.close()
+```
+
+The runnable [`pyvista_example.py`](pyvista_example.py) selects
+`VTK_DEFAULT_OPENGL_WINDOW=vtkEGLRenderWindow` on Linux, renders with no DISPLAY/Wayland, and
+checks the screenshot is a non-blank PNG.
 
 ---
 
