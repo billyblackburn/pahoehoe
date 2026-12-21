@@ -1,6 +1,8 @@
 // array/ml.slang — Subgroup-accelerated Softmax, RMSNorm, LayerNorm, and Tiled Online-Softmax Fused Attention.
 // Strict pahoehoe binding ABI: set 0, bindings 0..3 + push constants.
-// Portable across wave32 (NVIDIA Blackwell/Ampere, AMD RDNA2/3 wave32) and wave64 (AMD RDNA2/CDNA).
+// Portable across wave32 (NVIDIA Blackwell/Ampere, AMD RDNA2/3 wave32), wave64 (AMD
+// RDNA2/CDNA), and small subgroups (Lavapipe wave8 on x86_64 / wave4 on aarch64).
+// Shared reduction slots are sized per workgroup thread so any subgroup size works.
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> In0;  // X (or Q)
 [[vk::binding(1, 0)]] StructuredBuffer<float> In1;  // Weight (or K)
@@ -21,8 +23,8 @@ ConstantBuffer<MlPC> pc;
 
 static const uint WG = 256u;
 static const float LOG2E = 1.4426950408889634f;
-groupshared float smem[32];
-groupshared float smem2[32];
+groupshared float smem[WG];
+groupshared float smem2[WG];
 groupshared float smem_out;
 groupshared float smem_out2;
 

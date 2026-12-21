@@ -47,8 +47,10 @@ struct ReduceMin : IReduceOp {
 }
 
 static const uint WG = 256u;
-groupshared float smem[32];  // supports wave sizes down to 8 (WG/8 = 32)
-groupshared uint smem_idx[32];
+// Sized for one slot per workgroup thread so any Vulkan subgroup size works,
+// including Lavapipe on aarch64 where WaveGetLaneCount() can be 4.
+groupshared float smem[WG];
+groupshared uint smem_idx[WG];
 
 void run_reduce<Op : IReduceOp>(uint3 gid, uint3 lid) {
     uint out_idx = gid.x;

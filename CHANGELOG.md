@@ -15,6 +15,7 @@ Cross-platform release — **142/142 tests passing** under Vulkan Validation Lay
 - **Benchmark results:** refreshed Steam Deck JSON and added NVIDIA GB10 unified-memory benchmark report (`benchmarks/results/nvidia_gb10.json`) for core ops + GGUF Q4_0/Q8_0.
 
 ### Fixed
+- **Small-subgroup portability (`shaders/array/reduce.slang`, `shaders/array/ml.slang`):** sized shared reduction slots per workgroup thread so reductions, softmax, normalizations, and histogram bounds stay correct for any Vulkan subgroup size, including Lavapipe's wave8 (x86_64) and wave4 (aarch64) configurations.
 - **Arrow C Data shutdown crash (`pahoe.arrow`):** pinned C Data release callbacks with closure-captured state so DuckDB/Ibis/SQL engines retaining Arrow arrays at interpreter shutdown no longer abort during GC; `Column.to_pyarrow()` now returns PyArrow-owned buffers built directly via `from_buffers`.
 - **Arrow/NumPy/python compatibility:** GEMM/shape/kernel fixes verified across RADV, Blackwell, GB10, and Mesa Lavapipe under Vulkan Validation Layers.
 
