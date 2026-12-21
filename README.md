@@ -46,19 +46,22 @@
 ## Quickstart
 
 ```bash
-pip install pahoehoe           # Portable Linux x86_64 wheel (manylinux_2_24+, only requires numpy + libvulkan1)
+pip install pahoehoe           # Linux x86_64 + aarch64 wheels (requires numpy + Vulkan loader)
 pahoe doctor --json            # End-to-end compile -> dispatch -> download check
 ```
 
-The prebuilt `manylinux_2_24_x86_64` wheel bundles Slang `2026.24.2` and works out of the box on Ubuntu 20.04 / 22.04 / 24.04, Debian 10+, Rocky/RHEL 8+, Fedora, Arch, and SteamOS.
+Release builds publish `manylinux` wheels for **Linux x86_64 and aarch64** (including NVIDIA DGX Spark / GB10 on ARM64 with the NVIDIA Vulkan driver), both bundling Slang `2026.24.2` with zero extra Python dependencies. The x86_64 wheel keeps the `manylinux_2_24+` baseline; the aarch64 wheel is `manylinux_2_39_aarch64` (Ubuntu 24.04+ / DGX OS) because upstream Slang's ARM64 build uses a newer libstdc++ ABI, and it is validated on NVIDIA GB10 hardware. The runtime uses Vulkan 1.2+ and gates optional `shaderFloat64` / `shaderInt64` paths on device capabilities. `pixi.toml` and `pixi.lock` cover both `linux-64` and `linux-aarch64`.
 
-From source (with `pixi` toolchain):
+From source (with `pixi` toolchain, on either x86_64 or aarch64):
 
 ```bash
 pixi install && pixi run build && pixi run install-editable
+pixi run pahoe doctor --list   # Confirm NVIDIA GB10 / Vulkan ICD on DGX Spark
 pixi run test-vvl              # Full pytest suite on GPU + Validation Layers (or: pixi run test-lavapipe)
 pixi run bench                 # Writes benchmarks/results/<gpu>.json
 ```
+
+The prebuilt wheels work out of the box on SteamOS/Arch/Fedora and Ubuntu 24.04+ / DGX OS on aarch64; on x86_64 the manylinux_2_24 baseline covers Ubuntu 20.04 / 22.04 / 24.04, Debian 10+, Rocky/RHEL 8+, Fedora, Arch, and SteamOS.
 
 ```python
 import numpy as np, pahoe

@@ -10,12 +10,29 @@ set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
 set(CMAKE_INSTALL_RPATH "$ORIGIN")
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
 
-# Help CMake locate Vulkan loader on both Debian/Ubuntu and Arch/SteamOS
+# Help CMake locate the Vulkan loader on x86_64 and aarch64 Debian/Ubuntu,
+# conda-forge, and Arch/SteamOS layouts. Conda compilers may report an empty
+# CMAKE_LIBRARY_ARCHITECTURE, so include both multiarch lib directories.
+set(PAHOE_LIB_HINTS
+    "$ENV{SLANG_ROOT}/lib" "$ENV{CONDA_PREFIX}/lib"
+    /usr/local/lib /usr/lib /usr/lib64
+    /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu
+)
+if(CMAKE_LIBRARY_ARCHITECTURE)
+    list(APPEND PAHOE_LIB_HINTS "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}")
+endif()
 if(NOT Vulkan_LIBRARY)
     find_library(Vulkan_LIBRARY
         NAMES vulkan vulkan-1
-        HINTS "$ENV{CONDA_PREFIX}/lib" /usr/lib/x86_64-linux-gnu /usr/lib
+        HINTS ${PAHOE_LIB_HINTS}
     )
+    if(NOT Vulkan_LIBRARY)
+        # Runtime-only installs (e.g. libvulkan1 without libvulkan-dev) ship only libvulkan.so.1.
+        find_file(Vulkan_LIBRARY
+            NAMES libvulkan.so.1 libvulkan.so
+            HINTS ${PAHOE_LIB_HINTS}
+        )
+    endif()
 endif()
 find_package(Vulkan REQUIRED)
 
@@ -30,11 +47,12 @@ set_target_properties(pahoe PROPERTIES
 # Optional in-process Slang compiler + reflection bridge (libslang-compiler.so)
 find_library(SLANG_COMPILER_LIB
     NAMES slang-compiler slang
-    HINTS "$ENV{SLANG_ROOT}/lib" "$ENV{CONDA_PREFIX}/lib" /usr/lib/x86_64-linux-gnu /usr/lib
+    HINTS ${PAHOE_LIB_HINTS}
 )
 find_path(SLANG_INCLUDE_DIR
     NAMES slang.h
-    HINTS "$ENV{SLANG_ROOT}/include" "$ENV{CONDA_PREFIX}/include" /usr/include
+    HINTS "$ENV{SLANG_ROOT}/include" "$ENV{CONDA_PREFIX}/include" /usr/local/include /usr/include
+    PATH_SUFFIXES slang
 )
 if(SLANG_COMPILER_LIB AND SLANG_INCLUDE_DIR)
     add_library(pahoe_slang SHARED pahoe_slang.cpp)

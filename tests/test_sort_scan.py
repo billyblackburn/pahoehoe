@@ -285,9 +285,17 @@ def test_nep18_sort_partition_and_topk(dev):
     np.testing.assert_array_equal(np.argsort(x, axis=1, descending=True).to_numpy(), np.argsort(x_np, axis=1, kind="stable")[:, ::-1])
 
     part = pahoe.partition(x, 3, axis=1).to_numpy()
-    np.testing.assert_allclose(np.sort(part, axis=1), np.sort(x_np, axis=1))
-    np.testing.assert_allclose(part[:, 3], np.partition(x_np, 3, axis=1)[:, 3])
-    np.testing.assert_allclose(np.partition(x, 3, axis=1).to_numpy(), np.partition(x_np, 3, axis=1))
+    sorted_x = np.sort(x_np, axis=1)
+    kth_val = np.partition(x_np, 3, axis=1)[:, 3]
+    np.testing.assert_allclose(np.sort(part, axis=1), sorted_x)
+    np.testing.assert_allclose(part[:, 3], kth_val)
+    # np.partition's ordering within each side is unspecified (and differs by backend),
+    # so verify partition invariants instead of exact NumPy array equality.
+    other = np.partition(x, 3, axis=1).to_numpy()
+    np.testing.assert_allclose(np.sort(other, axis=1), sorted_x)
+    np.testing.assert_allclose(other[:, 3], kth_val)
+    assert np.all(other[:, :3] <= other[:, 3:4])
+    assert np.all(other[:, 4:] >= other[:, 3:4])
     argp = pahoe.argpartition(x, 3, axis=1).to_numpy()
     np.testing.assert_allclose(np.take_along_axis(x_np, argp, axis=1)[:, 3], np.partition(x_np, 3, axis=1)[:, 3])
     np.testing.assert_array_equal(np.argpartition(x, 3, axis=1).to_numpy().shape, argp.shape)

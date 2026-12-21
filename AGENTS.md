@@ -6,7 +6,7 @@ This file is the canonical map of the `pahoehoe` repository for coding agents an
 ## Verified Commands
 
 ```bash
-pixi install                 # Install standalone toolchain (Slang 2026.14, Vulkan headers, Lavapipe, VVL, ruff, auditwheel)
+pixi install                 # Install standalone toolchain (Slang 2026.24.2, Vulkan headers, Lavapipe, VVL, ruff, auditwheel)
 pixi run build               # Compile csrc/ -> build/libpahoe.so + build/libpahoe_slang.so
 pixi run install-editable    # Editable pip install (scikit-build-core, py3 wheel tag)
 pixi run lint                # ruff check python/ tests/ benchmarks/ examples/
@@ -23,6 +23,7 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
 
 ## Repo Map
 
+- `pixi.lock` covers **linux-64 and linux-aarch64** (DGX Spark / Grace Blackwell included); CMake and pixi tasks resolve Vulkan/Slang paths per architecture.
 - `csrc/` — Slim C11 Vulkan 1.2+ compute runtime (`pahoe_runtime.{h,c}`, `pahoe_bindings.h`) with native `shaderFloat64`/`shaderInt64` + C++17 in-process Slang compiler & reflection bridge (`pahoe_slang.{h,cpp}`).
 - `shaders/` — Pure Slang compute modules (zero GLSL, zero Python shader ASTs):
   - `core/` — Reusable interfaces (`activations.slang`).

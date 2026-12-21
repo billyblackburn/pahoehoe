@@ -79,8 +79,10 @@ float f_nextafter(float x, float y) {
 int i_floor_div(int a, int b) {
     if (b == 0) return 0;
     if (a == (-2147483647 - 1) && b == -1) return (-2147483647 - 1);
+    // Derive remainder from truncating division (a - q*b): Slang % lowers to
+    // OpSMod on some backends and OpSRem on others (observed NVIDIA GB10 vs RADV).
     int q = a / b;
-    int r = a % b;
+    int r = a - q * b;
     if (r != 0 && ((r < 0) != (b < 0))) q -= 1;
     return q;
 }
@@ -88,7 +90,8 @@ int i_floor_div(int a, int b) {
 int i_remainder(int a, int b) {
     if (b == 0) return 0;
     if (a == (-2147483647 - 1) && b == -1) return 0;
-    int r = a % b;
+    int q = a / b;
+    int r = a - q * b;
     if (r != 0 && ((r < 0) != (b < 0))) r += b;
     return r;
 }
@@ -96,7 +99,8 @@ int i_remainder(int a, int b) {
 int i_fmod(int a, int b) {
     if (b == 0) return 0;
     if (a == (-2147483647 - 1) && b == -1) return 0;
-    return a % b;
+    int q = a / b;
+    return a - q * b;
 }
 
 [shader("compute")]
@@ -242,7 +246,7 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         else if (pc.op == 4u) r = a * b;
         else if (pc.op == 5u || pc.op == 19u) r = max(a, b);
         else if (pc.op == 6u || pc.op == 20u) r = min(a, b);
-        else if (pc.op == 14u || pc.op == 15u) r = (b != 0) ? (a % b) : 0;
+        else if (pc.op == 14u || pc.op == 15u) r = (b != 0) ? (a - (a / b) * b) : 0;
         else r = 0;
         Y[i] = asuint((r != 0) ? 1 : 0);
     }

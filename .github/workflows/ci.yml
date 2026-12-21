@@ -8,14 +8,22 @@ on:
 
 jobs:
   lint-and-test-lavapipe:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install system Vulkan loader & Mesa Lavapipe
         run: |
           sudo apt-get update
-          sudo apt-get install -y libvulkan1 libvulkan-dev mesa-vulkan-drivers
+          sudo apt-get install -y libvulkan1 libvulkan-dev mesa-vulkan-drivers python3-venv
 
       - uses: prefix-dev/setup-pixi@v0.8.1
         with:
@@ -59,7 +67,7 @@ jobs:
           "$TMPV/venv/bin/pip" install --quiet numpy wheelhouse/*.whl
           cd "$TMPV"
           LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
-          echo "Testing with system Python: $("$TMPV/venv/bin/python" --version), ICD=$LVP_ICD"
+          echo "Testing ${{ matrix.arch }} wheel with system Python: $("$TMPV/venv/bin/python" --version), ICD=$LVP_ICD"
           VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/pahoe" doctor
           VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/python" -c '
           import pahoe, numpy as np
