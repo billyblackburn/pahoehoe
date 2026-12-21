@@ -126,7 +126,7 @@ pahoehoe/
 ├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 139 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 142 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 

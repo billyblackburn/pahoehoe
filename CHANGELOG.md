@@ -2,6 +2,22 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [0.1.3] - 2026-12-21
+
+Cross-platform release — **142/142 tests passing** under Vulkan Validation Layers, Linux x86_64 + aarch64 wheels bundling Slang `2026.24.2`, zero required dependencies beyond `numpy`.
+
+### Added
+- **Zero-dependency GGUF v2/v3 I/O & fused Slang quantized matmul (`pahoe.gguf`, `shaders/nn/gguf_quant.slang`):** pure-NumPy GGUF reader/writer for F32/F16/BF16/Q4_0/Q8_0 tensors, packed `GGUFWeight`, fused dequant+matmul kernels, GQA row expansion, and `MiniLlama.from_gguf` / `save_gguf` integration.
+- **Optimized tiled GGUF Q4_0/Q8_0 matmul:** 32×64 shared-memory output tiles with 2×4 register micro-tiles and coalesced quant-block loads; Steam Deck RADV Q4_0 improves `44.4 ms → 3.12 ms` (14.2×, 172 GF/s) and Q8_0 `76.86 ms → 3.15 ms` (24.4×, 170 GF/s).
+- **Linux aarch64 support (DGX Spark / GB10):** `pixi.lock` covers `linux-64` + `linux-aarch64`; CI and release workflows build/test both architectures; `manylinux_2_24_x86_64` and `manylinux_2_39_aarch64` wheels; fixed GB10 integer-`%` shader divergence and architecture-dependent sort-partition test assumptions.
+- **30 runnable plugin examples & guides (`examples/plugins/`):** added Xarray, Zarr, HDF5 (h5py), Dask, Narwhals, Ibis, DataFusion, Lance, Rasterio/COG, Pillow, scikit-image, soundfile, laspy, trimesh, py-pde diffusion parity, PyVista headless offscreen rendering, and native sklearn NumPy-handoff / `FeaturePipeline` examples alongside existing NumPy/SciPy/Polars/DuckDB/Arrow/Torch/ArviZ/notebook bridges.
+- **Array API 2023.12 conformance improvements:** module-like hashable namespace with `__name__`, `__array_namespace_info__`, `asarray(copy=...)`, and safe Ellipsis slicing.
+- **Benchmark results:** refreshed Steam Deck JSON and added NVIDIA GB10 unified-memory benchmark report (`benchmarks/results/nvidia_gb10.json`) for core ops + GGUF Q4_0/Q8_0.
+
+### Fixed
+- **Arrow C Data shutdown crash (`pahoe.arrow`):** pinned C Data release callbacks with closure-captured state so DuckDB/Ibis/SQL engines retaining Arrow arrays at interpreter shutdown no longer abort during GC; `Column.to_pyarrow()` now returns PyArrow-owned buffers built directly via `from_buffers`.
+- **Arrow/NumPy/python compatibility:** GEMM/shape/kernel fixes verified across RADV, Blackwell, GB10, and Mesa Lavapipe under Vulkan Validation Layers.
+
 ## [0.1.2] - 2026-12-20
 
 Bridge-first release — **92/92 tests passing** under Vulkan Validation Layers, portable `manylinux_2_24_x86_64` wheel bundling Slang `2026.24.2`, zero new required dependencies (`numpy` only).

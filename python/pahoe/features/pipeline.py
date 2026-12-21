@@ -22,7 +22,7 @@ def _pahoe_version() -> str:
     try:
         return _pkg_version("pahoehoe")
     except PackageNotFoundError:
-        return "0.1.2"
+        return "0.1.3"
 
 
 def _fingerprint_columns(cols: Dict[str, Column]) -> tuple[str, str]:

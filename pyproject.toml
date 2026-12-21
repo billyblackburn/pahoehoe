@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "pahoehoe"
-version = "0.1.2"
+version = "0.1.3"
 description = "The 1-dep (numpy) Vulkan + Slang GPU bridge for SciPy, NumPy, PyTorch, Polars, DuckDB, pandas, sklearn & ArviZ — zero CUDA"
 readme = "README.md"
 license = { text = "MIT" }
