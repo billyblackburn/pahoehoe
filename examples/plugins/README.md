@@ -7,6 +7,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
+- [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
@@ -41,6 +42,7 @@ pip install marimo                   # optional reactive notebook app / guide
 pip install scikit-learn             # optional GPU prep -> NumPy -> sklearn handoff
 pip install xarray scipy             # optional labeled arrays + NetCDF I/O
 pip install zarr                     # optional chunked N-D array I/O
+pip install h5py                     # optional HDF5 dataset window I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 ```
 
@@ -226,6 +228,44 @@ for start in itertools.product(*(range(0, n, c) for n, c in zip(src.shape, chunk
 The runnable [`zarr_example.py`](zarr_example.py) walks all 16 chunks of a synthetic 3-D
 temperature store, preserves chunk shape/dtype/attributes, and verifies the output against a
 NumPy reference. The same stores open directly with Xarray (`xr.open_zarr`).
+
+---
+
+## HDF5 (h5py)
+
+**Stepping in for:** CPU NumPy window math after `h5py.File(...)[...][window]` — read one
+HDF5 hyperslab window, run elementwise Vulkan kernels on `pahoe.Array`, and write only that
+window into a derived dataset. h5py keeps groups, chunk layout, gzip compression, fill
+values, and attributes; host copies stay limited to the window instead of the full dataset.
+
+Requires `pip install h5py`.
+
+```python
+import h5py
+import numpy as np
+import pahoe
+
+window = (slice(None), slice(24, 88), slice(20, 116))
+with h5py.File("temperature.h5", "r") as src, h5py.File("derived.h5", "w") as dst:
+    source = src["temperature"]
+    block_gpu = pahoe.asarray(source[window], device=dev)       # one hyperslab window
+    celsius = pahoe.clip(block_gpu - 273.15, -60.0, 60.0).to_numpy()
+
+    out = dst.create_dataset(
+        "temperature_celsius",
+        shape=source.shape,
+        chunks=source.chunks,
+        dtype="float32",
+        compression="gzip",
+        fillvalue=np.nan,
+    )
+    out[window] = celsius  # only this window is written; outside keeps the fill value
+```
+
+The runnable [`h5py_example.py`](h5py_example.py) writes a synthetic chunked 3-D Kelvin
+dataset (gzip, non-aligned window), computes clipped Celsius on Vulkan, writes the same window
+into a derived dataset, and verifies chunking, compression, attributes, the transformed
+window, and untouched fill outside it.
 
 ---
 

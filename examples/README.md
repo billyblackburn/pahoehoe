@@ -9,8 +9,8 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
 
 Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) (guide:
-[`plugins/README.md`](plugins/README.md)): NumPy, SciPy, Xarray, Zarr, Polars, DuckDB,
-PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, pandas, PyTorch, scikit-learn
+[`plugins/README.md`](plugins/README.md)): NumPy, SciPy, Xarray, Zarr, HDF5 (h5py), Polars,
+DuckDB, PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, pandas, PyTorch, scikit-learn
 handoff/preprocessing, ArviZ, IPython, marimo, and HuggingFace `.safetensors`.
 
 ## Out of scope — leave domain runtimes and solvers upstream
