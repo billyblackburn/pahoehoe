@@ -96,7 +96,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 ## Plugin examples — stay in your existing Python tooling
 
 Per-package runnable examples live in [`examples/plugins/`](examples/plugins/): NumPy, SciPy,
-Xarray, Zarr, HDF5 (h5py), Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, pandas, PyTorch,
+Xarray, Zarr, HDF5 (h5py), Polars, DuckDB, PyArrow/GeoArrow, Rasterio/COG, Pillow, pandas, PyTorch,
 scikit-learn handoff/preprocessing, ArviZ, Jupyter/IPython, marimo, and HuggingFace
 `.safetensors`. See
 [`examples/plugins/README.md`](examples/plugins/README.md) for the full guide and

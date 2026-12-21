@@ -15,6 +15,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
 - [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
+- [`pillow_example.py`](pillow_example.py) — PNG load/save with GPU luminance, FFT blur, and Sobel edges
 - [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
 - [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
 - [`sklearn_example.py`](sklearn_example.py) — GPU FFT features → NumPy handoff → native sklearn estimator
@@ -44,6 +45,7 @@ pip install xarray scipy             # optional labeled arrays + NetCDF I/O
 pip install zarr                     # optional chunked N-D array I/O
 pip install h5py                     # optional HDF5 dataset window I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
+pip install pillow                   # optional image codecs / PNG/JPEG I/O
 ```
 
 `import pahoe` only loads the core (`array`, `runtime`, `cache`, `slang_rt`). Optional packages
@@ -431,6 +433,50 @@ COG output -> structure/transform/pixel verification) is
 [`rasterio_example.py`](rasterio_example.py). The same windowed handoff works for hillshade or
 slope (`pahoe.gradient`, trig ufuncs), or custom Slang morphological filters compiled with
 `pahoe.compile_kernel(...)`.
+
+---
+
+## Pillow (images)
+
+**Stepping in for:** CPU NumPy float pixel loops and image filters after Pillow decodes an
+image (here RGB -> luminance, FFT Gaussian blur, and Sobel edge magnitude). Pillow keeps
+ownership of PNG/JPEG codecs, color modes, and image metadata; `pahoe.Array` receives one
+`float32` image buffer and runs the filtering kernels on Vulkan before Pillow encodes the
+result.
+
+Requires `pip install pillow` (already included in the pixi environment for apps).
+
+```python
+import numpy as np
+import pahoe
+from PIL import Image
+
+with Image.open("scene.png") as img:
+    rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / np.float32(255.0)
+rgb_gpu = pahoe.asarray(rgb, device=dev)
+
+gray = (
+    np.float32(0.2126) * rgb_gpu[..., 0]
+    + np.float32(0.7152) * rgb_gpu[..., 1]
+    + np.float32(0.0722) * rgb_gpu[..., 2]
+)
+coords = np.arange(-4, 5, dtype=np.float32)
+gauss = np.exp(-(coords[:, None] ** 2 + coords[None, :] ** 2) / (2.0 * 1.6**2))
+gauss_gpu = pahoe.asarray((gauss / gauss.sum()).astype(np.float32), device=dev)
+sobel_x = pahoe.asarray(np.array([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]], np.float32), device=dev)
+sobel_y = pahoe.asarray(np.array([[-1, -2, -1], [0, 0, 0], [1, 2, 1]], np.float32), device=dev)
+
+blur = pahoe.fft.fftconvolve(gray, gauss_gpu, mode="same")
+gx = pahoe.fft.fftconvolve(blur, sobel_x, mode="same")
+gy = pahoe.fft.fftconvolve(blur, sobel_y, mode="same")
+edges = pahoe.clip(pahoe.sqrt(gx * gx + gy * gy) * np.float32(3.0), 0.0, 1.0)
+Image.fromarray(np.rint(edges.to_numpy() * 255.0).astype(np.uint8)).save("edges.png")
+```
+
+The runnable [`pillow_example.py`](pillow_example.py) draws a synthetic RGB PNG with Pillow,
+runs luminance + Gaussian blur + Sobel edges on Vulkan, writes an `"L"` PNG with text
+metadata, reopens it, and checks parity against a NumPy FFT reference plus exact lossless
+pixel round-trip.
 
 ---
 
