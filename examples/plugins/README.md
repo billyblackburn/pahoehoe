@@ -6,6 +6,7 @@ the tools you already use. Each plugin has a runnable or copy-paste example in t
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
 - [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
+- [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
@@ -39,6 +40,7 @@ pip install arviz geopandas lonboard ipython  # optional integrations
 pip install marimo                   # optional reactive notebook app / guide
 pip install scikit-learn             # optional GPU prep -> NumPy -> sklearn handoff
 pip install xarray scipy             # optional labeled arrays + NetCDF I/O
+pip install zarr                     # optional chunked N-D array I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 ```
 
@@ -193,6 +195,37 @@ da.to_dataset(name="temperature").to_netcdf("temperature.nc")  # coords + dims p
 The runnable [`xarray_example.py`](xarray_example.py) covers labeled mean/anomaly arithmetic,
 `xr.apply_ufunc` with `pahoe.tanh`, GPU FFT along a named dimension, and a NetCDF write/read
 verification.
+
+---
+
+## Zarr
+
+**Stepping in for:** CPU NumPy per-chunk transforms between `zarr` reads and writes — decode
+one chunk, run elementwise or FFT math on `pahoe.Array`, write that chunk back. Zarr keeps
+chunked storage, compression, attributes, and directory/object-store layout; GPU working
+memory stays bounded by `chunks`, not the full N-D array.
+
+Requires `pip install zarr`.
+
+```python
+import itertools
+import numpy as np
+import pahoe
+import zarr
+
+src = zarr.open("temperature.zarr", mode="r")
+chunks = src.chunks
+dst = zarr.open("warmth.zarr", mode="w", shape=src.shape, chunks=chunks, dtype="float32")
+for start in itertools.product(*(range(0, n, c) for n, c in zip(src.shape, chunks))):
+    sl = tuple(slice(s, min(s + c, n)) for s, c, n in zip(start, chunks, src.shape))
+    block = src[sl]                                   # Zarr decodes only this chunk
+    out_gpu = pahoe.tanh((pahoe.asarray(block, device=dev) - 273.15) / 20.0)
+    dst[sl] = out_gpu.to_numpy()                      # write one chunk back
+```
+
+The runnable [`zarr_example.py`](zarr_example.py) walks all 16 chunks of a synthetic 3-D
+temperature store, preserves chunk shape/dtype/attributes, and verifies the output against a
+NumPy reference. The same stores open directly with Xarray (`xr.open_zarr`).
 
 ---
 
