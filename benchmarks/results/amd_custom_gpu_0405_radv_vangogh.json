@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "timestamp_utc": "2026-12-21T00:05:36+00:00",
-  "git_commit": "f244b247f3438247c893adf801c71a0b7877d42d",
-  "git_dirty": false,
+  "timestamp_utc": "2026-12-21T17:48:05+00:00",
+  "git_commit": "df59a6d484388bfc6855f7c346a0ea396896ebc5",
+  "git_dirty": true,
   "device": "AMD Custom GPU 0405 (RADV VANGOGH)",
   "vulkan_api": "1.4.354",
   "driver_name": "radv",
@@ -28,29 +28,29 @@
   },
   "axpby_silu_1M": {
     "n": 1048576,
-    "gpu_ms": 0.273,
-    "cpu_ms": 8.767,
-    "speedup": 32.14,
-    "gb_s": 46.1,
+    "gpu_ms": 0.321,
+    "cpu_ms": 8.166,
+    "speedup": 25.43,
+    "gb_s": 39.2,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.2391,
-          "median": 0.2728,
-          "p95": 0.4192,
-          "max": 0.5208
+          "min": 0.3187,
+          "median": 0.3211,
+          "p95": 0.3435,
+          "max": 0.3471
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 8.324,
-          "median": 8.7673,
-          "p95": 9.0148,
-          "max": 9.1007
+          "min": 7.8881,
+          "median": 8.1657,
+          "p95": 8.3637,
+          "max": 8.4019
         }
       }
     }
@@ -61,29 +61,29 @@
       512,
       512
     ],
-    "gpu_ms": 0.623,
-    "cpu_ms": 1.183,
-    "speedup": 1.9,
-    "gflops": 430.7,
+    "gpu_ms": 0.668,
+    "cpu_ms": 3.338,
+    "speedup": 5.0,
+    "gflops": 401.8,
     "timing": {
       "gpu": {
         "warmup": 8,
         "repeats": 15,
         "ms": {
-          "min": 0.5774,
-          "median": 0.6232,
-          "p95": 0.7654,
-          "max": 0.8476
+          "min": 0.645,
+          "median": 0.668,
+          "p95": 0.8996,
+          "max": 0.9494
         }
       },
       "cpu": {
         "warmup": 3,
         "repeats": 10,
         "ms": {
-          "min": 1.087,
-          "median": 1.1832,
-          "p95": 2.1279,
-          "max": 2.2608
+          "min": 1.059,
+          "median": 3.3385,
+          "p95": 7.3155,
+          "max": 7.8607
         }
       }
     }
@@ -94,29 +94,29 @@
       1024,
       1024
     ],
-    "gpu_ms": 3.564,
-    "cpu_ms": 9.372,
-    "speedup": 2.63,
-    "gflops": 602.6,
+    "gpu_ms": 3.517,
+    "cpu_ms": 9.411,
+    "speedup": 2.68,
+    "gflops": 610.6,
     "timing": {
       "gpu": {
         "warmup": 8,
         "repeats": 15,
         "ms": {
-          "min": 3.4617,
-          "median": 3.5636,
-          "p95": 3.8023,
-          "max": 3.9235
+          "min": 3.4389,
+          "median": 3.5168,
+          "p95": 3.6497,
+          "max": 3.659
         }
       },
       "cpu": {
         "warmup": 3,
         "repeats": 10,
         "ms": {
-          "min": 8.8901,
-          "median": 9.3724,
-          "p95": 11.6623,
-          "max": 12.0644
+          "min": 8.5317,
+          "median": 9.4115,
+          "p95": 10.7979,
+          "max": 11.442
         }
       }
     }
@@ -127,46 +127,46 @@
       2048,
       2048
     ],
-    "gpu_ms": 24.529,
-    "cpu_ms": 70.693,
-    "speedup": 2.88,
-    "gflops": 700.4,
+    "gpu_ms": 24.513,
+    "cpu_ms": 68.378,
+    "speedup": 2.79,
+    "gflops": 700.8,
     "timing": {
       "gpu": {
         "warmup": 5,
         "repeats": 10,
         "ms": {
-          "min": 24.427,
-          "median": 24.5289,
-          "p95": 24.9536,
-          "max": 25.0023
+          "min": 24.4246,
+          "median": 24.5134,
+          "p95": 24.672,
+          "max": 24.7399
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 5,
         "ms": {
-          "min": 66.5032,
-          "median": 70.6931,
-          "p95": 73.9396,
-          "max": 74.3587
+          "min": 66.026,
+          "median": 68.3784,
+          "p95": 72.2195,
+          "max": 72.6492
         }
       }
     }
   },
   "silu_mse_bwd_1M": {
     "n": 1048576,
-    "gpu_ms": 0.662,
-    "gb_s": 50.7,
+    "gpu_ms": 0.677,
+    "gb_s": 49.6,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.6285,
-          "median": 0.6616,
-          "p95": 0.6911,
-          "max": 0.697
+          "min": 0.658,
+          "median": 0.6767,
+          "p95": 0.7103,
+          "max": 0.713
         }
       }
     }
@@ -176,28 +176,28 @@
       1024,
       512
     ],
-    "gpu_ms": 0.269,
-    "cpu_ms": 2.639,
-    "speedup": 9.82,
+    "gpu_ms": 0.287,
+    "cpu_ms": 2.678,
+    "speedup": 9.32,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.2587,
-          "median": 0.2688,
-          "p95": 0.289,
-          "max": 0.2999
+          "min": 0.2679,
+          "median": 0.2873,
+          "p95": 0.2965,
+          "max": 0.297
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 2.5381,
-          "median": 2.6388,
-          "p95": 2.9482,
-          "max": 2.9935
+          "min": 2.5784,
+          "median": 2.6777,
+          "p95": 2.9256,
+          "max": 3.0103
         }
       }
     }
@@ -207,28 +207,28 @@
       1024,
       512
     ],
-    "gpu_ms": 0.294,
-    "cpu_ms": 1.295,
-    "speedup": 4.41,
+    "gpu_ms": 0.3,
+    "cpu_ms": 1.156,
+    "speedup": 3.86,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.2454,
-          "median": 0.294,
-          "p95": 0.3189,
-          "max": 0.3249
+          "min": 0.2634,
+          "median": 0.2997,
+          "p95": 0.313,
+          "max": 0.3141
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 1.0623,
-          "median": 1.2953,
-          "p95": 1.7405,
-          "max": 1.8783
+          "min": 1.0597,
+          "median": 1.1563,
+          "p95": 1.4623,
+          "max": 1.4986
         }
       }
     }
@@ -241,28 +241,28 @@
       64
     ],
     "causal": true,
-    "gpu_ms": 0.984,
-    "cpu_ms": 9.291,
-    "speedup": 9.44,
+    "gpu_ms": 1.084,
+    "cpu_ms": 9.27,
+    "speedup": 8.55,
     "timing": {
       "gpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 0.9597,
-          "median": 0.984,
-          "p95": 1.1959,
-          "max": 1.236
+          "min": 0.955,
+          "median": 1.084,
+          "p95": 1.2173,
+          "max": 1.2238
         }
       },
       "cpu": {
         "warmup": 2,
         "repeats": 10,
         "ms": {
-          "min": 9.0621,
-          "median": 9.2908,
-          "p95": 10.0287,
-          "max": 10.1655
+          "min": 8.9992,
+          "median": 9.2705,
+          "p95": 10.3585,
+          "max": 10.7563
         }
       }
     }
@@ -273,18 +273,18 @@
     "K": 2048,
     "qtype": "Q4_0",
     "weight_bytes": 2359296,
-    "gpu_ms": 44.4,
-    "gflops": 12.1,
-    "weight_gb_s": 0.1,
+    "gpu_ms": 3.117,
+    "gflops": 172.2,
+    "weight_gb_s": 0.8,
     "timing": {
       "gpu": {
         "warmup": 3,
         "repeats": 10,
         "ms": {
-          "min": 42.9303,
-          "median": 44.4003,
-          "p95": 46.0466,
-          "max": 47.0328
+          "min": 2.9617,
+          "median": 3.1169,
+          "p95": 3.2164,
+          "max": 3.2433
         }
       }
     }
@@ -295,18 +295,18 @@
     "K": 2048,
     "qtype": "Q8_0",
     "weight_bytes": 4456448,
-    "gpu_ms": 76.86,
-    "gflops": 7.0,
-    "weight_gb_s": 0.1,
+    "gpu_ms": 3.15,
+    "gflops": 170.4,
+    "weight_gb_s": 1.4,
     "timing": {
       "gpu": {
         "warmup": 3,
         "repeats": 10,
         "ms": {
-          "min": 74.8064,
-          "median": 76.86,
-          "p95": 82.0559,
-          "max": 83.7294
+          "min": 3.1006,
+          "median": 3.1498,
+          "p95": 3.3052,
+          "max": 3.3333
         }
       }
     }
@@ -315,8 +315,8 @@
     "n_chains": 256,
     "n_draws": 160,
     "total_draws": 40960,
-    "gpu_ms": 37.933,
-    "draws_per_sec": 1079804.2,
+    "gpu_ms": 41.673,
+    "draws_per_sec": 982896.9,
     "accept_rate": 0.9374
   }
 }

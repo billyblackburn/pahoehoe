@@ -229,6 +229,23 @@ def test_gguf_quantized_matmul_and_repeat_rows(device, tmp_path):
         GGUFWeight("bad", "F16", (2, 8), dummy_raw, 8, 20, device)
 
 
+def test_gguf_quantized_matmul_tiled_tail_tiles(device, tmp_path):
+    """Tiled Q4_0/Q8_0 kernels handle partial M/N tiles and multiple K blocks."""
+    rng = np.random.default_rng(99)
+    M, N, K = 35, 70, 96  # >32 rows, >64 cols, 3 quant blocks -> tail tiles on both axes
+    x_np = rng.normal(size=(M, K)).astype(np.float32)
+    x_gpu = pahoe.asarray(x_np, device=device)
+    for qtype in ("Q4_0", "Q8_0"):
+        w_np = rng.normal(scale=0.02, size=(N, K)).astype(np.float32)
+        path = tmp_path / f"tail_{qtype}.gguf"
+        pahoe.save_gguf(path, {"w": w_np}, tensor_types={"w": qtype})
+        reader = GGUFReader(path)
+        weight = reader.load_quantized("w", device=device)
+        dense = reader.load_tensor("w", device=device).to_numpy()
+        got = quantized_matmul(x_gpu, weight).to_numpy()
+        np.testing.assert_allclose(got, x_np @ dense.T, rtol=2e-4, atol=2e-4)
+
+
 def _llama_f32_tensors(model: MiniLlama) -> dict[str, np.ndarray]:
     """Convert MiniLlama dense params into GGUF logical (out, in) tensor names (H == KV_H)."""
     tensors: dict[str, np.ndarray] = {

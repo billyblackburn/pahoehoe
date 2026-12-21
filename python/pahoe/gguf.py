@@ -531,9 +531,14 @@ def quantized_matmul(x: Array, weight: GGUFWeight) -> Array:
     kern = weight.device.cached_kernel(
         shader_path(_GGUF_QUANT_SHADER), entry=entry, num_buffers=3, push_bytes=16
     )
+    if weight.qtype in ("Q4_0", "Q8_0"):
+        # Tiled kernels: 32x64 output tile per 256-thread workgroup (shader tile layout).
+        grid = ((N + 63) // 64, (M + 31) // 32, 1)
+    else:
+        grid = ((M * N + 255) // 256, 1, 1)
     kern.dispatch(
         [x.buffer, weight.raw, out.buffer],
-        ((M * N + 255) // 256, 1, 1),
+        grid,
         push=struct.pack("<4I", M, N, K, weight.blocks_per_row),
     )
     return out
