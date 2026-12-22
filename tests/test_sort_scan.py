@@ -653,6 +653,103 @@ def test_rankdata_methods_nan_and_axes(dev):
         pahoe.rankdata(x, nan_policy="bad")
 
 
+def _rankdata_reference_row(row, method):
+    out = np.full(row.shape, np.nan, dtype=np.float32)
+    valid_idx = np.flatnonzero(~np.isnan(row))
+    values = row[valid_idx]
+    if values.size == 0:
+        return out
+    if method == "ordinal":
+        order = np.argsort(values, kind="stable")
+        ranks = np.empty(values.size, dtype=np.float32)
+        ranks[order] = np.arange(1, values.size + 1, dtype=np.float32)
+        out[valid_idx] = ranks
+        return out
+    uniq, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
+    less = np.cumsum(counts) - counts
+    if method == "average":
+        ranks = (less + 1 + less + counts) * 0.5
+    elif method == "min":
+        ranks = less + 1
+    elif method == "max":
+        ranks = less + counts
+    else:
+        ranks = np.arange(1, uniq.size + 1, dtype=np.float32)
+    out[valid_idx] = ranks[inverse].astype(np.float32)
+    return out
+
+
+def _rankdata_reference(x_np, method, axis):
+    moved = np.moveaxis(x_np, axis, -1)
+    out = np.empty(moved.shape, dtype=np.float32)
+    for idx in np.ndindex(moved.shape[:-1]):
+        out[idx] = _rankdata_reference_row(moved[idx], method)
+    return np.moveaxis(out, -1, axis)
+
+
+def test_rankdata_multiaxis_nan_omit(dev):
+    x_np = np.array(
+        [
+            [3.0, np.nan, 1.0, 2.0, 2.0, np.nan],
+            [np.nan, np.nan, np.nan, np.nan, np.nan, np.nan],
+            [5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
+            [5.0, 5.0, np.nan, 5.0, np.nan, 5.0],
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        ],
+        dtype=np.float32,
+    )
+    x = pahoe.asarray(x_np, device=dev)
+    for method in ("average", "min", "max", "ordinal", "dense"):
+        for axis in (0, 1, -1):
+            got = pahoe.rankdata(x, method=method, axis=axis, nan_policy="omit").to_numpy()
+            np.testing.assert_allclose(
+                got,
+                _rankdata_reference(x_np, method, axis),
+                rtol=1e-6,
+                atol=1e-6,
+                equal_nan=True,
+            )
+        # propagate still propagates NaNs across the whole result
+        prop = pahoe.rankdata(x, method=method, axis=1, nan_policy="propagate").to_numpy()
+        assert np.isnan(prop).all()
+
+    x3_np = np.stack([x_np[:, :4], x_np[::-1, :4]], axis=0)
+    x3 = pahoe.asarray(x3_np, device=dev)
+    for method in ("average", "ordinal", "dense"):
+        for axis in (0, 1, 2, -1):
+            got = pahoe.rankdata(x3, method=method, axis=axis, nan_policy="omit").to_numpy()
+            np.testing.assert_allclose(
+                got,
+                _rankdata_reference(x3_np, method, axis),
+                rtol=1e-6,
+                atol=1e-6,
+                equal_nan=True,
+            )
+
+    no_nan_np = np.arange(24, dtype=np.float32).reshape(4, 6)[:, ::-1]
+    no_nan = pahoe.asarray(no_nan_np, device=dev)
+    np.testing.assert_allclose(
+        pahoe.rankdata(no_nan, method="dense", axis=1, nan_policy="omit").to_numpy(),
+        _rankdata_reference(no_nan_np, "dense", 1),
+    )
+
+    # Exercise the >1024-element radix-sort path with per-row NaNs.
+    rng = np.random.default_rng(315)
+    big_np = rng.integers(0, 7, size=(2, 1300)).astype(np.float32)
+    big_np[0, ::9] = np.nan
+    big_np[1, 5::13] = np.nan
+    big = pahoe.asarray(big_np, device=dev)
+    for method in ("average", "dense"):
+        got = pahoe.rankdata(big, method=method, axis=1, nan_policy="omit").to_numpy()
+        np.testing.assert_allclose(
+            got,
+            _rankdata_reference(big_np, method, 1),
+            rtol=1e-5,
+            atol=1e-5,
+            equal_nan=True,
+        )
+
+
 def test_array_api_namespace_sort_scan(dev):
     rng = np.random.default_rng(312)
     x_np = rng.normal(size=(3, 5)).astype(np.float32)

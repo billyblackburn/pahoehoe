@@ -16,10 +16,10 @@ struct OpsPC {
     uint use_counts;
     uint weighted;
     uint bins;
+    uint omit_nan;
     float q;
     float lo;
     float hi;
-    float pad1;
 };
 
 [[vk::push_constant]]
@@ -123,13 +123,15 @@ void scatter_u32(uint3 tid : SV_DispatchThreadID) {
     }
 }
 
-// 1 at group starts (i == 0 or key[i] != key[i-1]), else 0.
+// 1 at group starts (row start or key[i] != key[i-1]), else 0.
+// pc.row_len == 0 treats the whole buffer as one row.
 [shader("compute")]
 [numthreads(OPS_WG, 1, 1)]
 void adjacent_flags(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
     if (i < pc.n) {
-        Out[i] = (i == 0u || In0[i] != In0[i - 1u]) ? 1u : 0u;
+        uint row_start = (pc.row_len != 0u) ? (i % pc.row_len) : i;
+        Out[i] = (row_start == 0u || In0[i] != In0[i - 1u]) ? 1u : 0u;
     }
 }
 
@@ -189,6 +191,9 @@ void rank_assign(uint3 tid : SV_DispatchThreadID) {
     if (pos >= valid) return;
     uint base = row * pc.row_len;
     uint key = In0[base + pos];
+    // NaNs map to the canonical high key and sort after every finite/inf value.
+    // For nan_policy="omit", leave those output slots as NaN (pre-filled by the host).
+    if (pc.omit_nan != 0u && key == 0xFFC00000u) return;
     uint lo = 0u;
     uint hi = valid;
     while (lo < hi) {

@@ -2981,12 +2981,13 @@ def _pack_ops_pc(
     use_counts: int = 0,
     weighted: int = 0,
     bins: int = 0,
+    omit_nan: int = 0,
     q: float = 0.0,
     lo: float = 0.0,
     hi: float = 0.0,
 ) -> bytes:
     return struct.pack(
-        "<8I4f",
+        "<9I3f",
         int(n),
         int(rows),
         int(row_len),
@@ -2995,10 +2996,10 @@ def _pack_ops_pc(
         int(use_counts),
         int(weighted),
         int(bins),
+        int(omit_nan),
         float(q),
         float(lo),
         float(hi),
-        0.0,
     )
 
 
@@ -3842,19 +3843,17 @@ def rankdata(
     dev = x.device
     n_total = x.size
     if axis is None:
-        if x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0 and nan_policy == "propagate":
-            return full((n_total,), math.nan, dtype=float32, device=dev)
         rows, L = 1, n_total
         x2 = x.reshape((rows, L)) if L > 0 else x.reshape((1, 0))
         restore_perm = None
         permuted_shape = (L,)
         out_shape = (L,)
         has_nan = x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0
-        nan_count = int(count_nonzero(isnan(x)).to_numpy()) if has_nan else 0
+        if has_nan and nan_policy == "propagate":
+            return full((n_total,), math.nan, dtype=float32, device=dev)
     else:
         ax = _normalize_axis(axis, x.ndim)
         has_nan = x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0
-        nan_count = int(count_nonzero(isnan(x)).to_numpy()) if has_nan else 0
         if has_nan and nan_policy == "propagate":
             return full(x.shape, math.nan, dtype=float32, device=dev)
         L = x.shape[ax]
@@ -3877,11 +3876,6 @@ def rankdata(
             return Array(_alloc_out(dev, (0,), float32), (0,), dtype=float32)
         return Array(_alloc_out(dev, x.shape, float32), x.shape, dtype=float32)
 
-    valid_len = L
-    if has_nan and nan_policy == "omit":
-        if rows != 1:
-            raise NotImplementedError("rankdata nan_policy='omit' with multi-row axis is not supported")
-        valid_len = L - nan_count
     if rows == 0 or L == 0:
         if axis is None:
             return Array(_alloc_out(dev, (0,), float32), (0,), dtype=float32)
@@ -3894,7 +3888,14 @@ def rankdata(
     mapped = dev.buffer((n_all,), np.uint32)
     _ops_dispatch(dev, "map_keys", [keymap], [sorted_vals.buffer, None, None, mapped], n_all, _pack_ops_pc(n=n_all))
     flags_buf = _alloc_out(dev, (rows, L), int32)
-    _ops_dispatch(dev, "adjacent_flags", [], [mapped, None, None, flags_buf], n_all, _pack_ops_pc(n=n_all))
+    _ops_dispatch(
+        dev,
+        "adjacent_flags",
+        [],
+        [mapped, None, None, flags_buf],
+        n_all,
+        _pack_ops_pc(n=n_all, row_len=L),
+    )
     flags = Array(flags_buf, (rows, L), dtype=int32)
     dense_buf: Optional[Buffer] = None
     if _RANK_METHODS[method] == 4:
@@ -3905,13 +3906,20 @@ def rankdata(
         out_buf = out.buffer
     else:
         out_buf = _alloc_out(dev, (rows, L), float32)
+    omit_nan = 1 if nan_policy == "omit" and x.dtype == float32 else 0
     _ops_dispatch(
         dev,
         "rank_assign",
         [],
         [mapped, sorted_idx.buffer, dense_buf, out_buf],
         n_all,
-        _pack_ops_pc(n=valid_len, rows=rows, row_len=L, method=_RANK_METHODS[method]),
+        _pack_ops_pc(
+            n=L,
+            rows=rows,
+            row_len=L,
+            method=_RANK_METHODS[method],
+            omit_nan=omit_nan,
+        ),
     )
     res = Array(out_buf, (rows, L), dtype=float32)
     if axis is None:
