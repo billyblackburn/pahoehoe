@@ -2510,6 +2510,7 @@ def full_like(x: Array, fill_value: object, *, dtype: object = None, device: Opt
 _SCAN_TILE = 1024
 _SCAN_OPS = {
     float32: {"add": "AddF32", "mul": "MulF32", "max": "MaxF32", "min": "MinF32"},
+    float64: {"add": "AddF64", "mul": "MulF64", "max": "MaxF64", "min": "MinF64"},
     int32: {"add": "AddI32", "mul": "MulI32", "max": "MaxI32", "min": "MinI32"},
     bool_: {"max": "MaxBool", "min": "MinBool"},
 }
@@ -2534,23 +2535,47 @@ def _scan_buffer(
     ntiles = (length + _SCAN_TILE - 1) // _SCAN_TILE
     n_elem = outer * length * inner
     out_dtype = np.dtype(out_dtype)
+    is_f64 = out_dtype == float64
+    shader = "array/scan_f64.slang" if is_f64 else "array/scan.slang"
+    bt_dtype = float64 if is_f64 else np.uint32
     out_buf = dev.buffer((builtins.max(1, n_elem),), out_dtype)
-    bt_buf = dev.buffer((builtins.max(1, outer * ntiles * inner),), np.uint32)
+    bt_buf = dev.buffer((builtins.max(1, outer * ntiles * inner),), bt_dtype)
     push = struct.pack("<4I", outer, length, inner, ntiles)
     grid = (outer * inner * ntiles, 1, 1)
-    kern = dev.cached_specialized_kernel(
-        "array/scan.slang", entry="scan_tile", specialize=[op_name], optimize="high"
-    )
+    kern = dev.cached_specialized_kernel(shader, entry="scan_tile", specialize=[op_name], optimize="high")
     kern.dispatch([in_buf, out_buf, bt_buf], grid, push=push)
     if ntiles == 1:
         return out_buf
-    bt_scanned = _scan_buffer(dev, bt_buf, outer, ntiles, inner, op_name, np.uint32)
+    bt_scanned = _scan_buffer(dev, bt_buf, outer, ntiles, inner, op_name, bt_dtype)
     final_buf = dev.buffer((builtins.max(1, n_elem),), out_dtype)
     apply_kern = dev.cached_specialized_kernel(
-        "array/scan.slang", entry="scan_apply_offset", specialize=[op_name], optimize="high"
+        shader, entry="scan_apply_offset", specialize=[op_name], optimize="high"
     )
     apply_kern.dispatch([out_buf, final_buf, bt_scanned], grid, push=push)
     return final_buf
+
+
+def _scan_insert_initial_f64(
+    dev: Device,
+    src_buf: Buffer,
+    out_shape: Tuple[int, ...],
+    outer: int,
+    length: int,
+    inner: int,
+    op_name: str,
+) -> Array:
+    total = _prod(out_shape)
+    out_buf = _alloc_out(dev, out_shape, float64)
+    if total > 0:
+        kern = dev.cached_specialized_kernel(
+            "array/scan_f64.slang", entry="scan_insert_initial", specialize=[op_name], optimize="high"
+        )
+        kern.dispatch(
+            [src_buf, out_buf, dev._dummy_buffer()],
+            ((total + 255) // 256, 1, 1),
+            push=struct.pack("<4I", outer, length, inner, 0),
+        )
+    return Array(out_buf, out_shape, dtype=float64)
 
 
 def _scan_impl(
@@ -2570,7 +2595,9 @@ def _scan_impl(
         raise NotImplementedError(f"scan {op!r} is not implemented for dtype {x.dtype}")
     op_name = _scan_op_name(x.dtype, op)
     if _is_64bit_dtype(x.dtype) or _is_64bit_dtype(out_dtype):
-        raise NotImplementedError(f"scan {op!r} is not implemented for dtype {out_dtype}")
+        if x.dtype != float64 or out_dtype != float64:
+            raise NotImplementedError(f"scan {op!r} is not implemented for dtype {out_dtype}")
+        _require_float64(dev, f"scan {op!r} for float64")
 
     if axis is None:
         n = x.size
@@ -2580,7 +2607,11 @@ def _scan_impl(
             raw = _scan_buffer(dev, x.buffer, 1, n, 1, op_name, _storage_dtype(out_dtype))
             res = Array(raw, (n,), dtype=out_dtype)
         if include_initial:
-            res = concat([zeros((1,), dtype=out_dtype, device=dev), res], axis=0)
+            if out_dtype == float64:
+                res = _scan_insert_initial_f64(dev, res.buffer, (n + 1,), 1, n, 1, op_name)
+            else:
+                init = ones((1,), dtype=out_dtype, device=dev) if op == "mul" else zeros((1,), dtype=out_dtype, device=dev)
+                res = concat([init, res], axis=0)
         return res
 
     ax = _normalize_axis(axis, x.ndim)
@@ -2595,9 +2626,19 @@ def _scan_impl(
         raw = _scan_buffer(dev, x.buffer, outer, length, inner, op_name, _storage_dtype(out_dtype))
         res = Array(raw, x.shape, dtype=out_dtype)
     if include_initial:
-        init_shape = list(x.shape)
-        init_shape[ax] = 1
-        res = concat([zeros(tuple(init_shape), dtype=out_dtype, device=dev), res], axis=ax)
+        new_shape = list(x.shape)
+        new_shape[ax] = length + 1
+        if out_dtype == float64:
+            res = _scan_insert_initial_f64(dev, res.buffer, tuple(new_shape), outer, length, inner, op_name)
+        else:
+            init_shape = list(x.shape)
+            init_shape[ax] = 1
+            init = (
+                ones(tuple(init_shape), dtype=out_dtype, device=dev)
+                if op == "mul"
+                else zeros(tuple(init_shape), dtype=out_dtype, device=dev)
+            )
+            res = concat([init, res], axis=ax)
     return res
 
 
@@ -2614,10 +2655,10 @@ def cumsum(
         if out_dt != x.dtype:
             x = _cast(x, out_dt)
     else:
-        out_dt = float32 if x.dtype == float32 else int32
-    if x.dtype not in (float32, int32, bool_):
+        out_dt = float64 if x.dtype == float64 else (float32 if x.dtype == float32 else int32)
+    if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"cumsum is not implemented for dtype {x.dtype}")
-    if dtype is not None and out_dt not in (float32, int32):
+    if dtype is not None and out_dt not in (float32, int32, float64):
         raise NotImplementedError(f"cumsum dtype {out_dt} is not supported")
     return _scan_impl(x, "add", axis, out_dt, include_initial=include_initial)
 
@@ -2635,10 +2676,10 @@ def cumprod(
         if out_dt != x.dtype:
             x = _cast(x, out_dt)
     else:
-        out_dt = float32 if x.dtype == float32 else int32
-    if x.dtype not in (float32, int32, bool_):
+        out_dt = float64 if x.dtype == float64 else (float32 if x.dtype == float32 else int32)
+    if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"cumprod is not implemented for dtype {x.dtype}")
-    if dtype is not None and out_dt not in (float32, int32):
+    if dtype is not None and out_dt not in (float32, int32, float64):
         raise NotImplementedError(f"cumprod dtype {out_dt} is not supported")
     return _scan_impl(x, "mul", axis, out_dt, include_initial=include_initial)
 
@@ -2657,7 +2698,7 @@ def _cum_extremum(
             x = _cast(x, out_dt)
     else:
         out_dt = x.dtype
-    if x.dtype not in (float32, int32, bool_):
+    if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"cum{op} is not implemented for dtype {x.dtype}")
     return _scan_impl(x, op, axis, out_dt, include_initial=include_initial)
 

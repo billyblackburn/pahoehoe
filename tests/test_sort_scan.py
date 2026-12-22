@@ -109,8 +109,112 @@ def test_cumulative_nep18_and_ufunc_accumulate(dev):
     np.testing.assert_allclose(np.maximum.accumulate(x, axis=1).to_numpy(), np.maximum.accumulate(x_np, axis=1))
     np.testing.assert_allclose(np.minimum.accumulate(x, axis=0).to_numpy(), np.minimum.accumulate(x_np, axis=0))
     np.testing.assert_allclose(np.add.accumulate(x, axis=1).to_numpy(), np.add.accumulate(x_np, axis=1), rtol=1e-4, atol=2e-3)
-    with pytest.raises(NotImplementedError):
-        pahoe.cumsum(pahoe.asarray(np.ones(3, np.float64), dtype=pahoe.float64, device=dev))
+
+
+def test_cumulative_scans_float64(dev):
+    if not dev.info().has_float64:
+        with pytest.raises(RuntimeError, match="shaderFloat64"):
+            pahoe.cumsum(pahoe.asarray(np.ones(3, np.float64), dtype=pahoe.float64, device=dev))
+        return
+    rng = np.random.default_rng(3031)
+    for n in (0, 1, 7, 257, 1024, 1025, 1400):
+        x_np = rng.normal(size=n).astype(np.float64)
+        x = pahoe.asarray(x_np, dtype=pahoe.float64, device=dev)
+        assert pahoe.cumsum(x).dtype == pahoe.float64
+        np.testing.assert_allclose(pahoe.cumsum(x).to_numpy(), np.cumsum(x_np), rtol=1e-11, atol=1e-11)
+        xc_np = np.clip(x_np, -1.05, 1.05)
+        xc = pahoe.asarray(xc_np, dtype=pahoe.float64, device=dev)
+        assert pahoe.cumprod(xc).dtype == pahoe.float64
+        np.testing.assert_allclose(pahoe.cumprod(xc).to_numpy(), np.cumprod(xc_np), rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(
+            pahoe.cummax(x).to_numpy(), np.maximum.accumulate(x_np), rtol=0, atol=0, equal_nan=True
+        )
+        np.testing.assert_allclose(
+            pahoe.cummin(x).to_numpy(), np.minimum.accumulate(x_np), rtol=0, atol=0, equal_nan=True
+        )
+
+    # Multi-axis tiled scans, including >1 tile per row and NaN/inf extremum identities.
+    a_np = rng.normal(size=(3, 1100)).astype(np.float64)
+    a_np[1, 100] = np.nan
+    a_np[2, :] = -np.inf
+    a = pahoe.asarray(a_np, dtype=pahoe.float64, device=dev)
+    for axis in (0, 1, -1, None):
+        ref_axis = axis
+        src = a_np if axis is not None else a_np.ravel()
+        np.testing.assert_allclose(
+            pahoe.cumsum(a, axis=axis).to_numpy(),
+            np.cumsum(src, axis=ref_axis if axis is not None else None),
+            rtol=1e-10,
+            atol=1e-10,
+        )
+        np.testing.assert_allclose(
+            pahoe.cummax(a, axis=axis).to_numpy(),
+            np.maximum.accumulate(src, axis=ref_axis if axis is not None else 0),
+            rtol=0,
+            atol=0,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.cummin(a, axis=axis).to_numpy(),
+            np.minimum.accumulate(src, axis=ref_axis if axis is not None else 0),
+            rtol=0,
+            atol=0,
+            equal_nan=True,
+        )
+
+    # include_initial uses the operation identity (0 add, 1 mul) and works on empty inputs.
+    x_np = rng.normal(size=(3, 5)).astype(np.float64)
+    x = pahoe.asarray(x_np, dtype=pahoe.float64, device=dev)
+    for axis in (0, 1, None):
+        src = x_np if axis is not None else x_np.ravel()
+        np.testing.assert_allclose(
+            pahoe.cumsum(x, axis=axis, include_initial=True).to_numpy(),
+            np.cumulative_sum(src, axis=axis, include_initial=True),
+            rtol=1e-11,
+            atol=1e-11,
+        )
+        np.testing.assert_allclose(
+            pahoe.cumprod(x, axis=axis, include_initial=True).to_numpy(),
+            np.cumulative_prod(src, axis=axis, include_initial=True),
+            rtol=1e-10,
+            atol=1e-10,
+        )
+    empty_np = np.empty((0,), dtype=np.float64)
+    empty = pahoe.asarray(empty_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(
+        pahoe.cumsum(empty, include_initial=True).to_numpy(),
+        np.cumulative_sum(empty_np, include_initial=True),
+    )
+    np.testing.assert_allclose(
+        pahoe.cumprod(empty, include_initial=True).to_numpy(),
+        np.cumulative_prod(empty_np, include_initial=True),
+    )
+    empty_cols = pahoe.asarray(np.empty((2, 0), dtype=np.float64), dtype=pahoe.float64, device=dev)
+    assert pahoe.cumsum(empty_cols, axis=1, include_initial=True).shape == (2, 1)
+    assert pahoe.cumsum(empty_cols, axis=1, include_initial=True).to_numpy().tolist() == [[0.0], [0.0]]
+
+    # NEP-18 / ufunc accumulate and explicit float64 dtype promotion.
+    np.testing.assert_allclose(
+        np.cumsum(x, axis=1).to_numpy(), np.cumsum(x_np, axis=1), rtol=1e-11, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        np.add.accumulate(x, axis=1).to_numpy(), np.add.accumulate(x_np, axis=1), rtol=1e-11, atol=1e-11
+    )
+    xf_np = rng.normal(size=(2, 6)).astype(np.float32)
+    xf = pahoe.asarray(xf_np, device=dev)
+    up = pahoe.cumsum(xf, axis=1, dtype=pahoe.float64)
+    assert up.dtype == pahoe.float64
+    np.testing.assert_allclose(up.to_numpy(), np.cumsum(xf_np, axis=1, dtype=np.float64), rtol=1e-12, atol=1e-12)
+    up_prod = pahoe.cumprod(
+        pahoe.asarray(np.clip(xf_np, -0.9, 0.9), device=dev), axis=1, dtype=pahoe.float64
+    )
+    assert up_prod.dtype == pahoe.float64
+    np.testing.assert_allclose(
+        up_prod.to_numpy(),
+        np.cumprod(np.clip(xf_np, -0.9, 0.9), axis=1, dtype=np.float64),
+        rtol=1e-10,
+        atol=1e-10,
+    )
 
 
 def test_diff_gradient_and_trapezoid(dev):
