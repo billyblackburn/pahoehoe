@@ -2202,6 +2202,28 @@ def where(condition, x, y) -> Array:
     return Array(out_buf, out_shape, dtype=result_dtype)
 
 
+def select(condlist: Sequence[Any], choicelist: Sequence[Any], default: Any = 0) -> Array:
+    """GPU ``np.select``: choose from ``choicelist`` by the first true condition."""
+    conds = list(condlist)
+    choices = list(choicelist)
+    if len(conds) == 0:
+        raise ValueError("select with an empty condition list is not possible")
+    if len(conds) != len(choices):
+        raise ValueError("list of cases must be same length as list of conditions")
+    dev = _peer_device(*conds, *choices, default)
+    cond_arrs = []
+    for cond in conds:
+        c_arr = cond if isinstance(cond, Array) else asarray(cond, device=dev)
+        if c_arr.dtype != bool_:
+            c_arr = astype(c_arr, bool_)
+        cond_arrs.append(c_arr)
+    choice_arrs = [ch if isinstance(ch, Array) else asarray(ch, device=dev) for ch in choices]
+    result = default if isinstance(default, Array) else asarray(default, device=dev)
+    for cond, choice in zip(reversed(cond_arrs), reversed(choice_arrs)):
+        result = where(cond, choice, result)
+    return result
+
+
 def _slice_array(x: Array, key) -> Array:
     if not isinstance(key, tuple):
         key = (key,)
@@ -3204,8 +3226,8 @@ def topk(
     k = int(k)
     if k < 0 or k > L:
         raise ValueError(f"k ({k}) must be between 0 and axis length ({L})")
-    vals = sort(x, axis=ax)
-    idxs = argsort(x, axis=ax)
+    vals, idxs = _sort_axis_core(x, ax, carry_indices=True, want_values=True)
+    assert vals is not None and idxs is not None
     if largest:
         start, stop = L - k, L
     else:
@@ -3218,17 +3240,99 @@ def topk(
     return vals, idxs
 
 
+def isin(
+    element: Any,
+    test_elements: Any,
+    *,
+    assume_unique: builtins.bool = False,
+    invert: builtins.bool = False,
+    kind: Optional[str] = None,
+) -> Array:
+    """GPU ``np.isin``: test whether each element of ``element`` is in ``test_elements``."""
+    del assume_unique, kind
+    dev = _peer_device(element, test_elements)
+    el = _as_gpu(element, device=dev)
+    te = _as_gpu(test_elements, device=dev)
+    if el.dtype not in _KEY_MAPS or te.dtype not in _KEY_MAPS:
+        raise NotImplementedError(f"isin is not implemented for dtype {_promote(el.dtype, te.dtype)}")
+    common = _promote(el.dtype, te.dtype)
+    if common not in (float32, int32, bool_):
+        raise NotImplementedError(f"isin is not implemented for dtype {common}")
+    el = _cast(el, common) if el.dtype != common else el
+    te = _cast(te, common) if te.dtype != common else te
+    out_shape = el.shape
+    if te.size == 0 or el.size == 0:
+        result = zeros(out_shape, dtype=bool_, device=dev)
+    else:
+        sorted_te = unique_values(te)
+        pos = searchsorted(sorted_te, el, side="left")
+        n_sorted = int(sorted_te.size)
+        pos_flat = pos.reshape((el.size,))
+        safe = minimum(pos_flat, n_sorted - 1)
+        gathered_buf = _alloc_out(dev, (el.size,), common)
+        _ops_dispatch(
+            dev,
+            "gather_u32",
+            [],
+            [sorted_te.buffer, safe.buffer, None, gathered_buf],
+            el.size,
+            _pack_ops_pc(n=el.size),
+        )
+        gathered = Array(gathered_buf, (el.size,), dtype=common)
+        result = equal(gathered, el.reshape((el.size,))).reshape(out_shape)
+    return logical_not(result) if invert else result
+
+
+def in1d(
+    ar1: Any,
+    ar2: Any,
+    assume_unique: builtins.bool = False,
+    invert: builtins.bool = False,
+    *,
+    kind: Optional[str] = None,
+) -> Array:
+    """Alias for :func:`isin` matching ``np.in1d``."""
+    return isin(ar1, ar2, assume_unique=assume_unique, invert=invert, kind=kind)
+
+
 def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Array:
     a = _as_gpu(a)
     if a.ndim != 1:
         raise ValueError("searchsorted requires a 1-D sorted array")
     if side not in ("left", "right"):
         raise ValueError("side must be 'left' or 'right'")
-    if sorter is not None:
-        raise NotImplementedError("searchsorted sorter is not supported")
     if a.dtype not in _KEY_MAPS:
         raise NotImplementedError(f"searchsorted is not implemented for dtype {a.dtype}")
     dev = a.device
+    if sorter is not None:
+        if isinstance(sorter, Array):
+            s_arr = sorter
+            if s_arr.device != dev:
+                s_arr = asarray(s_arr.to_numpy(), dtype=int32, device=dev)
+            if s_arr.dtype != int32:
+                raise TypeError("sorter must be an int32 array")
+        else:
+            s_np = np.asarray(sorter)
+            if s_np.ndim != 1:
+                raise ValueError("sorter must be 1-D")
+            if not np.issubdtype(s_np.dtype, np.integer):
+                raise TypeError("sorter must contain integer indices")
+            s_arr = asarray(s_np.astype(np.int32), dtype=int32, device=dev)
+        if s_arr.ndim != 1 or s_arr.size != a.size:
+            raise ValueError("sorter must be 1-D with the same length as a")
+        if a.size > 0:
+            if int(min(s_arr).to_numpy()) < 0 or int(max(s_arr).to_numpy()) >= a.size:
+                raise ValueError("sorter contains out-of-range indices")
+            gathered_buf = _alloc_out(dev, (a.size,), a.dtype)
+            _ops_dispatch(
+                dev,
+                "gather_u32",
+                [],
+                [a.buffer, s_arr.buffer, None, gathered_buf],
+                a.size,
+                _pack_ops_pc(n=a.size),
+            )
+            a = Array(gathered_buf, (a.size,), dtype=a.dtype)
     key = _key_map_name(a.dtype, equality=True)
     scalar_in = not isinstance(v, Array) and np.ndim(v) == 0
     v_arr = asarray(v, dtype=a.dtype, device=dev) if not isinstance(v, Array) or v.dtype != a.dtype else v
@@ -4368,6 +4472,22 @@ def _np_digitize(x, bins, right=False):
     return digitize(x, bins, right=right)
 
 
+@_implements(np.select)
+def _np_select(condlist, choicelist, default=0):
+    return select(condlist, choicelist, default=default)
+
+
+@_implements(np.isin)
+def _np_isin(element, test_elements, assume_unique=False, invert=False, *, kind=None):
+    return isin(element, test_elements, assume_unique=assume_unique, invert=invert, kind=kind)
+
+
+if hasattr(np, "in1d"):
+    @_implements(np.in1d)
+    def _np_in1d(ar1, ar2, assume_unique=False, invert=False):
+        return in1d(ar1, ar2, assume_unique=assume_unique, invert=invert)
+
+
 def _register_fft_nep18() -> None:
     def _make_fft_handler(name: str):
         def handler(*args, **kwargs):
@@ -4611,6 +4731,9 @@ array_api = _ArrayNamespace(
     argmin=argmin,
     count_nonzero=count_nonzero,
     where=where,
+    select=select,
+    isin=isin,
+    in1d=in1d,
     isclose=isclose,
     allclose=allclose,
     array_equal=array_equal,

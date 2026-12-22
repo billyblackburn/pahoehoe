@@ -340,8 +340,6 @@ def test_searchsorted_and_digitize(dev):
         pahoe.searchsorted(a, q, side="middle")
     with pytest.raises(ValueError):
         pahoe.searchsorted(pahoe.asarray(np.ones((2, 2), np.float32), device=dev), q)
-    with pytest.raises(NotImplementedError):
-        pahoe.searchsorted(a, q, sorter=pahoe.asarray(np.arange(a.size, dtype=np.int32), device=dev))
 
     bins_np = np.array([0.0, 1.0, 2.0], np.float32)
     bins = pahoe.asarray(bins_np, device=dev)
@@ -683,3 +681,112 @@ def test_array_api_namespace_sort_scan(dev):
     rv, ri, rinv, rc = np.unique(uniq_np, return_index=True, return_inverse=True, return_counts=True)
     np.testing.assert_array_equal(ua.indices.to_numpy(), ri)
     np.testing.assert_array_equal(ua.counts.to_numpy(), rc)
+
+
+def test_searchsorted_sorter(dev):
+    rng = np.random.default_rng(313)
+    for dtype in (np.float32, np.int32):
+        if dtype == np.float32:
+            sorted_np = np.sort(rng.normal(size=37).astype(np.float32))
+        else:
+            sorted_np = np.sort(rng.integers(-50, 50, size=37, dtype=np.int32))
+        perm = rng.permutation(sorted_np.size).astype(np.int32)
+        shuffled = np.empty_like(sorted_np)
+        shuffled[perm] = sorted_np
+        a = pahoe.asarray(shuffled, device=dev)
+        sorter = pahoe.asarray(perm, device=dev)
+        if dtype == np.float32:
+            q_np = rng.normal(size=(3, 4)).astype(np.float32)
+        else:
+            q_np = rng.integers(-60, 60, size=(3, 4), dtype=np.int32)
+        q = pahoe.asarray(q_np, device=dev)
+        for side in ("left", "right"):
+            np.testing.assert_array_equal(
+                pahoe.searchsorted(a, q, side=side, sorter=sorter).to_numpy(),
+                np.searchsorted(sorted_np, q_np, side=side),
+            )
+            np.testing.assert_array_equal(
+                np.searchsorted(a, q, side=side, sorter=sorter).to_numpy(),
+                np.searchsorted(shuffled, q_np, side=side, sorter=perm),
+            )
+        # Python/NumPy sorter input and scalar query
+        scalar_q = pahoe.searchsorted(a, sorted_np[5], sorter=perm.tolist())
+        assert scalar_q.shape == ()
+        assert int(scalar_q.to_numpy()) == 5
+
+    a = pahoe.asarray(np.array([10.0, 20.0, 30.0], np.float32), device=dev)
+    q = pahoe.asarray(np.array([5.0, 10.0, 35.0], np.float32), device=dev)
+    with pytest.raises(ValueError):
+        pahoe.searchsorted(a, q, sorter=pahoe.asarray(np.array([0, 1], np.int32), device=dev))
+    with pytest.raises(ValueError):
+        pahoe.searchsorted(a, q, sorter=np.array([0, 1, 3], np.int32))
+    with pytest.raises(ValueError):
+        pahoe.searchsorted(a, q, sorter=np.array([0, 1, -1], np.int32))
+    with pytest.raises(TypeError):
+        pahoe.searchsorted(a, q, sorter=np.array([0.0, 1.0, 2.0], np.float32))
+    with pytest.raises(TypeError):
+        pahoe.searchsorted(a, q, sorter=pahoe.asarray(np.array([0, 1, 2], np.float32), device=dev))
+
+
+def test_select_and_isin(dev):
+    rng = np.random.default_rng(314)
+    x_np = rng.normal(size=(3, 5)).astype(np.float32)
+    conds_np = [x_np < -0.5, x_np > 0.5]
+    conds = [pahoe.asarray(c, device=dev) for c in conds_np]
+    choices_np = [np.full_like(x_np, -1.0), np.full_like(x_np, 0.5)]
+    choices = [pahoe.asarray(c, device=dev) for c in choices_np]
+    default = pahoe.asarray(np.float32(0.25), device=dev)
+    np.testing.assert_allclose(
+        pahoe.select(conds, choices, default=default).to_numpy(),
+        np.select(conds_np, choices_np, default=np.float32(0.25)),
+    )
+    np.testing.assert_allclose(
+        np.select(conds, choices, default=default).to_numpy(),
+        np.select(conds_np, choices_np, default=np.float32(0.25)),
+    )
+    # Scalar choices/default, broadcasting conditions, priority ordering, int promotion
+    idx = pahoe.asarray(np.arange(6, dtype=np.int32).reshape(2, 3), device=dev)
+    np.testing.assert_array_equal(
+        pahoe.select([idx < 2, idx < 4], [10, 20], default=-1).to_numpy(),
+        np.select([np.arange(6).reshape(2, 3) < 2, np.arange(6).reshape(2, 3) < 4], [10, 20], default=-1),
+    )
+    np.testing.assert_array_equal(
+        pahoe.select([x_np > 0, x_np > 1], [1, 2], default=0).to_numpy(),
+        np.select([x_np > 0, x_np > 1], [1, 2], default=0),
+    )
+    with pytest.raises(ValueError):
+        pahoe.select([], [])
+    with pytest.raises(ValueError):
+        pahoe.select([conds[0]], [])
+
+    for dtype in (np.float32, np.int32):
+        if dtype == np.float32:
+            el_np = np.array([-0.0, 0.0, 1.0, 2.5, np.nan, -3.0], np.float32)
+            te_np = np.array([0.0, 2.5, 4.0, np.nan], np.float32)
+        else:
+            el_np = rng.integers(-10, 11, size=(3, 4), dtype=np.int32)
+            te_np = rng.integers(-10, 11, size=15, dtype=np.int32)
+        el = pahoe.asarray(el_np, device=dev)
+        te = pahoe.asarray(te_np, device=dev)
+        for invert in (False, True):
+            got = pahoe.isin(el, te, invert=invert).to_numpy()
+            ref = np.isin(el_np, te_np, invert=invert)
+            np.testing.assert_array_equal(got, ref)
+            np.testing.assert_array_equal(
+                np.isin(el, te, invert=invert).to_numpy(), ref
+            )
+            np.testing.assert_array_equal(
+                pahoe.in1d(el, te, invert=invert).to_numpy(), np.isin(el_np, te_np, invert=invert)
+            )
+        assert pahoe.isin(el, te).dtype == pahoe.bool_
+
+    # Empty test set, scalar element, mixed int/float promotion
+    empty = pahoe.asarray(np.empty((0,), np.float32), device=dev)
+    xq = pahoe.asarray(np.array([1.0, 2.0], np.float32), device=dev)
+    assert pahoe.isin(xq, empty).to_numpy().tolist() == [False, False]
+    assert pahoe.isin(xq, empty, invert=True).to_numpy().tolist() == [True, True]
+    assert bool(pahoe.isin(np.float32(2.0), xq).to_numpy()) is True
+    assert bool(pahoe.isin(np.float32(3.0), xq).to_numpy()) is False
+    mixed_el = pahoe.asarray(np.array([1, 2, 3], np.int32), device=dev)
+    mixed_te = pahoe.asarray(np.array([2.0, 4.0], np.float32), device=dev)
+    np.testing.assert_array_equal(pahoe.isin(mixed_el, mixed_te).to_numpy(), np.array([False, True, False]))
