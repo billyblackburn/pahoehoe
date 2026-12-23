@@ -2290,6 +2290,11 @@ def _slice_array(x: Array, key) -> Array:
                 p1=st4[0], p2=st4[1], p3=st4[2], k0=st4[3],
                 v0=oshp4, v1=istr4, v2=step4,
             )
+        elif x.dtype == float64:
+            _require_float64(dev, "float64 slicing")
+            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_slice_4d", num_buffers=4, push_bytes=80)
+            push = struct.pack("<4I4I4I4I4i", n, 0, 0, 0, *oshp4, *istr4, *st4, *step4)
+            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         elif _is_64bit_dtype(x.dtype):
             raise NotImplementedError(f"slicing is not implemented for dtype {x.dtype}")
         else:
@@ -2994,6 +2999,8 @@ def cumulative_trapezoid(
 
 _KEY_MAPS = {float32: "KeyF32", int32: "KeyI32", bool_: "KeyBool"}
 _KEY_MAPS_EQ = {float32: "KeyF32Eq", int32: "KeyI32", bool_: "KeyBool"}
+_KEY_MAPS_64 = {float64: "KeyF64"}
+_KEY_MAPS_EQ_64 = {float64: "KeyF64Eq"}
 _QUANTILE_METHODS = {"linear": 0, "lower": 1, "higher": 2, "midpoint": 3, "nearest": 4}
 _RANK_METHODS = {"average": 0, "min": 1, "max": 2, "ordinal": 3, "dense": 4}
 
@@ -3005,6 +3012,8 @@ UniqueAllResult = collections.namedtuple(
 
 
 def _key_map_name(dtype: np.dtype, *, equality: builtins.bool = False) -> str:
+    if dtype == float64:
+        return "KeyF64Eq" if equality else "KeyF64"
     table = _KEY_MAPS_EQ if equality else _KEY_MAPS
     name = table.get(dtype)
     if name is None:
@@ -3065,6 +3074,26 @@ def _ops_dispatch(
     kern.dispatch(full[:4], grid, push=pc)
 
 
+def _ops_dispatch_64(
+    dev: Device,
+    entry: str,
+    bufs: Sequence[Optional[Buffer]],
+    threads: int,
+    pc: bytes,
+) -> None:
+    if threads <= 0:
+        return
+    dummy = dev._dummy_buffer()
+    full = [b if b is not None else dummy for b in bufs]
+    while len(full) < 4:
+        full.append(dummy)
+    kern = dev.cached_specialized_kernel(
+        "array/sort_ops_f64.slang", entry=entry, specialize=(), optimize="high"
+    )
+    grid = ((int(threads) + 255) // 256, 1, 1)
+    kern.dispatch(full[:4], grid, push=pc)
+
+
 def _sort_2d(
     x2: Array,
     *,
@@ -3076,6 +3105,9 @@ def _sort_2d(
     dev = x2.device
     rows, L = (int(x2.shape[0]), int(x2.shape[1])) if x2.ndim == 2 else (1, x2.size)
     total = rows * L
+    is_f64 = x2.dtype == float64
+    if is_f64:
+        _require_float64(dev, "float64 sort")
     key = _key_map_name(x2.dtype, equality=equality_keys)
     if total == 0:
         vals = Array(_alloc_out(dev, x2.shape, x2.dtype), x2.shape, dtype=x2.dtype) if want_values else None
@@ -3086,8 +3118,9 @@ def _sort_2d(
         dummy = dev._dummy_buffer()
         keys_out_buf = _alloc_out(dev, x2.shape, x2.dtype)
         vals_out_buf = _alloc_out(dev, x2.shape, int32) if carry_indices else dummy
+        bitonic_shader = "array/sort_bitonic_f64.slang" if is_f64 else "array/sort_bitonic.slang"
         kern = dev.cached_specialized_kernel(
-            "array/sort_bitonic.slang",
+            bitonic_shader,
             entry="bitonic_rows",
             specialize=[key, "1" if carry_indices else "0"],
             optimize="high",
@@ -3099,6 +3132,65 @@ def _sort_2d(
         )
         vals = Array(keys_out_buf, x2.shape, dtype=x2.dtype) if want_values else None
         idxs = Array(vals_out_buf, x2.shape, dtype=int32) if carry_indices else None
+        return vals, idxs
+
+    if is_f64:
+        dummy = dev._dummy_buffer()
+        k0 = dev.buffer((total,), np.float64)
+        k1 = dev.buffer((total,), np.float64)
+        map_kern = dev.cached_specialized_kernel(
+            "array/sort_f64.slang", entry="map_keys_f64", specialize=[key], optimize="high"
+        )
+        map_kern.dispatch(
+            [x2.buffer, dummy, dummy, k0, dummy],
+            ((total + 255) // 256, 1, 1),
+            push=struct.pack("<4I", total, 0, 0, 0),
+        )
+        if carry_indices:
+            v0 = dev.buffer((total,), np.int32)
+            v1 = dev.buffer((total,), np.int32)
+            _ops_dispatch(
+                dev, "init_iota", [], [None, None, None, v0], total, _pack_ops_pc(n=total, row_len=L)
+            )
+        else:
+            v0 = v1 = dummy
+
+        blocks = (L + 255) // 256
+        total_blocks = rows * blocks
+        hist_kern = dev.cached_specialized_kernel(
+            "array/sort_radix_f64_hist.slang", entry="radix_hist", specialize=(), optimize="high"
+        )
+        scatter_kern = dev.cached_specialized_kernel(
+            "array/sort_f64.slang",
+            entry="radix_scatter",
+            specialize=[key, "1" if carry_indices else "0"],
+            optimize="high",
+        )
+        cur_k, nxt_k = k0, k1
+        cur_v, nxt_v = v0, v1
+        keep: list[Any] = []
+        for p in range(16):
+            shift = p * 4
+            hist = dev.buffer((total_blocks * 16,), np.uint32)
+            hist_kern.dispatch(
+                [cur_k, dummy, dummy, hist, dummy],
+                (total_blocks, 1, 1),
+                push=struct.pack("<4I", L, blocks, shift, 0),
+            )
+            prefix = _scan_buffer(dev, hist, rows, blocks, 16, "AddI32", np.uint32)
+            unmap = 1 if p == 15 else 0
+            scatter_kern.dispatch(
+                [cur_k, cur_v, prefix, nxt_k, nxt_v],
+                (total_blocks, 1, 1),
+                push=struct.pack("<4I", L, blocks, shift, unmap),
+            )
+            keep.extend((hist, prefix))
+            cur_k, nxt_k = nxt_k, cur_k
+            if carry_indices:
+                cur_v, nxt_v = nxt_v, cur_v
+
+        vals = Array(cur_k, x2.shape, dtype=x2.dtype) if want_values else None
+        idxs = Array(cur_v, x2.shape, dtype=int32) if carry_indices else None
         return vals, idxs
 
     dummy = dev._dummy_buffer()
@@ -3158,8 +3250,10 @@ def _sort_axis_core(
     x: Array, axis: Optional[int], *, carry_indices: builtins.bool, want_values: builtins.bool = True
 ) -> Tuple[Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
-    if x.dtype not in _KEY_MAPS:
+    if x.dtype not in _KEY_MAPS and x.dtype != float64:
         raise NotImplementedError(f"sorting is not implemented for dtype {x.dtype}")
+    if x.dtype == float64:
+        _require_float64(x.device, "float64 sort")
     if axis is None:
         if x.size == 0:
             vals = Array(_alloc_out(x.device, (0,), x.dtype), (0,), dtype=x.dtype) if want_values else None
@@ -3587,8 +3681,12 @@ def _quantile_impl(
     empty_raises: builtins.bool = False,
 ) -> Array:
     x = _as_gpu(a)
-    if x.dtype not in (float32, int32, bool_):
+    dev = x.device
+    if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"quantile is not implemented for dtype {x.dtype}")
+    is_f64 = x.dtype == float64
+    if is_f64:
+        _require_float64(dev, "float64 quantile")
     if method not in _QUANTILE_METHODS:
         raise NotImplementedError(f"quantile method {method!r} is not supported")
     q_raw = np.asarray(q)
@@ -3597,19 +3695,19 @@ def _quantile_impl(
     q_vals = q_raw.astype(np.float64) * float(scale_q)
     if np.any(q_vals < 0.0) or np.any(q_vals > 1.0):
         raise ValueError("Quantiles must be in the range [0, 1]" if scale_q == 1.0 else "Percentiles must be in [0, 100]")
-    dev = x.device
+    out_dtype = float64 if is_f64 else float32
     rows_of, axes, R, L, reduced_shape, kept_shape, perm = _axis_rows_setup(x, axis)
     scalar_shape = kept_shape if keepdims else reduced_shape
     if R == 0:
         out_shape = tuple(q_vals.shape) + scalar_shape if q_vals.ndim > 0 else scalar_shape
-        return zeros(out_shape, dtype=float32, device=dev)
+        return zeros(out_shape, dtype=out_dtype, device=dev)
     if L == 0:
         if empty_raises:
             raise IndexError("index -1 is out of bounds for axis with size 0")
         out_shape = tuple(q_vals.shape) + scalar_shape if q_vals.ndim > 0 else scalar_shape
-        return full(out_shape, math.nan, dtype=float32, device=dev)
+        return full(out_shape, math.nan, dtype=out_dtype, device=dev)
 
-    x_float = x if x.dtype == float32 else _cast(x, float32)
+    x_float = x if x.dtype in (float32, float64) else _cast(x, float32)
     rows_float = rows_of(x_float)
     sorted_rows, _ = _sort_2d(rows_float, carry_indices=False, want_values=True)
     assert sorted_rows is not None
@@ -3632,9 +3730,50 @@ def _quantile_impl(
 
     method_code = _QUANTILE_METHODS[method]
 
+    if is_f64:
+        def dispatch_f64(qv: float, out_buf: Buffer, out_offset: int) -> None:
+            pc = struct.pack(
+                "<6Id",
+                R,
+                L,
+                method_code,
+                1 if nan_aware else 0,
+                out_offset,
+                0,
+                float(qv),
+            )
+            _ops_dispatch_64(
+                dev,
+                "quantile_rows_f64",
+                [sorted_rows.buffer, None, None, out_buf],
+                R,
+                pc,
+            )
+
+        if q_vals.ndim == 0:
+            qv = float(q_vals.reshape(()))
+            if np.isnan(qv):
+                return full(scalar_shape, math.nan, dtype=float64, device=dev)
+            out_buf = _alloc_out(dev, (R,), float64)
+            dispatch_f64(qv, out_buf, 0)
+            return Array(out_buf, (R,), dtype=float64).reshape(scalar_shape)
+        flat_q = q_vals.reshape(-1)
+        out_shape = tuple(q_vals.shape) + scalar_shape
+        if flat_q.size == 0:
+            return zeros(out_shape, dtype=float64, device=dev)
+        if np.any(np.isnan(flat_q)):
+            out_arr = full(out_shape, math.nan, dtype=float64, device=dev)
+            out_buf = out_arr.buffer
+        else:
+            out_buf = _alloc_out(dev, out_shape, float64)
+        for qi, qv in enumerate(flat_q):
+            if not np.isnan(qv):
+                dispatch_f64(float(qv), out_buf, qi * R)
+        return Array(out_buf, out_shape, dtype=float64)
+
     def run_scalar(qv: float) -> Array:
         if np.isnan(qv):
-            return full(scalar_shape, math.nan, dtype=float32, device=dev)
+            return full(scalar_shape, math.nan, dtype=out_dtype, device=dev)
         out_buf = _alloc_out(dev, (R,), float32)
         _ops_dispatch(
             dev,
@@ -3644,7 +3783,7 @@ def _quantile_impl(
             R,
             _pack_ops_pc(rows=R, row_len=L, method=method_code, use_counts=use_counts, q=float(qv)),
         )
-        res = Array(out_buf, (R,), dtype=float32)
+        res = Array(out_buf, (R,), dtype=out_dtype)
         return res.reshape(scalar_shape)
 
     if q_vals.ndim == 0:
@@ -3652,7 +3791,7 @@ def _quantile_impl(
     flat_q = q_vals.reshape(-1)
     if flat_q.size == 0:
         out_shape = tuple(q_vals.shape) + scalar_shape
-        return zeros(out_shape, dtype=float32, device=dev)
+        return zeros(out_shape, dtype=out_dtype, device=dev)
     parts = [expand_dims(run_scalar(float(v)), 0) for v in flat_q]
     stacked = concat(parts, axis=0) if len(parts) > 1 else parts[0]
     return stacked.reshape(tuple(q_vals.shape) + scalar_shape)

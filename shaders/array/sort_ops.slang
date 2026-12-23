@@ -256,7 +256,17 @@ void quantile_rows(uint3 tid : SV_DispatchThreadID) {
     } else if (pc.method == 3u) {
         val = 0.5f * (x0 + x1);
     } else {
-        uint near_idx = uint(floor(vp + 0.5f));
+        // NumPy's nearest method rounds half-way cases to the nearest even index.
+        float base_idx = floor(vp);
+        float frac_idx = vp - base_idx;
+        uint near_idx;
+        if (frac_idx < 0.5f) {
+            near_idx = uint(base_idx);
+        } else if (frac_idx > 0.5f) {
+            near_idx = uint(base_idx + 1.0f);
+        } else {
+            near_idx = ((uint(base_idx) & 1u) == 0u) ? uint(base_idx) : uint(base_idx + 1u);
+        }
         if (near_idx >= n) near_idx = n - 1u;
         val = asfloat(In0[base + near_idx]);
     }

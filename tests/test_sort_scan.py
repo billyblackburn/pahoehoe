@@ -575,6 +575,179 @@ def test_quantile_median_methods_axes_and_nep18(dev):
     np.testing.assert_allclose(pahoe.percentile(int_arr, 25).to_numpy(), np.percentile(int_np, 25))
 
 
+def test_sort_argsort_float64(dev):
+    if not dev.info().has_float64:
+        with pytest.raises(RuntimeError, match="shaderFloat64"):
+            pahoe.asarray(np.ones(3, np.float64), dtype=pahoe.float64, device=dev)
+        return
+    rng = np.random.default_rng(3081)
+    for shape, axis in (
+        ((17,), None),
+        ((4, 9), 0),
+        ((4, 9), 1),
+        ((4, 9), None),
+        ((2, 3, 5), 1),
+        ((2, 1300), 1),
+    ):
+        # Small integer values produce ties without signed-zero ambiguity.
+        a_np = rng.integers(-3, 4, size=shape).astype(np.float64)
+        x = pahoe.asarray(a_np, dtype=pahoe.float64, device=dev)
+        vals = pahoe.sort(x, axis=axis)
+        assert vals.dtype == pahoe.float64
+        ref_vals = np.sort(a_np, axis=axis, kind="stable")
+        np.testing.assert_array_equal(vals.to_numpy(), ref_vals)
+        idxs = pahoe.argsort(x, axis=axis)
+        assert idxs.dtype == pahoe.int32
+        np.testing.assert_array_equal(idxs.to_numpy(), np.argsort(a_np, axis=axis, kind="stable"))
+        desc = pahoe.sort(x, axis=axis, descending=True)
+        ref_desc = ref_vals[::-1] if axis is None else np.flip(ref_vals, axis=_norm_axis_for_test(axis, len(shape)))
+        np.testing.assert_array_equal(desc.to_numpy(), ref_desc)
+        idx_desc = pahoe.argsort(x, axis=axis, descending=True)
+        ref_idx_desc = idxs.to_numpy()[::-1] if axis is None else np.flip(idxs.to_numpy(), axis=_norm_axis_for_test(axis, len(shape)))
+        np.testing.assert_array_equal(idx_desc.to_numpy(), ref_idx_desc)
+
+    # NaN ordering, signed zero preservation, and NEP-18 sort dispatch.
+    special_np = np.array([3.0, np.nan, -np.inf, np.inf, -0.0, 0.0, 2.0, np.nan], dtype=np.float64)
+    special = pahoe.asarray(special_np, dtype=pahoe.float64, device=dev)
+    sorted_special = pahoe.sort(special).to_numpy()
+    assert np.isnan(sorted_special[-2:]).all()
+    finite = sorted_special[:6]
+    np.testing.assert_array_equal(finite[[0, 3, 4, 5]], np.array([-np.inf, 2.0, 3.0, np.inf], np.float64))
+    assert np.signbit(finite[1]) and not np.signbit(finite[2])
+    finite_x = pahoe.asarray(np.array([3.0, 1.0, 2.0, 1.0], np.float64), dtype=pahoe.float64, device=dev)
+    np.testing.assert_array_equal(np.sort(finite_x).to_numpy(), np.sort([3.0, 1.0, 2.0, 1.0]))
+    np.testing.assert_array_equal(np.argsort(finite_x).to_numpy(), np.argsort([3.0, 1.0, 2.0, 1.0], kind="stable"))
+
+    # Empty inputs still have the right dtype/shape.
+    empty = pahoe.asarray(np.empty((0,), np.float64), dtype=pahoe.float64, device=dev)
+    assert pahoe.sort(empty).dtype == pahoe.float64 and pahoe.sort(empty).shape == (0,)
+    assert pahoe.argsort(empty).shape == (0,)
+
+
+def _norm_axis_for_test(axis, ndim):
+    ax = int(axis)
+    return ax + ndim if ax < 0 else ax
+
+
+def test_quantile_float64(dev):
+    if not dev.info().has_float64:
+        with pytest.raises(RuntimeError, match="shaderFloat64"):
+            pahoe.asarray(np.ones(3, np.float64), dtype=pahoe.float64, device=dev)
+        return
+    rng = np.random.default_rng(3082)
+    cases = (
+        ((17,), None),
+        ((4, 9), None),
+        ((4, 9), 0),
+        ((4, 9), 1),
+        ((2, 5, 7), 1),
+        ((2, 5, 7), (0, 2)),
+        ((2, 1300), 1),
+    )
+    for shape, axis in cases:
+        x_np = rng.normal(size=shape).astype(np.float64)
+        x = pahoe.asarray(x_np, dtype=pahoe.float64, device=dev)
+        for method in ("linear", "lower", "higher", "midpoint", "nearest"):
+            got = pahoe.quantile(x, 0.37, axis=axis, method=method)
+            assert got.dtype == pahoe.float64
+            np.testing.assert_allclose(
+                got.to_numpy(),
+                np.quantile(x_np, 0.37, axis=axis, method=method),
+                rtol=1e-12,
+                atol=1e-12,
+                equal_nan=True,
+            )
+        qs = [0.1, 0.5, 0.9]
+        got_q = pahoe.quantile(x, qs, axis=axis)
+        assert got_q.dtype == pahoe.float64
+        np.testing.assert_allclose(
+            got_q.to_numpy(),
+            np.quantile(x_np, qs, axis=axis),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.percentile(x, [10, 50, 90], axis=axis).to_numpy(),
+            np.percentile(x_np, [10, 50, 90], axis=axis),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.median(x, axis=axis, keepdims=True).to_numpy(),
+            np.median(x_np, axis=axis, keepdims=True),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            np.quantile(x, 0.25, axis=axis).to_numpy(),
+            np.quantile(x_np, 0.25, axis=axis),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+
+    # q with NaN produces NaNs only at that q slot.
+    xq_np = np.array([[1.0, 4.0, 2.0, 3.0], [10.0, 30.0, 20.0, 40.0]], np.float64)
+    xq = pahoe.asarray(xq_np, dtype=pahoe.float64, device=dev)
+    got_nan_q = pahoe.quantile(xq, [0.25, np.nan, 0.75], axis=1).to_numpy()
+    assert got_nan_q.shape == (3, 2)
+    assert np.isnan(got_nan_q[1]).all()
+    np.testing.assert_allclose(
+        got_nan_q[[0, 2]],
+        np.quantile(xq_np, [0.25, 0.75], axis=1),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # NaN-aware quantiles/medians reject trailing NaNs per row, including all-NaN rows.
+    nan_np = np.array(
+        [
+            [1.0, np.nan, 3.0, 4.0],
+            [np.nan, np.nan, np.nan, np.nan],
+            [-1.0, 2.0, np.nan, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    nan_x = pahoe.asarray(nan_np, dtype=pahoe.float64, device=dev)
+    for axis, keepdims in ((None, False), (1, False), (0, False), (1, True)):
+        for method in ("linear", "lower", "higher", "midpoint", "nearest"):
+            np.testing.assert_allclose(
+                pahoe.nanquantile(nan_x, [0.25, 0.75], axis=axis, keepdims=keepdims, method=method).to_numpy(),
+                np.nanquantile(nan_np, [0.25, 0.75], axis=axis, keepdims=keepdims, method=method),
+                rtol=1e-12,
+                atol=1e-12,
+                equal_nan=True,
+            )
+        np.testing.assert_allclose(
+            pahoe.nanmedian(nan_x, axis=axis, keepdims=keepdims).to_numpy(),
+            np.nanmedian(nan_np, axis=axis, keepdims=keepdims),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        np.testing.assert_allclose(
+            pahoe.nanpercentile(nan_x, [25, 75], axis=axis, keepdims=keepdims).to_numpy(),
+            np.nanpercentile(nan_np, [25, 75], axis=axis, keepdims=keepdims),
+            rtol=1e-12,
+            atol=1e-12,
+            equal_nan=True,
+        )
+
+    empty = pahoe.asarray(np.empty((0,), np.float64), dtype=pahoe.float64, device=dev)
+    with pytest.raises(IndexError):
+        pahoe.quantile(empty, 0.5)
+    assert np.isnan(pahoe.median(empty).to_numpy())
+    assert np.isnan(pahoe.nanmedian(empty).to_numpy())
+    assert np.isnan(pahoe.nanquantile(empty, 0.5).to_numpy())
+    empty_rows = pahoe.asarray(np.empty((0, 3), np.float64), dtype=pahoe.float64, device=dev)
+    assert pahoe.quantile(empty_rows, 0.5, axis=1).shape == (0,)
+    empty_cols = pahoe.asarray(np.empty((2, 0), np.float64), dtype=pahoe.float64, device=dev)
+    assert np.isnan(pahoe.nanmedian(empty_cols, axis=1).to_numpy()).all()
+
+
 def test_nan_quantiles_and_empty_errors(dev):
     x_np = np.array([[1.0, np.nan, 3.0, 4.0], [np.nan, np.nan, np.nan, np.nan], [-1.0, 2.0, np.nan, 0.0]], np.float32)
     x = pahoe.asarray(x_np, device=dev)
