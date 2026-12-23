@@ -149,3 +149,43 @@ void rank_assign_f64(uint3 tid : SV_DispatchThreadID) {
     uint orig = load_u32(In1, base + pos);
     store_f64(Out, base + orig, rank);
 }
+
+static int _find_hist_bin_f64(double x, uint nb) {
+    if (isnan(x)) return -1;
+    double first_edge = load_f64(In2, 0u);
+    double last_edge = load_f64(In2, nb);
+    if (x < first_edge || x > last_edge) return -1;
+    uint lo = 0u;
+    uint hi = nb + 1u;
+    while (lo < hi) {
+        uint mid = (lo + hi) >> 1u;
+        if (load_f64(In2, mid) <= x) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo == 0u) return -1;
+    uint bin = lo - 1u;
+    if (bin >= nb) bin = nb - 1u;
+    return int(bin);
+}
+
+// Unweighted float64 edge histogram: In0 values [n], In2 float64 edges [row_len+1], Out int32 bins [row_len].
+[shader("compute")]
+[numthreads(RANK_WG, 1, 1)]
+void histogram_edges_f64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    int bin = _find_hist_bin_f64(load_f64(In0, i), pc.row_len);
+    if (bin >= 0) {
+        Out.InterlockedAdd(uint(bin) * 4u, 1u);
+    }
+}
+
+// Maps each float64 element to int32 bin id in [0, row_len), or -1 for out-of-range/NaN.
+[shader("compute")]
+[numthreads(RANK_WG, 1, 1)]
+void histogram_bin_ids_f64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    int bin = _find_hist_bin_f64(load_f64(In0, i), pc.row_len);
+    Out.Store(i * 4u, asuint(bin));
+}

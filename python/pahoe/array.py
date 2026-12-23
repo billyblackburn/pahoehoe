@@ -903,12 +903,25 @@ def linspace(
     device: Optional[Device] = None,
 ) -> Array:
     sem = _normalize_dtype(dtype, default=float32)
-    if sem != float32:
-        raise NotImplementedError("linspace currently supports float32 only")
-    if num <= 1:
-        return full((builtins.max(0, int(num)),), start, dtype=float32, device=device)
-    step = (float(stop) - float(start)) / float(num - 1)
+    if sem not in (float32, float64):
+        raise NotImplementedError("linspace currently supports float32 and float64 only")
     dev = device or default_device()
+    if sem == float64:
+        _require_float64(dev, "float64 linspace")
+    if num <= 1:
+        return full((builtins.max(0, int(num)),), start, dtype=sem, device=dev)
+    step = (float(stop) - float(start)) / float(num - 1)
+    if sem == float64:
+        out_buf = _alloc_out(dev, (num,), float64)
+        kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
+        kern.dispatch(
+            [out_buf, out_buf],
+            ((num + 255) // 256, 1, 1),
+            push=struct.pack("<4I2d", num, 13, 0, 0, float(start), float(step)),
+        )
+        out = Array(out_buf, (num,), dtype=float64)
+        idx = arange(0, num, dtype=int32, device=dev)
+        return where(idx == (num - 1), float(stop), out)
     out_buf = _alloc_out(dev, (num,), float32)
     kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
     kern.dispatch(
@@ -3185,10 +3198,12 @@ def diff(
         raise ValueError("order must be non-negative but got negative value")
     if n == 0:
         return copy(x)
-    if x.dtype not in (float32, int32):
+    if x.dtype not in (float32, float64, int32):
         if x.dtype == bool_:
             raise TypeError("diff is not supported for boolean arrays")
         raise NotImplementedError(f"diff is not implemented for dtype {x.dtype}")
+    if x.dtype == float64:
+        _require_float64(x.device, "float64 diff")
     if axis is None:
         x = x.reshape((x.size,))
         ax = 0
@@ -3204,10 +3219,9 @@ def diff(
                 if va.dtype != x.dtype:
                     va = _cast(va, x.dtype)
                 if va.size == 1:
-                    val = float(va) if x.dtype == float32 else int(va)
                     shp = list(x.shape)
                     shp[ax] = 1
-                    return full(tuple(shp), val, dtype=x.dtype, device=dev)
+                    return broadcast_to(va.reshape((1,) * x.ndim), tuple(shp))
                 return va
             shp = list(x.shape)
             shp[ax] = 1
@@ -3268,16 +3282,17 @@ def _gradient_axis(
         interior = (_axis_slice(f, ax, slice(2, None)) - _axis_slice(f, ax, slice(None, -2))) / (2.0 * h)
         return concat([first, interior, last], axis=ax)
 
+    dt = f.dtype
     coords = _as_gpu(spacing, device=dev)
     if coords.ndim != 1 or coords.shape[0] != n:
         raise ValueError("distances must be 1D with length matching the gradient axis")
-    if coords.dtype != float32:
-        coords = _cast(coords, float32)
+    if coords.dtype != dt:
+        coords = _cast(coords, dt)
     h = diff(coords, n=1)
     if edge_order == 2:
-        x0 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(0, 1)), float32), ndim, ax)
-        x1 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(1, 2)), float32), ndim, ax)
-        x2 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(2, 3)), float32), ndim, ax)
+        x0 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(0, 1)), dt), ndim, ax)
+        x1 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(1, 2)), dt), ndim, ax)
+        x2 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(2, 3)), dt), ndim, ax)
         h0v = x1 - x0
         h1v = x2 - x1
         f0 = _axis_slice(f, ax, slice(0, 1))
@@ -3288,9 +3303,9 @@ def _gradient_axis(
             + (h0v + h1v) / (h0v * h1v) * f1
             - h0v / (h1v * (h0v + h1v)) * f2
         )
-        xm2 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 3, n - 2)), float32), ndim, ax)
-        xm1 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 2, n - 1)), float32), ndim, ax)
-        xl = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 1, n)), float32), ndim, ax)
+        xm2 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 3, n - 2)), dt), ndim, ax)
+        xm1 = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 2, n - 1)), dt), ndim, ax)
+        xl = _vec_along_axis(_cast(_axis_slice(coords, 0, slice(n - 1, n)), dt), ndim, ax)
         bvec = xm1 - xm2
         avec = xl - xm1
         fm2 = _axis_slice(f, ax, slice(n - 3, n - 2))
@@ -3302,15 +3317,15 @@ def _gradient_axis(
             + (2.0 * avec + bvec) / (avec * (avec + bvec)) * fl
         )
     else:
-        dx0 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(0, 1)), float32), ndim, ax)
-        dxl = _vec_along_axis(_cast(_axis_slice(h, 0, slice(n - 2, n - 1)), float32), ndim, ax)
+        dx0 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(0, 1)), dt), ndim, ax)
+        dxl = _vec_along_axis(_cast(_axis_slice(h, 0, slice(n - 2, n - 1)), dt), ndim, ax)
         first = (_axis_slice(f, ax, slice(1, 2)) - _axis_slice(f, ax, slice(0, 1))) / dx0
         last = (_axis_slice(f, ax, slice(n - 1, n)) - _axis_slice(f, ax, slice(n - 2, n - 1))) / dxl
     if n == 2:
         return concat([first, last], axis=ax)
     # Nonuniform interior: exact NumPy three-point formula (2nd-order accurate).
-    dx1 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(None, -1)), float32), ndim, ax)
-    dx2 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(1, None)), float32), ndim, ax)
+    dx1 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(None, -1)), dt), ndim, ax)
+    dx2 = _vec_along_axis(_cast(_axis_slice(h, 0, slice(1, None)), dt), ndim, ax)
     ca = -dx2 / (dx1 * (dx1 + dx2))
     cb = (dx2 - dx1) / (dx1 * dx2)
     cc = dx1 / (dx2 * (dx1 + dx2))
@@ -3324,12 +3339,10 @@ def _gradient_axis(
 
 def gradient(f, *varargs, axis: Any = None, edge_order: int = 1) -> Any:
     f = _as_gpu(f)
-    if f.dtype not in (float32, int32, bool_):
+    if f.dtype not in (float32, float64, int32, bool_):
         raise NotImplementedError(f"gradient is not implemented for dtype {f.dtype}")
     if edge_order not in (1, 2):
         raise ValueError("'edge_order' must be 1 or 2")
-    if f.dtype != float32:
-        f = _cast(f, float32)
     ndim = f.ndim
     if ndim == 0:
         raise ValueError("Shape of array too small to calculate a numerical gradient")
@@ -3350,6 +3363,12 @@ def gradient(f, *varargs, axis: Any = None, edge_order: int = 1) -> Any:
         spacings = [varargs[0]]
     else:
         raise ValueError("Number of varargs must match number of axes or be a single scalar")
+    has_f64_spacing = builtins.any(isinstance(s, Array) and s.dtype == float64 for s in spacings)
+    work_dtype = float64 if (f.dtype == float64 or has_f64_spacing) else float32
+    if work_dtype == float64:
+        _require_float64(f.device, "float64 gradient")
+    if f.dtype != work_dtype:
+        f = _cast(f, work_dtype)
     dev = f.device
     results = [_gradient_axis(f, axes[i], spacings[i], int(edge_order), dev) for i in range(naxes)]
     if naxes == 1:
@@ -3359,16 +3378,19 @@ def gradient(f, *varargs, axis: Any = None, edge_order: int = 1) -> Any:
 
 def trapezoid(y, x=None, dx: float = 1.0, axis: int = -1) -> Array:
     y = _as_gpu(y)
-    if y.dtype not in (float32, int32, bool_):
+    if y.dtype not in (float32, float64, int32, bool_):
         raise NotImplementedError(f"trapezoid is not implemented for dtype {y.dtype}")
-    if y.dtype != float32:
-        y = _cast(y, float32)
+    work_dtype = float64 if (y.dtype == float64 or (isinstance(x, Array) and x.dtype == float64)) else float32
+    if work_dtype == float64:
+        _require_float64(y.device, "float64 trapezoid")
+    if y.dtype != work_dtype:
+        y = _cast(y, work_dtype)
     ax = _normalize_axis(axis, y.ndim)
     n = y.shape[ax]
     dev = y.device
     if n == 0:
         out_shape = y.shape[:ax] + y.shape[ax + 1 :]
-        return zeros(out_shape, dtype=float32, device=dev)
+        return zeros(out_shape, dtype=work_dtype, device=dev)
     ym = moveaxis(y, ax, -1)
     lo = _axis_slice(ym, ym.ndim - 1, slice(None, -1))
     hi = _axis_slice(ym, ym.ndim - 1, slice(1, None))
@@ -3379,8 +3401,8 @@ def trapezoid(y, x=None, dx: float = 1.0, axis: int = -1) -> Array:
         xa = _as_gpu(x, device=dev)
         if xa.ndim != 1 or xa.shape[0] != n:
             raise ValueError("x must be 1D with length matching the integration axis")
-        if xa.dtype != float32:
-            xa = _cast(xa, float32)
+        if xa.dtype != work_dtype:
+            xa = _cast(xa, work_dtype)
         dxa = diff(xa, n=1)
         # Broadcast (n-1,) along last axis of moved y.
         seg = avg * dxa.reshape(tuple([1] * (ym.ndim - 1) + [n - 1]))
@@ -3395,10 +3417,13 @@ def cumulative_trapezoid(
     initial: Optional[float] = None,
 ) -> Array:
     y = _as_gpu(y)
-    if y.dtype not in (float32, int32, bool_):
+    if y.dtype not in (float32, float64, int32, bool_):
         raise NotImplementedError(f"cumulative_trapezoid is not implemented for dtype {y.dtype}")
-    if y.dtype != float32:
-        y = _cast(y, float32)
+    work_dtype = float64 if (y.dtype == float64 or (isinstance(x, Array) and x.dtype == float64)) else float32
+    if work_dtype == float64:
+        _require_float64(y.device, "float64 cumulative_trapezoid")
+    if y.dtype != work_dtype:
+        y = _cast(y, work_dtype)
     ax = _normalize_axis(axis, y.ndim)
     n = y.shape[ax]
     dev = y.device
@@ -3412,16 +3437,18 @@ def cumulative_trapezoid(
         xa = _as_gpu(x, device=dev)
         if xa.ndim != 1 or xa.shape[0] != n:
             raise ValueError("x must be 1D with length matching the integration axis")
-        if xa.dtype != float32:
-            xa = _cast(xa, float32)
+        if xa.dtype != work_dtype:
+            xa = _cast(xa, work_dtype)
         dxa = diff(xa, n=1)
         seg = avg * dxa.reshape(tuple([1] * (ym.ndim - 1) + [n - 1]))
     res = cumsum(seg, axis=-1) if n >= 1 else seg
     if initial is not None:
         init_shape = list(res.shape)
         init_shape[-1] = 1
-        init_arr = full(tuple(init_shape), initial, dtype=float32, device=dev)
+        init_arr = full(tuple(init_shape), initial, dtype=work_dtype, device=dev)
         res = concat([init_arr, res], axis=-1)
+    if ax != y.ndim - 1:
+        res = moveaxis(res, -1, ax)
     return res
 
 
@@ -4661,10 +4688,21 @@ def histogram(
     weights: Any = None,
 ) -> Tuple[Array, Array]:
     a = _as_gpu(a)
-    if a.dtype not in (float32, int32, bool_):
+    if a.dtype not in (float32, float64, int32, bool_):
         raise NotImplementedError(f"histogram is not implemented for dtype {a.dtype}")
     dev = a.device
-    x = a if a.dtype == float32 else _cast(a, float32)
+    work_dtype = (
+        float64
+        if (
+            a.dtype == float64
+            or (isinstance(bins, Array) and bins.dtype == float64)
+            or (isinstance(weights, Array) and weights.dtype == float64)
+        )
+        else float32
+    )
+    if work_dtype == float64:
+        _require_float64(dev, "float64 histogram")
+    x = a if a.dtype == work_dtype else _cast(a, work_dtype)
     x_flat = x.reshape((x.size,))
     n = x_flat.size
 
@@ -4688,20 +4726,27 @@ def histogram(
             if lo == hi:
                 lo -= 0.5
                 hi += 0.5
-        edges_np = np.linspace(lo, hi, nb + 1, dtype=np.float32)
-        edges = asarray(edges_np, device=dev)
+        if work_dtype == float64:
+            edges = linspace(lo, hi, nb + 1, dtype=float64, device=dev)
+        else:
+            edges_np = np.linspace(lo, hi, nb + 1, dtype=np.float32)
+            edges = asarray(edges_np, device=dev)
         widths = diff(edges, n=1)
     else:
         edges = _as_gpu(bins, device=dev)
         if edges.ndim != 1 or edges.size < 2:
             raise ValueError("bins must be an integer or a 1-D array of bin edges")
-        if edges.dtype != float32:
-            edges = _cast(edges, float32)
-        edge_np = edges.to_numpy()
-        if np.any(np.diff(edge_np) < 0):
-            raise ValueError("bins must increase monotonically.")
-        nb = edges.size - 1
+        if edges.dtype != work_dtype:
+            edges = _cast(edges, work_dtype)
         widths = diff(edges, n=1)
+        if work_dtype == float64:
+            if bool(any(less(widths, 0.0))):
+                raise ValueError("bins must increase monotonically.")
+        else:
+            edge_np = edges.to_numpy()
+            if np.any(np.diff(edge_np) < 0):
+                raise ValueError("bins must increase monotonically.")
+        nb = edges.size - 1
 
     weighted = weights is not None
     w_arr: Optional[Array] = None
@@ -4709,8 +4754,66 @@ def histogram(
         w_arr = _as_gpu(weights, device=dev)
         if w_arr.shape != a.shape:
             raise ValueError("weights should have the same shape as a.")
-        if w_arr.dtype != float32:
-            w_arr = _cast(w_arr, float32)
+        if w_arr.dtype != work_dtype:
+            w_arr = _cast(w_arr, work_dtype)
+
+    if work_dtype == float64:
+        if weighted:
+            assert w_arr is not None
+            if n == 0:
+                out = zeros((nb,), dtype=float64, device=dev)
+            else:
+                w_flat = w_arr.reshape((n,))
+                bin_ids_buf = _alloc_out(dev, (n,), int32)
+                _rank_ops_dispatch_64(
+                    dev,
+                    "histogram_bin_ids_f64",
+                    [x_flat.buffer, None, edges.buffer, bin_ids_buf],
+                    n,
+                    n=n,
+                    row_len=nb,
+                )
+                bin_ids = Array(bin_ids_buf, (n,), dtype=int32)
+                sorted_bins, order = _sort_2d(bin_ids.reshape((1, n)), carry_indices=True, want_values=True)
+                assert sorted_bins is not None and order is not None
+                sorted_bins_1d = sorted_bins.reshape((n,))
+                order_1d = order.reshape((n,))
+                w_masked = where(less(bin_ids, 0), 0.0, w_flat)
+                sorted_w_buf = _alloc_out(dev, (n,), float64)
+                _rank_ops_dispatch_64(
+                    dev,
+                    "gather_f64",
+                    [w_masked.buffer, order_1d.buffer, None, sorted_w_buf],
+                    n,
+                    n=n,
+                )
+                prefix = cumsum(Array(sorted_w_buf, (n,), dtype=float64), include_initial=True)
+                queries = arange(0, nb, dtype=int32, device=dev)
+                starts = searchsorted(sorted_bins_1d, queries, side="left")
+                ends = searchsorted(sorted_bins_1d, queries, side="right")
+                p_start_buf = _alloc_out(dev, (nb,), float64)
+                p_end_buf = _alloc_out(dev, (nb,), float64)
+                _rank_ops_dispatch_64(dev, "gather_f64", [prefix.buffer, starts.buffer, None, p_start_buf], nb, n=nb)
+                _rank_ops_dispatch_64(dev, "gather_f64", [prefix.buffer, ends.buffer, None, p_end_buf], nb, n=nb)
+                out = Array(p_end_buf, (nb,), dtype=float64) - Array(p_start_buf, (nb,), dtype=float64)
+        else:
+            out = zeros((nb,), dtype=int32, device=dev)
+            if n > 0:
+                _rank_ops_dispatch_64(
+                    dev,
+                    "histogram_edges_f64",
+                    [x_flat.buffer, None, edges.buffer, out.buffer],
+                    n,
+                    n=n,
+                    row_len=nb,
+                )
+        if density:
+            h = _cast(out, float64) if out.dtype != float64 else out
+            tot = sum(h)
+            h = where(tot == 0.0, 0.0, h / (tot * widths))
+            return h, edges
+        return out, edges
+
     out = zeros((nb,), dtype=float32 if weighted else int32, device=dev)
     if n > 0:
         _ops_dispatch(

@@ -853,3 +853,183 @@ def test_complex128_gpu_ops_and_residency(dev):
     assert st.dispatches > 0
     assert r_part.shape == z.shape and i_part.shape == z.shape and a_part.shape == z.shape
     assert z_t.shape == (5, 2, 3) and z_b.shape == z.shape and ic.shape == z.shape and ic2.shape == (2,)
+
+
+def test_float64_linspace_calculus_and_histogram(dev):
+    if not _require_f64(dev):
+        return
+    # 1. linspace (float64) with exact endpoints.
+    for num in (0, 1, 2, 11, 100):
+        got = pahoe.linspace(0.0, 0.3, num, dtype=pahoe.float64, device=dev)
+        assert got.dtype == pahoe.float64 and got.shape == (num,)
+        ref = np.linspace(0.0, 0.3, num, dtype=np.float64)
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-13, atol=1e-13)
+        if num >= 1:
+            assert float(got.to_numpy()[0]) == float(ref[0])
+        if num >= 2:
+            assert float(got.to_numpy()[-1]) == 0.3
+
+    # 2. diff (float64), including GPU 1-element prepend/append preserving full precision.
+    rng = np.random.default_rng(4108)
+    x_np = rng.normal(size=(3, 9)).astype(np.float64)
+    x = pahoe.asarray(x_np, dtype=pahoe.float64, device=dev)
+    for n in (0, 1, 2):
+        for ax in (0, 1, None):
+            if n == 0:
+                ref = x_np.copy()
+            elif ax is None:
+                ref = np.diff(x_np.ravel(), n=n)
+            else:
+                ref = np.diff(x_np, n=n, axis=ax)
+            got = pahoe.diff(x, n=n, axis=ax)
+            assert got.dtype == pahoe.float64
+            np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-13, atol=1e-13)
+    pre_val = 2.1234567890123
+    pre_gpu = pahoe.asarray(np.array(pre_val, dtype=np.float64), dtype=pahoe.float64, device=dev)
+    got_pre = pahoe.diff(x, axis=1, prepend=pre_gpu)
+    assert got_pre.dtype == pahoe.float64
+    np.testing.assert_allclose(
+        got_pre.to_numpy(),
+        np.diff(np.concatenate([np.full((3, 1), pre_val, np.float64), x_np], axis=1), axis=1),
+        rtol=1e-13,
+        atol=1e-13,
+    )
+    app_np = rng.normal(size=(1, 9)).astype(np.float64)
+    got_app = pahoe.diff(x, axis=0, append=pahoe.asarray(app_np, dtype=pahoe.float64, device=dev))
+    assert got_app.dtype == pahoe.float64
+    np.testing.assert_allclose(
+        got_app.to_numpy(),
+        np.diff(np.concatenate([x_np, app_np], axis=0), axis=0),
+        rtol=1e-13,
+        atol=1e-13,
+    )
+
+    # 3. gradient (float64): uniform + nonuniform coordinates, edge_order 1 and 2.
+    f1_np = rng.normal(size=10).astype(np.float64)
+    c1_np = np.array([0.0, 0.25, 0.9, 1.8, 3.1, 4.7, 6.0, 7.2, 9.5, 12.0], dtype=np.float64)
+    f2_np = rng.normal(size=(4, 5)).astype(np.float64)
+    cy_np = np.array([0.0, 0.6, 2.1, 4.5], dtype=np.float64)
+    cx_np = np.array([0.0, 0.4, 1.5, 3.3, 6.2], dtype=np.float64)
+    f1 = pahoe.asarray(f1_np, dtype=pahoe.float64, device=dev)
+    c1 = pahoe.asarray(c1_np, dtype=pahoe.float64, device=dev)
+    f2 = pahoe.asarray(f2_np, dtype=pahoe.float64, device=dev)
+    cy = pahoe.asarray(cy_np, dtype=pahoe.float64, device=dev)
+    cx = pahoe.asarray(cx_np, dtype=pahoe.float64, device=dev)
+    for eo in (1, 2):
+        g_uni = pahoe.gradient(f1, 0.5, edge_order=eo)
+        assert g_uni.dtype == pahoe.float64
+        np.testing.assert_allclose(g_uni.to_numpy(), np.gradient(f1_np, 0.5, edge_order=eo), rtol=1e-12, atol=1e-12)
+        g_nu = pahoe.gradient(f1, c1, edge_order=eo)
+        assert g_nu.dtype == pahoe.float64
+        np.testing.assert_allclose(g_nu.to_numpy(), np.gradient(f1_np, c1_np, edge_order=eo), rtol=1e-12, atol=1e-12)
+        g2 = pahoe.gradient(f2, cy, cx, edge_order=eo)
+        r2 = np.gradient(f2_np, cy_np, cx_np, edge_order=eo)
+        for gg, rr in zip(g2, r2):
+            assert gg.dtype == pahoe.float64
+            np.testing.assert_allclose(gg.to_numpy(), rr, rtol=1e-12, atol=1e-12)
+
+    # 4. trapezoid & cumulative_trapezoid (float64), uniform + nonuniform + axis=0 + empty.
+    y_np = rng.normal(size=(4, 7)).astype(np.float64)
+    y = pahoe.asarray(y_np, dtype=pahoe.float64, device=dev)
+    for ax in (0, 1):
+        tr_u = pahoe.trapezoid(y, dx=0.25, axis=ax)
+        assert tr_u.dtype == pahoe.float64
+        np.testing.assert_allclose(tr_u.to_numpy(), np.trapezoid(y_np, dx=0.25, axis=ax), rtol=1e-12, atol=1e-12)
+        coord_np = np.cumsum(np.arange(1, y_np.shape[ax] + 1, dtype=np.float64) * 0.3)
+        coord = pahoe.asarray(coord_np, dtype=pahoe.float64, device=dev)
+        tr_nu = pahoe.trapezoid(y, x=coord, axis=ax)
+        assert tr_nu.dtype == pahoe.float64
+        np.testing.assert_allclose(tr_nu.to_numpy(), np.trapezoid(y_np, x=coord_np, axis=ax), rtol=1e-12, atol=1e-12)
+
+        ym = np.moveaxis(y_np, ax, -1)
+        dx_arr = np.diff(coord_np)
+        seg_ref = np.cumsum((ym[..., :-1] + ym[..., 1:]) * 0.5 * dx_arr, axis=-1)
+        ct = pahoe.cumulative_trapezoid(y, x=coord, axis=ax)
+        assert ct.dtype == pahoe.float64
+        np.testing.assert_allclose(ct.to_numpy(), np.moveaxis(seg_ref, -1, ax), rtol=1e-12, atol=1e-12)
+        ct0 = pahoe.cumulative_trapezoid(y, x=coord, axis=ax, initial=0.0)
+        assert ct0.dtype == pahoe.float64 and ct0.shape == y_np.shape
+        init_ref = np.concatenate([np.zeros(ym.shape[:-1] + (1,), dtype=np.float64), seg_ref], axis=-1)
+        np.testing.assert_allclose(ct0.to_numpy(), np.moveaxis(init_ref, -1, ax), rtol=1e-12, atol=1e-12)
+    empty_t = pahoe.trapezoid(pahoe.asarray(np.empty((2, 0), dtype=np.float64), dtype=pahoe.float64, device=dev), axis=1)
+    assert empty_t.dtype == pahoe.float64 and empty_t.shape == (2,)
+    np.testing.assert_array_equal(empty_t.to_numpy(), np.zeros(2, dtype=np.float64))
+
+    # 5. histogram (float64): int bins, explicit nonuniform edges, NaN, out-of-range weights, density.
+    h_np = np.array([-5.0, 0.0, 0.1, 0.5, 0.5, 1.0, 2.0, 3.0, 3.5, 10.0, np.nan], dtype=np.float64)
+    w_np = np.array([np.nan, 1.5, 2.0, 0.5, 3.25, 4.0, 1.0, 2.5, 0.75, 99.0, 5.0], dtype=np.float64)
+    w_fin_np = np.array([7.0, 1.5, 2.0, 0.5, 3.25, 4.0, 1.0, 2.5, 0.75, 99.0, 5.0], dtype=np.float64)
+    h_arr = pahoe.asarray(h_np, dtype=pahoe.float64, device=dev)
+    w_arr = pahoe.asarray(w_np, dtype=pahoe.float64, device=dev)
+    w_fin_arr = pahoe.asarray(w_fin_np, dtype=pahoe.float64, device=dev)
+    edge_np = np.array([0.0, 0.5, 1.5, 3.5], dtype=np.float64)
+    edge_arr = pahoe.asarray(edge_np, dtype=pahoe.float64, device=dev)
+
+    for kw in (
+        {"bins": 5, "range": (0.0, 3.5)},
+        {"bins": 5, "range": (0.0, 3.5), "density": True},
+        {"bins": 5, "range": (0.0, 3.5), "weights": w_arr},
+        {"bins": 5, "range": (0.0, 3.5), "weights": w_arr, "density": True},
+        {"bins": edge_arr},
+        {"bins": edge_arr, "density": True},
+        {"bins": edge_arr, "weights": w_fin_arr},
+        {"bins": edge_arr, "weights": w_fin_arr, "density": True},
+    ):
+        def _to_np(k, v):
+            if k == "bins" and isinstance(v, pahoe.Array):
+                return edge_np
+            if k == "weights":
+                return w_np if v is w_arr else w_fin_np
+            return v
+
+        np_kw = {k: _to_np(k, v) for k, v in kw.items()}
+        got_h, got_e = pahoe.histogram(h_arr, **kw)
+        ref_h, ref_e = np.histogram(h_np, **np_kw)
+        assert got_e.dtype == pahoe.float64
+        np.testing.assert_allclose(got_e.to_numpy(), ref_e, rtol=1e-13, atol=1e-13)
+        if kw.get("density") or kw.get("weights") is not None:
+            assert got_h.dtype == pahoe.float64
+            np.testing.assert_allclose(got_h.to_numpy(), ref_h, rtol=1e-12, atol=1e-12)
+        else:
+            assert got_h.dtype == pahoe.int32
+            np.testing.assert_array_equal(got_h.to_numpy(), ref_h.astype(np.int32))
+
+    # Explicit edges with out-of-range NaN weight: in-range bins must not be poisoned.
+    # (NumPy's un-ranged cumsum path lets an out-of-range NaN weight poison all bins.)
+    w_inrange_ref = np.where((h_np >= edge_np[0]) & (h_np <= edge_np[-1]), w_np, 0.0)
+    for density in (False, True):
+        got_h, _ = pahoe.histogram(h_arr, bins=edge_arr, weights=w_arr, density=density)
+        ref_h, _ = np.histogram(h_np, bins=edge_np, weights=w_inrange_ref, density=density)
+        assert got_h.dtype == pahoe.float64
+        np.testing.assert_allclose(got_h.to_numpy(), ref_h, rtol=1e-12, atol=1e-12)
+
+    # range=None on finite float64 input.
+    fin_np = rng.normal(size=50).astype(np.float64)
+    fin_arr = pahoe.asarray(fin_np, dtype=pahoe.float64, device=dev)
+    gh, ge = pahoe.histogram(fin_arr, bins=8)
+    rh, re = np.histogram(fin_np, bins=8)
+    np.testing.assert_array_equal(gh.to_numpy(), rh.astype(np.int32))
+    np.testing.assert_allclose(ge.to_numpy(), re, rtol=1e-13, atol=1e-13)
+
+    # Empty input and non-monotonic bins.
+    eh, ee = pahoe.histogram(pahoe.asarray(np.empty((0,), dtype=np.float64), dtype=pahoe.float64, device=dev), bins=4)
+    assert eh.dtype == pahoe.int32 and ee.dtype == pahoe.float64
+    np.testing.assert_array_equal(eh.to_numpy(), np.zeros(4, dtype=np.int32))
+    with pytest.raises(ValueError, match="monotonically"):
+        pahoe.histogram(h_arr, bins=pahoe.asarray(edge_np[::-1], dtype=pahoe.float64, device=dev))
+
+    # 6. Zero-transfer GPU residency across the entire composed float64 pipeline.
+    dev.reset_stats()
+    ls = pahoe.linspace(0.0, 1.0, 10, dtype=pahoe.float64, device=dev)
+    df = pahoe.diff(ls, prepend=pre_gpu)
+    gr = pahoe.gradient(ls, c1, edge_order=2)
+    tr = pahoe.trapezoid(gr, x=c1)
+    ct_r = pahoe.cumulative_trapezoid(gr, x=c1, initial=0.0)
+    hw, hew = pahoe.histogram(h_arr, bins=5, range=(0.0, 3.5), weights=w_arr, density=True)
+    hu, heu = pahoe.histogram(h_arr, bins=5, range=(0.0, 3.5))
+    st = dev.stats()
+    assert st.uploads == 0 and st.upload_bytes == 0
+    assert st.downloads == 0 and st.download_bytes == 0
+    assert st.dispatches > 0
+    assert df.shape == (10,) and tr.shape == () and ct_r.shape == (10,)
+    assert hw.shape == (5,) and hew.shape == (6,) and hu.shape == (5,) and heu.shape == (6,)
