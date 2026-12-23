@@ -999,6 +999,7 @@ _F64_UNARY_OPS = {
     "unary_recip": 9,
     "unary_relu": 10,
     "unary_clip": 11,
+    "unary_exp": 14,
 }
 
 _F64_PRED_OPS = {
@@ -1279,7 +1280,7 @@ _BITWISE_OPS = {
     "bitwise_right_shift": 30,
 }
 _FLOAT_ONLY_OPS = {"atan2", "hypot", "copysign", "logaddexp", "nextafter"}
-_F64_BINARY_UNSUPPORTED = {"pow", "atan2", "logaddexp"}
+_F64_BINARY_UNSUPPORTED = {"atan2", "logaddexp"}
 _INT_PROMOTE_BOOL_OPS = {"add", "subtract", "multiply", "pow", "floor_divide", "remainder", "fmod"}
 
 _F32_BINARY_ENTRIES = {
@@ -3860,6 +3861,27 @@ def _unique_core(
     x: Array, *, want_counts: builtins.bool, want_indices: builtins.bool, want_inverse: builtins.bool
 ) -> Tuple[Array, Optional[Array], Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
+    if x.dtype == float64:
+        _require_float64(x.device, "float64 unique")
+        n = x.size
+        if n == 0:
+            dev = x.device
+            vals = Array(_alloc_out(dev, (0,), float64), (0,), dtype=float64)
+            counts = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_counts else None
+            indices = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_indices else None
+            inverse = Array(_alloc_out(dev, x.shape, int32), x.shape, dtype=int32) if want_inverse else None
+            return vals, counts, indices, inverse
+        vals, counts, indices, inverse = _unique_axis_core(
+            x.reshape((n, 1)),
+            0,
+            want_counts=want_counts,
+            want_indices=want_indices,
+            want_inverse=want_inverse,
+        )
+        vals = vals.reshape((vals.shape[0],))
+        if inverse is not None:
+            inverse = inverse.reshape(x.shape)
+        return vals, counts, indices, inverse
     if x.dtype not in _KEY_MAPS:
         raise NotImplementedError(f"unique is not implemented for dtype {x.dtype}")
     dev = x.device

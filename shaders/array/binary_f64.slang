@@ -3,7 +3,7 @@
 // float64 outputs are 8-byte doubles.
 // Strict pahoehoe binding ABI: set 0, bindings 0..2 + 80-byte push constants.
 // Op codes match typed_binary.slang:
-//   0 add, 1 sub, 2 mul, 3 div, 5 max, 6 min,
+//   0 add, 1 sub, 2 mul, 3 div, 4 pow, 5 max, 6 min,
 //   7 eq, 8 lt, 9 le, 10 gt, 11 ge, 12 ne,
 //   13 floor_divide, 14 remainder, 15 fmod, 17 hypot, 18 copysign,
 //   19 fmax, 20 fmin, 22 nextafter,
@@ -78,6 +78,135 @@ double f64_copysign(double a, double b) {
     return bit_cast<double>((abits & 0x7FFFFFFFFFFFFFFFULL) | (bbits & 0x8000000000000000ULL));
 }
 
+static double _rint_even64(double x) {
+    if (isnan(x) || isinf(x) || x == 0.0lf) return x;
+    double r = floor(x);
+    double frac = x - r;
+    if (frac > 0.5lf) {
+        r = r + 1.0lf;
+    } else if (frac == 0.5lf) {
+        double half = r * 0.5lf;
+        if (half != floor(half)) r = r + 1.0lf;
+    }
+    if (r == 0.0lf && x < 0.0lf) r = -0.0lf;
+    return r;
+}
+
+// Pure IEEE-754 double exp(x) and log(x) avoiding SPIR-V 64-bit transcendentals.
+static double f64_exp(double x) {
+    if (isnan(x)) return _qnan64();
+    if (x > 709.78271289338397lf) return _inf64(0u);
+    if (x < -745.13321910194122lf) return 0.0lf;
+    if (x == 0.0lf) return 1.0lf;
+
+    const double INV_LN2 = 1.44269504088896340736lf;
+    const double LN2_HI  = 0.69314718036912381649lf;
+    const double LN2_LO  = 1.90821492927058770002e-10lf;
+
+    double kf = _rint_even64(x * INV_LN2);
+    int k = int(kf);
+    double r = (x - kf * LN2_HI) - kf * LN2_LO;
+
+    double p = 1.0lf / 6227020800.0lf;
+    p = p * r + 1.0lf / 479001600.0lf;
+    p = p * r + 1.0lf / 39916800.0lf;
+    p = p * r + 1.0lf / 3628800.0lf;
+    p = p * r + 1.0lf / 362880.0lf;
+    p = p * r + 1.0lf / 40320.0lf;
+    p = p * r + 1.0lf / 5040.0lf;
+    p = p * r + 1.0lf / 720.0lf;
+    p = p * r + 1.0lf / 120.0lf;
+    p = p * r + 1.0lf / 24.0lf;
+    p = p * r + 1.0lf / 6.0lf;
+    p = p * r + 0.5lf;
+    p = p * r + 1.0lf;
+    p = p * r + 1.0lf;
+
+    if (k < -1022) {
+        int k1 = k + 512;
+        double s0 = bit_cast<double>(uint64_t(511) << 52u);
+        double s1 = bit_cast<double>(uint64_t(k1 + 1023) << 52u);
+        return (p * s1) * s0;
+    }
+    double scale = bit_cast<double>(uint64_t(k + 1023) << 52u);
+    return p * scale;
+}
+
+static double f64_log(double x) {
+    if (isnan(x) || x < 0.0lf) return _qnan64();
+    if (x == 0.0lf) return _inf64(1u);
+    if (isinf(x)) return _inf64(0u);
+
+    uint64_t bits = bit_cast<uint64_t>(x);
+    int e = int((bits >> 52u) & 0x7FFULL) - 1023;
+    if (e == -1023) {
+        // Normalize subnormal.
+        x *= 4503599627370496.0lf; // 2^52
+        bits = bit_cast<uint64_t>(x);
+        e = int((bits >> 52u) & 0x7FFULL) - 1023 - 52;
+    }
+    uint64_t mbits = (bits & 0x000FFFFFFFFFFFFFULL) | 0x3FF0000000000000ULL;
+    double m = bit_cast<double>(mbits);
+    if (m > 1.41421356237309504880lf) {
+        m *= 0.5lf;
+        e += 1;
+    }
+
+    double t = (m - 1.0lf) / (m + 1.0lf);
+    double s = t * t;
+    double p = 1.0lf / 23.0lf;
+    p = p * s + 1.0lf / 21.0lf;
+    p = p * s + 1.0lf / 19.0lf;
+    p = p * s + 1.0lf / 17.0lf;
+    p = p * s + 1.0lf / 15.0lf;
+    p = p * s + 1.0lf / 13.0lf;
+    p = p * s + 1.0lf / 11.0lf;
+    p = p * s + 1.0lf / 9.0lf;
+    p = p * s + 1.0lf / 7.0lf;
+    p = p * s + 1.0lf / 5.0lf;
+    p = p * s + 1.0lf / 3.0lf;
+    p = p * s + 1.0lf;
+    double ln_m = 2.0lf * t * p;
+
+    const double LN2_HI = 0.69314718036912381649lf;
+    const double LN2_LO = 1.90821492927058770002e-10lf;
+    double ef = double(e);
+    return ef * LN2_HI + (ln_m + ef * LN2_LO);
+}
+
+static double f64_pow(double a, double b) {
+    if (b == 0.0lf) return 1.0lf;
+    if (a == 1.0lf) return 1.0lf;
+    if (isnan(a) || isnan(b)) return _qnan64();
+
+    bool b_is_int = (floor(b) == b) && isfinite(b);
+    bool b_is_odd = b_is_int && (floor(b * 0.5lf) * 2.0lf != b);
+    uint64_t abits = bit_cast<uint64_t>(a);
+    bool a_neg_zero = (abits == 0x8000000000000000ULL);
+
+    if (a == 0.0lf) {
+        if (b < 0.0lf) return (a_neg_zero && b_is_odd) ? _inf64(1u) : _inf64(0u);
+        return (a_neg_zero && b_is_odd) ? -0.0lf : 0.0lf;
+    }
+    if (isinf(b)) {
+        double abs_a = abs(a);
+        if (abs_a == 1.0lf) return 1.0lf;
+        bool gt1 = abs_a > 1.0lf;
+        return (gt1 == (b > 0.0lf)) ? _inf64(0u) : 0.0lf;
+    }
+    if (isinf(a)) {
+        if (a > 0.0lf) return (b > 0.0lf) ? _inf64(0u) : 0.0lf;
+        if (b > 0.0lf) return b_is_odd ? _inf64(1u) : _inf64(0u);
+        return b_is_odd ? -0.0lf : 0.0lf;
+    }
+    if (a < 0.0lf) {
+        if (!b_is_int) return _qnan64();
+        double mag = f64_exp(b * f64_log(-a));
+        return b_is_odd ? -mag : mag;
+    }
+    return f64_exp(b * f64_log(a));
+}
+
 double f64_nextafter(double x, double y) {
     if (isnan(x) || isnan(y)) return _qnan64();
     if (x == y) return y;
@@ -149,6 +278,7 @@ void binary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 1u) r = a - b;
     else if (op == 2u) r = a * b;
     else if (op == 3u) r = a / b;
+    else if (op == 4u) r = f64_pow(a, b);
     else if (op == 5u) r = (isnan(a) || isnan(b)) ? _qnan64() : max(a, b);
     else if (op == 6u) r = (isnan(a) || isnan(b)) ? _qnan64() : min(a, b);
     else if (op == 13u) r = floor(a / b);

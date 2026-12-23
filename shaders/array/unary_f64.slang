@@ -35,6 +35,47 @@ static double _rint_even(double x) {
     return r;
 }
 
+// Pure IEEE-754 double exp(x) using Cody-Waite range reduction + Horner polynomial.
+// Avoids 64-bit SPIR-V ExtInst exp2/exp intrinsics that crash Mesa RADV ACO.
+static double _f64_exp(double x) {
+    if (isnan(x)) return _u64_qnan();
+    if (x > 709.78271289338397lf) return bit_cast<double>(uint64_t(0x7FF0000000000000ULL));
+    if (x < -745.13321910194122lf) return 0.0lf;
+    if (x == 0.0lf) return 1.0lf;
+
+    const double INV_LN2 = 1.44269504088896340736lf;
+    const double LN2_HI  = 0.69314718036912381649lf;
+    const double LN2_LO  = 1.90821492927058770002e-10lf;
+
+    double kf = _rint_even(x * INV_LN2);
+    int k = int(kf);
+    double r = (x - kf * LN2_HI) - kf * LN2_LO;
+
+    double p = 1.0lf / 6227020800.0lf;
+    p = p * r + 1.0lf / 479001600.0lf;
+    p = p * r + 1.0lf / 39916800.0lf;
+    p = p * r + 1.0lf / 3628800.0lf;
+    p = p * r + 1.0lf / 362880.0lf;
+    p = p * r + 1.0lf / 40320.0lf;
+    p = p * r + 1.0lf / 5040.0lf;
+    p = p * r + 1.0lf / 720.0lf;
+    p = p * r + 1.0lf / 120.0lf;
+    p = p * r + 1.0lf / 24.0lf;
+    p = p * r + 1.0lf / 6.0lf;
+    p = p * r + 0.5lf;
+    p = p * r + 1.0lf;
+    p = p * r + 1.0lf;
+
+    if (k < -1022) {
+        int k1 = k + 512;
+        double s0 = bit_cast<double>(uint64_t(511) << 52u); // 2^-512
+        double s1 = bit_cast<double>(uint64_t(k1 + 1023) << 52u);
+        return (p * s1) * s0;
+    }
+    double scale = bit_cast<double>(uint64_t(k + 1023) << 52u);
+    return p * scale;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void unary_f64(uint3 tid : SV_DispatchThreadID) {
@@ -62,6 +103,7 @@ void unary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 11u) r = isnan(x) ? x : min(max(x, pc.p0), pc.p1);
     else if (op == 12u) r = pc.p0;
     else if (op == 13u) r = pc.p0 + double(i) * pc.p1;
+    else if (op == 14u) r = _f64_exp(x);
     else r = _u64_qnan();
     Y[i] = r;
 }

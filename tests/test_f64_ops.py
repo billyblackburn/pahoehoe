@@ -67,8 +67,12 @@ def test_float64_unary_predicates_and_binary(dev):
     np.testing.assert_allclose(
         pahoe.clip(v, -0.75, 0.75).to_numpy(), np.clip(v_np, -0.75, 0.75), rtol=0, atol=0, equal_nan=True
     )
-    with pytest.raises(NotImplementedError, match="not implemented for float64"):
-        pahoe.exp(v)
+    exp_np = np.array([-750.0, -50.0, -1.5, -0.0, 0.0, 0.5, 1.0, 10.0, 100.0, 710.0, np.nan, np.inf, -np.inf], dtype=np.float64)
+    exp_arr = pahoe.asarray(exp_np, dtype=pahoe.float64, device=dev)
+    exp_got = pahoe.exp(exp_arr)
+    assert exp_got.dtype == pahoe.float64
+    np.testing.assert_allclose(exp_got.to_numpy(), np.exp(exp_np), rtol=1e-13, atol=1e-13, equal_nan=True)
+    np.testing.assert_allclose(pahoe.exp(v).to_numpy(), np.exp(v_np), rtol=1e-13, atol=1e-13, equal_nan=True)
 
     a_np = np.array([3.7, -3.7, 1.0, 2.5, -1.25, 0.5], dtype=np.float64)
     b_np = np.array([2.0, 2.0, 0.25, 1.75, 3.0, 1.5], dtype=np.float64)
@@ -123,8 +127,44 @@ def test_float64_unary_predicates_and_binary(dev):
     col_np = np.array([[1.0], [2.0], [3.0]], dtype=np.float64)
     col = pahoe.asarray(col_np, dtype=pahoe.float64, device=dev)
     np.testing.assert_allclose((mat * col).to_numpy(), mat_np * col_np, rtol=1e-13, atol=1e-13)
+    pow_got = pahoe.pow(a, b)
+    assert pow_got.dtype == pahoe.float64
+    np.testing.assert_allclose(pow_got.to_numpy(), np.power(a_np, b_np), rtol=1e-12, atol=1e-12, equal_nan=True)
+    # Integer exponents on negative bases and special values.
+    pa_np = np.array([-2.0, -2.0, -3.0, 0.0, 0.0, 1.0, 2.0, np.nan], dtype=np.float64)
+    pb_np = np.array([3.0, 2.0, 0.5, 0.0, 2.0, 5.0, -3.0, 2.0], dtype=np.float64)
+    pa = pahoe.asarray(pa_np, dtype=pahoe.float64, device=dev)
+    pb = pahoe.asarray(pb_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(
+        pahoe.pow(pa, pb).to_numpy(), np.power(pa_np, pb_np), rtol=1e-12, atol=1e-12, equal_nan=True
+    )
+    # Unimplemented float64 binary op still raises loudly.
     with pytest.raises(NotImplementedError, match="not implemented for float64"):
-        pahoe.pow(a, b)
+        pahoe.atan2(a, b)
+
+
+def test_float64_unique_flattened(dev):
+    if not _require_f64(dev):
+        return
+    u_np = np.array([[3.25, -1.5, np.nan], [3.25, 0.0, -1.5], [np.nan, 2.5, 0.0]], dtype=np.float64)
+    u = pahoe.asarray(u_np, dtype=pahoe.float64, device=dev)
+    vals, idx, inv, cnt = pahoe.unique(u, return_index=True, return_inverse=True, return_counts=True)
+    ref_vals, ref_idx, ref_inv, ref_cnt = np.unique(
+        u_np, return_index=True, return_inverse=True, return_counts=True
+    )
+    assert vals.dtype == pahoe.float64
+    assert vals.ndim == 1
+    assert inv.shape == u_np.shape
+    np.testing.assert_allclose(vals.to_numpy(), ref_vals, rtol=0, atol=0, equal_nan=True)
+    np.testing.assert_array_equal(idx.to_numpy(), ref_idx)
+    np.testing.assert_array_equal(inv.to_numpy(), ref_inv.reshape(u_np.shape))
+    np.testing.assert_array_equal(cnt.to_numpy(), ref_cnt)
+
+    # Empty float64 unique.
+    empty = pahoe.asarray(np.empty((0,), dtype=np.float64), dtype=pahoe.float64, device=dev)
+    ev, ei, einv, ec = pahoe.unique(empty, return_index=True, return_inverse=True, return_counts=True)
+    assert ev.dtype == pahoe.float64 and ev.shape == (0,)
+    assert ei.shape == (0,) and einv.shape == (0,) and ec.shape == (0,)
 
 
 def test_float64_casts_where_and_helpers(dev):
