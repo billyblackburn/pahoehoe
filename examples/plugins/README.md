@@ -4,6 +4,7 @@
 the tools you already use. Each plugin has a runnable or copy-paste example in this folder:
 
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
+- [`numpy_plugin_tour.py`](numpy_plugin_tour.py) — interactive marimo notebook touring NumPy/float64 GPU parity, `Device.stats()` zero-transfer residency, and Arrow/Polars/DuckDB plugins
 - [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
