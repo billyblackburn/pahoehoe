@@ -40,6 +40,14 @@ void c128_to_f64_real(uint3 tid : SV_DispatchThreadID) {
 }
 
 [shader("compute")] [numthreads(256, 1, 1)]
+void c128_to_f64_imag(uint3 tid : SV_DispatchThreadID) {
+    uint total = pc.p0;
+    uint idx = tid.x;
+    if (idx >= total) return;
+    OutReal[idx] = InCplx[idx].y;
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
 void f64_pad_crop(uint3 tid : SV_DispatchThreadID) {
     uint batch = pc.p0;
     uint src_n = pc.p1;

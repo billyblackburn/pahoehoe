@@ -51,3 +51,14 @@ void f64_cast(uint3 tid : SV_DispatchThreadID) {
     }
     store_from_f64(Y, i, load_as_f64(X, i, pc.src_dt), pc.dst_dt);
 }
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void c64_to_c128(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    float2 v = asfloat(X.Load2(i * 8u));
+    uint64_t re_bits = bit_cast<uint64_t>(double(v.x));
+    uint64_t im_bits = bit_cast<uint64_t>(double(v.y));
+    Y.Store4(i * 16u, uint4(uint(re_bits), uint(re_bits >> 32u), uint(im_bits), uint(im_bits >> 32u)));
+}

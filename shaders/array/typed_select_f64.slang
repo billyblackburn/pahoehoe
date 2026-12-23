@@ -59,6 +59,23 @@ void f64_transpose_nd(uint3 tid : SV_DispatchThreadID) {
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
+void c128_transpose_nd(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+
+    uint rem = i;
+    uint c3 = rem % pc.out_shape.w; rem /= pc.out_shape.w;
+    uint c2 = rem % pc.out_shape.z; rem /= pc.out_shape.z;
+    uint c1 = rem % pc.out_shape.y; rem /= pc.out_shape.y;
+    uint c0 = rem;
+
+    uint ia = c0 * pc.s0.x + c1 * pc.s0.y + c2 * pc.s0.z + c3 * pc.s0.w;
+    Out[2u * i] = In0[2u * ia];
+    Out[2u * i + 1u] = In0[2u * ia + 1u];
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
 void f64_concat_copy(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
     uint total = pc.p0 * pc.p1 * pc.p3;

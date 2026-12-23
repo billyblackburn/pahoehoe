@@ -324,8 +324,11 @@ def _cast(x: "Array", dtype: object) -> "Array":
         if x.dtype == complex64 and target == float64:
             return _cast(real(x), float64)
         if x.dtype == complex64 and target == complex128:
-            # Preserve the imaginary part (the real-only path below would drop it).
-            return asarray(x.to_numpy().astype(target), dtype=target, device=dev)
+            out_buf = _alloc_out(dev, x.shape, complex128)
+            if n > 0:
+                kern = dev.cached_kernel("array/cast_f64.slang", entry="c64_to_c128", num_buffers=2, push_bytes=16)
+                kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+            return Array(out_buf, x.shape, dtype=complex128)
         if target == complex128:
             return _cast(_cast(x, float64), complex128)
         if x.dtype == complex128:
@@ -949,7 +952,15 @@ def imag(x: Array) -> Array:
         return Array(out_buf, x.shape, dtype=float32)
     if x.dtype == complex128:
         _require_float64(x.device, "complex128 imag")
-        return asarray(x.to_numpy().imag, dtype=float64, device=x.device)
+        out_buf = _alloc_out(x.device, x.shape, float64)
+        if x.size > 0:
+            kern = x.device.cached_kernel("fft/fft_f64_real.slang", entry="c128_to_f64_imag", num_buffers=4, push_bytes=16)
+            kern.dispatch(
+                [out_buf, x.buffer, x.buffer, out_buf],
+                ((x.size + 255) // 256, 1, 1),
+                push=struct.pack("<4I", x.size, 0, 0, 0),
+            )
+        return Array(out_buf, x.shape, dtype=float64)
     return zeros_like(x)
 
 
@@ -980,9 +991,12 @@ def angle(x: Array) -> Array:
         out_buf = _alloc_out(x.device, x.shape, float32)
         _c64_dispatch(x.device, "c64_angle", x.buffer, x.buffer, out_buf, x.size)
         return Array(out_buf, x.shape, dtype=float32)
-    if _is_64bit_dtype(x.dtype):
-        _require_float64(x.device, f"angle({x.dtype})")
-        return asarray(np.angle(x.to_numpy()), dtype=float64, device=x.device)
+    if x.dtype == complex128:
+        _require_float64(x.device, "angle(complex128)")
+        return atan2(imag(x), real(x))
+    if x.dtype == float64:
+        _require_float64(x.device, "angle(float64)")
+        return atan2(zeros_like(x, dtype=float64), x)
     return atan2(zeros_like(x, dtype=float32), _cast(x, float32))
 
 
@@ -1018,6 +1032,10 @@ _F64_UNARY_OPS = {
     "unary_asinh": 30,
     "unary_acosh": 31,
     "unary_atanh": 32,
+    "unary_cbrt": 33,
+    "unary_sigmoid": 34,
+    "unary_silu": 35,
+    "unary_gelu": 36,
 }
 
 _F64_PRED_OPS = {
@@ -1147,6 +1165,9 @@ def gelu(x: Array) -> Array: return _unary(x, "unary_gelu")
 arcsin = asin
 arccos = acos
 arctan = atan
+arcsinh = asinh
+arccosh = acosh
+arctanh = atanh
 
 
 def floor(x: Array) -> Array:
@@ -1611,9 +1632,14 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
             push = struct.pack("<4I4I4I4I4i", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
             kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         return Array(out_buf, out_shape, dtype=float64)
-    if _is_64bit_dtype(x.dtype):
-        _require_float64(dev, f"permute_dims({x.dtype})")
-        return asarray(np.transpose(x.to_numpy(), ax), dtype=x.dtype, device=dev)
+    if x.dtype == complex128:
+        _require_float64(dev, "complex128 permute_dims")
+        out_buf = _alloc_out(dev, out_shape, complex128)
+        if n > 0:
+            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="c128_transpose_nd", num_buffers=4, push_bytes=80)
+            push = struct.pack("<4I4I4I4I4i", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
+            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=complex128)
     if x.dtype == float32:
         out_buf = _alloc_out(dev, out_shape, float32)
         if n > 0:
@@ -1696,9 +1722,16 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
             push = struct.pack("<4I4I4I4I4i", n, len(target), 0, 0, *oshp4, *istr4, *([0] * 8))
             kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         return Array(out_buf, target, dtype=float64)
-    if _is_64bit_dtype(x.dtype):
-        _require_float64(dev, f"broadcast_to({x.dtype})")
-        return asarray(np.broadcast_to(x.to_numpy(), target), dtype=x.dtype, device=dev)
+    if x.dtype == complex128:
+        _require_float64(dev, "complex128 broadcast_to")
+        out_buf = _alloc_out(dev, target, complex128)
+        if n > 0:
+            oshp4 = _pad4(target, pad=1)
+            istr4 = _broadcast_strides(x.shape, target)
+            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="c128_transpose_nd", num_buffers=4, push_bytes=80)
+            push = struct.pack("<4I4I4I4I4i", n, len(target), 0, 0, *oshp4, *istr4, *([0] * 8))
+            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, target, dtype=complex128)
     out_buf = _alloc_out(dev, target, x.dtype)
     if n > 0:
         oshp4 = _pad4(target, pad=1)
@@ -2747,14 +2780,36 @@ def isclose(
     aa = _as_gpu(a, device=dev)
     bb = _as_gpu(b, device=dev)
     if _is_complex_dtype(aa.dtype) or _is_complex_dtype(bb.dtype):
-        ac = _cast(aa, complex64) if (aa.dtype != complex128 and bb.dtype != complex128) else aa
-        bc = _cast(bb, complex64) if (aa.dtype != complex128 and bb.dtype != complex128) else bb
-        if ac.dtype == complex64 and bc.dtype == complex64:
-            return logical_and(
-                isclose(real(ac), real(bc), rtol=rtol, atol=atol, equal_nan=equal_nan),
-                isclose(imag(ac), imag(bc), rtol=rtol, atol=atol, equal_nan=equal_nan),
+        common = _promote(aa.dtype, bb.dtype)
+        if common == complex128:
+            _require_float64(dev, "complex128 isclose")
+            ac = _cast(aa, complex128) if aa.dtype != complex128 else aa
+            bc = _cast(bb, complex128) if bb.dtype != complex128 else bb
+            ra, ia = real(ac), imag(ac)
+            rb, ib = real(bc), imag(bc)
+            a_nan = logical_or(isnan(ra), isnan(ia))
+            b_nan = logical_or(isnan(rb), isnan(ib))
+            a_fin = logical_and(isfinite(ra), isfinite(ia))
+            b_fin = logical_and(isfinite(rb), isfinite(ib))
+            both_fin = logical_and(a_fin, b_fin)
+            fin = logical_and(
+                both_fin,
+                hypot(ra - rb, ia - ib) <= float(atol) + float(rtol) * hypot(rb, ib),
             )
-        return asarray(np.isclose(aa.to_numpy(), bb.to_numpy(), rtol=rtol, atol=atol, equal_nan=equal_nan), dtype=bool_, device=dev)
+            same_inf = logical_and(
+                logical_and(logical_not(both_fin), logical_and(logical_not(a_nan), logical_not(b_nan))),
+                logical_and(ra == rb, ia == ib),
+            )
+            res = logical_or(fin, same_inf)
+            if equal_nan:
+                res = logical_or(res, logical_and(a_nan, b_nan))
+            return res
+        ac = _cast(aa, complex64)
+        bc = _cast(bb, complex64)
+        return logical_and(
+            isclose(real(ac), real(bc), rtol=rtol, atol=atol, equal_nan=equal_nan),
+            isclose(imag(ac), imag(bc), rtol=rtol, atol=atol, equal_nan=equal_nan),
+        )
     fin = logical_and(logical_and(isfinite(aa), isfinite(bb)), abs(aa - bb) <= float(atol) + float(rtol) * abs(bb))
     same_inf = logical_and(logical_and(isinf(aa), isinf(bb)), aa == bb)
     res = logical_or(fin, same_inf)
@@ -5718,6 +5773,9 @@ for _uname, _ufn in (
     ("asinh", asinh),
     ("acosh", acosh),
     ("atanh", atanh),
+    ("arcsinh", asinh),
+    ("arccosh", acosh),
+    ("arctanh", atanh),
     ("floor", floor),
     ("ceil", ceil),
     ("trunc", trunc),

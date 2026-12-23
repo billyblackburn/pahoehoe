@@ -412,6 +412,64 @@ static double _f64_atanh(double x) {
     return 0.5lf * (_f64_log1p(x) - _f64_log1p(-x));
 }
 
+static double _f64_cbrt(double x) {
+    if (isnan(x) || isinf(x) || x == 0.0lf) return x;
+    uint64_t bits = bit_cast<uint64_t>(x);
+    bool neg = (bits >> 63u) != 0ULL;
+    uint64_t exp_bits = (bits >> 52u) & 0x7FFULL;
+    uint64_t frac = bits & 0x000FFFFFFFFFFFFFULL;
+    int e;
+    double m;
+    if (exp_bits == 0ULL) {
+        int k = 51;
+        while (k > 0 && (frac & (1ULL << uint(k))) == 0ULL) k -= 1;
+        uint64_t mbits = (frac << uint(52 - k)) & 0x000FFFFFFFFFFFFFULL;
+        m = bit_cast<double>((uint64_t(1023) << 52u) | mbits);
+        e = k - 1074;
+    } else {
+        m = bit_cast<double>((uint64_t(1023) << 52u) | frac);
+        e = int(exp_bits) - 1023;
+    }
+    int q = e / 3;
+    int rem = e - 3 * q;
+    if (rem < 0) {
+        rem += 3;
+        q -= 1;
+    }
+    double m_adj = (rem == 0) ? m : ((rem == 1) ? (m * 2.0lf) : (m * 4.0lf));
+    double y = (m_adj < 3.0lf) ? (0.71lf + 0.30lf * m_adj) : (1.14lf + 0.11lf * m_adj);
+    for (int iter = 0; iter < 4; ++iter) {
+        double y3 = y * y * y;
+        y = y * (y3 + 2.0lf * m_adj) / (2.0lf * y3 + m_adj);
+    }
+    double r = y * bit_cast<double>(uint64_t(q + 1023) << 52u);
+    return neg ? -r : r;
+}
+
+static double _f64_sigmoid(double x) {
+    if (isnan(x)) return _u64_qnan();
+    if (x >= 0.0lf) {
+        double e = _f64_exp(-x);
+        return 1.0lf / (1.0lf + e);
+    }
+    double e = _f64_exp(x);
+    return e / (1.0lf + e);
+}
+
+static double _f64_silu(double x) {
+    if (isnan(x)) return _u64_qnan();
+    if (isinf(x)) return (x > 0.0lf) ? x : 0.0lf;
+    return x * _f64_sigmoid(x);
+}
+
+static double _f64_gelu(double x) {
+    if (isnan(x)) return _u64_qnan();
+    if (isinf(x)) return (x > 0.0lf) ? x : 0.0lf;
+    const double SQRT_2_OVER_PI = 0.79788456080286535588lf;
+    double c = SQRT_2_OVER_PI * (x + 0.044715lf * x * x * x);
+    return 0.5lf * x * (1.0lf + _f64_tanh(c));
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void unary_f64(uint3 tid : SV_DispatchThreadID) {
@@ -470,6 +528,10 @@ void unary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 30u) r = _f64_asinh(x);
     else if (op == 31u) r = _f64_acosh(x);
     else if (op == 32u) r = _f64_atanh(x);
+    else if (op == 33u) r = _f64_cbrt(x);
+    else if (op == 34u) r = _f64_sigmoid(x);
+    else if (op == 35u) r = _f64_silu(x);
+    else if (op == 36u) r = _f64_gelu(x);
     else r = _u64_qnan();
     Y[i] = r;
 }

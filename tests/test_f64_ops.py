@@ -682,3 +682,174 @@ def test_float64_searchsorted_isin_rankdata(dev):
     st = dev.stats()
     assert st.uploads == 0 and st.downloads == 0 and st.dispatches > 0
     assert ss.shape == q.shape and ii.shape == el.shape and rr.shape == r.shape
+
+
+def test_float64_cbrt_and_activations(dev):
+    if not _require_f64(dev):
+        return
+    cbrt_np = np.array(
+        [
+            -1e308, -1e300, -64.0, -27.0, -2.5, -1.0, -1e-315, -1e-320, -0.0,
+            0.0, 1e-320, 1e-315, 1.0, 2.5, 27.0, 64.0, 1e300, 1e308,
+            np.inf, -np.inf, np.nan,
+        ],
+        dtype=np.float64,
+    )
+    cbrt_arr = pahoe.asarray(cbrt_np, dtype=pahoe.float64, device=dev)
+    cbrt_got = pahoe.cbrt(cbrt_arr)
+    assert cbrt_got.dtype == pahoe.float64
+    cbrt_out = cbrt_got.to_numpy()
+    # Skip subnormal elements only if backend flushes subnormals? Check exact parity first:
+    np.testing.assert_allclose(cbrt_out, np.cbrt(cbrt_np), rtol=1e-13, atol=1e-13, equal_nan=True)
+    np.testing.assert_array_equal(np.signbit(cbrt_out[:-1]), np.signbit(np.cbrt(cbrt_np)[:-1]))
+    np.testing.assert_allclose(np.cbrt(cbrt_arr).to_numpy(), np.cbrt(cbrt_np), rtol=1e-13, atol=1e-13, equal_nan=True)
+
+    act_np = np.array(
+        [-1000.0, -50.0, -2.5, -0.5, 0.0, 0.5, 2.5, 50.0, 1000.0, np.inf, -np.inf, np.nan],
+        dtype=np.float64,
+    )
+    act_arr = pahoe.asarray(act_np, dtype=pahoe.float64, device=dev)
+    sig_ref = np.where(
+        np.isnan(act_np),
+        np.nan,
+        np.where(
+            act_np >= 0.0,
+            1.0 / (1.0 + np.exp(-np.clip(act_np, -709.0, 709.0))),
+            np.exp(np.clip(act_np, -709.0, 709.0)) / (1.0 + np.exp(np.clip(act_np, -709.0, 709.0))),
+        ),
+    )
+    sig_ref = np.where(act_np == -np.inf, 0.0, np.where(act_np == np.inf, 1.0, sig_ref))
+    silu_ref = np.where(
+        np.isnan(act_np),
+        np.nan,
+        np.where(np.isinf(act_np), np.where(act_np > 0.0, np.inf, 0.0), act_np * sig_ref),
+    )
+    c_arg = np.sqrt(2.0 / np.pi) * (act_np + 0.044715 * act_np ** 3)
+    gelu_ref = np.where(
+        np.isnan(act_np),
+        np.nan,
+        np.where(np.isinf(act_np), np.where(act_np > 0.0, np.inf, 0.0), 0.5 * act_np * (1.0 + np.tanh(c_arg))),
+    )
+    for fn, ref in (
+        (pahoe.sigmoid, sig_ref),
+        (pahoe.silu, silu_ref),
+        (pahoe.gelu, gelu_ref),
+    ):
+        got = fn(act_arr)
+        assert got.dtype == pahoe.float64
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+    # Inverse hyperbolic ufunc aliases on float64.
+    u_np = np.array([-0.75, -0.25, 0.0, 0.25, 0.75], dtype=np.float64)
+    u_arr = pahoe.asarray(u_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(np.arcsinh(u_arr).to_numpy(), np.arcsinh(u_np), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(np.arctanh(u_arr).to_numpy(), np.arctanh(u_np), rtol=1e-12, atol=1e-12)
+    c_np = np.array([1.0, 1.25, 2.5, 10.0], dtype=np.float64)
+    c_arr = pahoe.asarray(c_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(np.arccosh(c_arr).to_numpy(), np.arccosh(c_np), rtol=1e-12, atol=1e-12)
+
+
+def test_complex128_gpu_ops_and_residency(dev):
+    if not _require_f64(dev):
+        return
+    rng = np.random.default_rng(4107)
+    z_np = (rng.normal(size=(2, 3, 5)) + 1j * rng.normal(size=(2, 3, 5))).astype(np.complex128)
+    z = pahoe.asarray(z_np, dtype=pahoe.complex128, device=dev)
+
+    # Non-power-of-two shape + real/imag/conj/angle/permute/broadcast/cast.
+    np.testing.assert_allclose(pahoe.real(z).to_numpy(), z_np.real, rtol=0, atol=0)
+    np.testing.assert_allclose(pahoe.imag(z).to_numpy(), z_np.imag, rtol=0, atol=0)
+    np.testing.assert_allclose(pahoe.conj(z).to_numpy(), np.conj(z_np), rtol=0, atol=0)
+    np.testing.assert_allclose(pahoe.angle(z).to_numpy(), np.angle(z_np), rtol=1e-13, atol=1e-13)
+
+    # angle on float64 including signed zero, inf, and NaN.
+    rf_np = np.array([-np.inf, -2.5, -0.0, 0.0, 2.5, np.inf, np.nan], dtype=np.float64)
+    rf = pahoe.asarray(rf_np, dtype=pahoe.float64, device=dev)
+    ang_rf = pahoe.angle(rf)
+    assert ang_rf.dtype == pahoe.float64
+    np.testing.assert_allclose(ang_rf.to_numpy(), np.angle(rf_np), rtol=1e-13, atol=1e-13, equal_nan=True)
+
+    # Casts complex64 <-> complex128 preserve imaginary part (including empty).
+    z64 = pahoe.astype(z, pahoe.complex64)
+    assert z64.dtype == pahoe.complex64
+    np.testing.assert_allclose(z64.to_numpy(), z_np.astype(np.complex64), rtol=1e-6, atol=1e-6)
+    z128_rt = pahoe.astype(z64, pahoe.complex128)
+    assert z128_rt.dtype == pahoe.complex128
+    np.testing.assert_allclose(z128_rt.to_numpy(), z_np.astype(np.complex64).astype(np.complex128), rtol=0, atol=0)
+    empty_c64 = pahoe.asarray(np.empty((0,), dtype=np.complex64), dtype=pahoe.complex64, device=dev)
+    empty_c128 = pahoe.astype(empty_c64, pahoe.complex128)
+    assert empty_c128.dtype == pahoe.complex128 and empty_c128.shape == (0,)
+    assert pahoe.imag(empty_c128).dtype == pahoe.float64 and pahoe.imag(empty_c128).shape == (0,)
+
+    # permute_dims / transpose / broadcast_to on complex128.
+    zt = pahoe.permute_dims(z, (2, 0, 1))
+    assert zt.dtype == pahoe.complex128
+    np.testing.assert_allclose(zt.to_numpy(), np.transpose(z_np, (2, 0, 1)), rtol=0, atol=0)
+    np.testing.assert_allclose(pahoe.transpose(z).to_numpy(), np.transpose(z_np), rtol=0, atol=0)
+    row_np = z_np[:1, :, :1]
+    row = pahoe.asarray(row_np, dtype=pahoe.complex128, device=dev)
+    zb = pahoe.broadcast_to(row, (2, 3, 5))
+    assert zb.dtype == pahoe.complex128
+    np.testing.assert_allclose(zb.to_numpy(), np.broadcast_to(row_np, (2, 3, 5)), rtol=0, atol=0)
+
+    # isclose / allclose on complex128 including inf/NaN semantics & mixed complex64/float64.
+    ca_np = np.array(
+        [
+            1 + 2j,
+            1 + 2j,
+            complex(np.inf, 0),
+            complex(np.inf, 1),
+            complex(np.inf, np.nan),
+            complex(np.nan, 0),
+            complex(np.nan, 0),
+            complex(-np.inf, 0),
+        ],
+        dtype=np.complex128,
+    )
+    cb_np = np.array(
+        [
+            1 + 2j,
+            1 + 2.00001j,
+            complex(np.inf, 0),
+            complex(np.inf, 2),
+            complex(np.inf, np.nan),
+            complex(np.nan, 1),
+            complex(0, np.nan),
+            complex(np.inf, 0),
+        ],
+        dtype=np.complex128,
+    )
+    ca = pahoe.asarray(ca_np, dtype=pahoe.complex128, device=dev)
+    cb = pahoe.asarray(cb_np, dtype=pahoe.complex128, device=dev)
+    for eq_nan in (False, True):
+        got = pahoe.isclose(ca, cb, equal_nan=eq_nan)
+        assert got.dtype == pahoe.bool_
+        np.testing.assert_array_equal(got.to_numpy(), np.isclose(ca_np, cb_np, equal_nan=eq_nan))
+        assert pahoe.allclose(ca, cb, equal_nan=eq_nan) is bool(np.allclose(ca_np, cb_np, equal_nan=eq_nan))
+
+    # Broadcasting & mixed complex64 + float64 promotion to complex128.
+    mix_c_np = np.array([1.0 + 0.0j, 2.0 + 1e-12j], dtype=np.complex64)
+    mix_f_np = np.array([1.0, 2.0], dtype=np.float64)
+    mix_c = pahoe.asarray(mix_c_np, dtype=pahoe.complex64, device=dev)
+    mix_f = pahoe.asarray(mix_f_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_array_equal(
+        pahoe.isclose(mix_c, mix_f, rtol=1e-9, atol=1e-9).to_numpy(),
+        np.isclose(mix_c_np, mix_f_np, rtol=1e-9, atol=1e-9),
+    )
+
+    # Zero-transfer GPU residency across the entire composed complex128 + new float64 pipeline.
+    dev.reset_stats()
+    r_part = pahoe.cbrt(pahoe.real(z))
+    i_part = pahoe.gelu(pahoe.imag(z))
+    a_part = pahoe.silu(pahoe.sigmoid(pahoe.angle(z)))
+    z_t = pahoe.permute_dims(z, (2, 0, 1))
+    z_b = pahoe.broadcast_to(row, (2, 3, 5))
+    z_round = pahoe.astype(pahoe.astype(z, pahoe.complex64), pahoe.complex128)
+    ic = pahoe.isclose(z, z_round, rtol=1e-5, atol=1e-5)
+    ic2 = pahoe.isclose(mix_c, mix_f, rtol=1e-9, atol=1e-9)
+    st = dev.stats()
+    assert st.uploads == 0 and st.upload_bytes == 0
+    assert st.downloads == 0 and st.download_bytes == 0
+    assert st.dispatches > 0
+    assert r_part.shape == z.shape and i_part.shape == z.shape and a_part.shape == z.shape
+    assert z_t.shape == (5, 2, 3) and z_b.shape == z.shape and ic.shape == z.shape and ic2.shape == (2,)
