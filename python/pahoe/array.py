@@ -3574,6 +3574,225 @@ def _unique_core(
     return values, counts, indices, inverse
 
 
+def _unique_axis_core(
+    x: Array,
+    axis: Any,
+    *,
+    want_counts: builtins.bool,
+    want_indices: builtins.bool,
+    want_inverse: builtins.bool,
+) -> Tuple[Array, Optional[Array], Optional[Array], Optional[Array]]:
+    x = _as_gpu(x)
+    if x.dtype not in _KEY_MAPS and x.dtype != float64:
+        raise NotImplementedError(f"unique is not implemented for dtype {x.dtype}")
+    is_f64 = x.dtype == float64
+    if is_f64:
+        _require_float64(x.device, "float64 unique(axis=...)")
+    if not isinstance(axis, (int, np.integer)):
+        raise TypeError("axis must be an integer or None")
+    dev = x.device
+    ax = _normalize_axis(int(axis), x.ndim)
+    L = x.shape[ax]
+    rest_shape = x.shape[:ax] + x.shape[ax + 1 :]
+    R = _prod(rest_shape)
+    if L == 0:
+        vals = Array(_alloc_out(dev, x.shape, x.dtype), x.shape, dtype=x.dtype)
+        counts = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_counts else None
+        indices = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_indices else None
+        inverse = Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) if want_inverse else None
+        return vals, counts, indices, inverse
+
+    # Move the unique axis to the front so slices become contiguous rows (L, R).
+    if ax == 0:
+        x2 = x.reshape((L, R))
+    else:
+        order = (ax,) + tuple(i for i in range(x.ndim) if i != ax)
+        x2 = permute_dims(x, order).reshape((L, R))
+
+    n_cells = L * R
+    keymap = _key_map_name(x.dtype, equality=True)
+    dummy = dev._dummy_buffer()
+    if is_f64:
+        mapped_buf = dev.buffer((builtins.max(1, n_cells),), np.float64)
+        if n_cells > 0:
+            map_kern = dev.cached_specialized_kernel(
+                "array/sort_f64.slang", entry="map_keys_f64", specialize=[keymap], optimize="high"
+            )
+            map_kern.dispatch(
+                [x2.buffer, dummy, dummy, mapped_buf, dummy],
+                ((n_cells + 255) // 256, 1, 1),
+                push=struct.pack("<4I", n_cells, 0, 0, 0),
+            )
+        key_ty = np.float64
+    else:
+        mapped_buf = dev.buffer((builtins.max(1, n_cells),), np.uint32)
+        if n_cells > 0:
+            _ops_dispatch(
+                dev,
+                "map_keys",
+                [keymap],
+                [x2.buffer, None, None, mapped_buf],
+                n_cells,
+                _pack_ops_pc(n=n_cells),
+            )
+        key_ty = np.uint32
+
+    ids0 = dev.buffer((builtins.max(1, L),), np.int32)
+    keep: list[Any] = []
+    if L <= _SCAN_TILE:
+        # Small slice count: bitonic sort of row ids comparing whole rows in one workgroup.
+        if is_f64:
+            row_sort_kern = dev.cached_specialized_kernel(
+                "array/sort_rows_bitonic_f64.slang", entry="bitonic_row_ids_f64", specialize=(), optimize="high"
+            )
+        else:
+            row_sort_kern = dev.cached_specialized_kernel(
+                "array/sort_rows_bitonic.slang", entry="bitonic_row_ids", specialize=(), optimize="high"
+            )
+        row_sort_kern.dispatch([mapped_buf, ids0], (1, 1, 1), push=struct.pack("<4I", L, R, 0, 0))
+    else:
+        ids1 = dev.buffer((builtins.max(1, L),), np.int32)
+        _ops_dispatch(dev, "init_iota", [], [None, None, None, ids0], L, _pack_ops_pc(n=L))
+        blocks = (L + 255) // 256
+        if R > 0:
+            k0 = dev.buffer((builtins.max(1, L),), key_ty)
+            k1 = dev.buffer((builtins.max(1, L),), key_ty)
+            if is_f64:
+                gather_kern = dev.cached_specialized_kernel(
+                    "array/sort_rows_f64.slang", entry="gather_row_column_f64", specialize=(), optimize="high"
+                )
+                hist_kern = dev.cached_specialized_kernel(
+                    "array/sort_radix_f64_hist.slang", entry="radix_hist", specialize=(), optimize="high"
+                )
+                scatter_kern = dev.cached_specialized_kernel(
+                    "array/sort_f64.slang",
+                    entry="radix_scatter",
+                    specialize=[keymap, "1"],
+                    optimize="high",
+                )
+                n_passes = 16
+            else:
+                gather_kern = dev.cached_specialized_kernel(
+                    "array/sort_rows.slang", entry="gather_row_column", specialize=(), optimize="high"
+                )
+                hist_kern = dev.cached_specialized_kernel(
+                    "array/sort_radix.slang", entry="radix_hist", specialize=(), optimize="high"
+                )
+                scatter_kern = dev.cached_specialized_kernel(
+                    "array/sort_radix.slang",
+                    entry="radix_scatter",
+                    specialize=["KeyI32", "1"],
+                    optimize="high",
+                )
+                n_passes = 8
+
+            # Stable LSD radix passes over columns from last to first produce lexicographic rows.
+            # An even pass count leaves the sorted row ids back in ids0.
+            for col in range(R - 1, -1, -1):
+                gather_kern.dispatch(
+                    [mapped_buf, ids0, k0],
+                    ((L + 255) // 256, 1, 1),
+                    push=struct.pack("<4I", L, R, col, 0),
+                )
+                cur_k, nxt_k = k0, k1
+                cur_ids, nxt_ids = ids0, ids1
+                for p in range(n_passes):
+                    shift = p * 4
+                    hist = dev.buffer((blocks * 16,), np.uint32)
+                    hist_kern.dispatch(
+                        [cur_k, dummy, dummy, hist, dummy],
+                        (blocks, 1, 1),
+                        push=struct.pack("<4I", L, blocks, shift, 0),
+                    )
+                    prefix = _scan_buffer(dev, hist, 1, blocks, 16, "AddI32", np.uint32)
+                    scatter_kern.dispatch(
+                        [cur_k, cur_ids, prefix, nxt_k, nxt_ids],
+                        (blocks, 1, 1),
+                        push=struct.pack("<4I", L, blocks, shift, 0),
+                    )
+                    keep.extend((hist, prefix))
+                    cur_k, nxt_k = nxt_k, cur_k
+                    cur_ids, nxt_ids = nxt_ids, cur_ids
+
+    flags_buf = _alloc_out(dev, (L,), int32)
+    if is_f64:
+        flags_kern = dev.cached_specialized_kernel(
+            "array/sort_rows_f64_flags.slang", entry="row_adjacent_flags_f64", specialize=(), optimize="high"
+        )
+        flags_kern.dispatch(
+            [mapped_buf, ids0, flags_buf],
+            ((L + 255) // 256, 1, 1),
+            push=struct.pack("<4I", L, R, 0, 0),
+        )
+    else:
+        flags_kern = dev.cached_specialized_kernel(
+            "array/sort_rows.slang", entry="row_adjacent_flags", specialize=(), optimize="high"
+        )
+        flags_kern.dispatch(
+            [mapped_buf, ids0, flags_buf],
+            ((L + 255) // 256, 1, 1),
+            push=struct.pack("<4I", L, R, 0, 0),
+        )
+    flags = Array(flags_buf, (L,), dtype=int32)
+    rank = _scan_impl(flags, "add", None, int32)
+    n_unique = int(sum(flags).to_numpy())
+
+    counts = None
+    if want_counts:
+        counts = zeros((n_unique,), dtype=int32, device=dev)
+        if n_unique > 0:
+            _ops_dispatch(
+                dev, "unique_counts", [], [rank.buffer, None, None, counts.buffer], L, _pack_ops_pc(n=L)
+            )
+
+    idx_buf = _alloc_out(dev, (n_unique,), int32)
+    if n_unique > 0:
+        _ops_dispatch(
+            dev,
+            "unique_first_indices",
+            [],
+            [rank.buffer, ids0, None, idx_buf],
+            L,
+            _pack_ops_pc(n=L),
+        )
+    indices = Array(idx_buf, (n_unique,), dtype=int32) if want_indices else None
+
+    inverse = None
+    if want_inverse:
+        inv_buf = _alloc_out(dev, (L,), int32)
+        _ops_dispatch(
+            dev,
+            "scatter_inverse",
+            [],
+            [ids0, rank.buffer, None, inv_buf],
+            L,
+            _pack_ops_pc(n=L),
+        )
+        inverse = Array(inv_buf, (L,), dtype=int32)
+
+    vals_buf = _alloc_out(dev, (n_unique, R), x.dtype)
+    if n_unique * R > 0:
+        if is_f64:
+            row_gather = dev.cached_specialized_kernel(
+                "array/sort_rows_f64.slang", entry="gather_unique_rows_f64", specialize=(), optimize="high"
+            )
+        else:
+            row_gather = dev.cached_specialized_kernel(
+                "array/sort_rows.slang", entry="gather_unique_rows", specialize=(), optimize="high"
+            )
+        row_gather.dispatch(
+            [x2.buffer, idx_buf, vals_buf],
+            ((n_unique * R + 255) // 256, 1, 1),
+            push=struct.pack("<4I", n_unique * R, R, 0, 0),
+        )
+    vals = Array(vals_buf, (n_unique,) + rest_shape, dtype=x.dtype)
+    if ax != 0:
+        ndim = x.ndim
+        axes = tuple(range(1, ax + 1)) + (0,) + tuple(range(ax + 1, ndim))
+        vals = permute_dims(vals, axes)
+    return vals, counts, indices, inverse
+
+
 def unique_values(x: Array) -> Array:
     x = _as_gpu(x)
     vals, _, _, _ = _unique_core(x, want_counts=False, want_indices=False, want_inverse=False)
@@ -3609,16 +3828,23 @@ def unique(
     sorted: builtins.bool = True,
 ) -> Any:
     x = _as_gpu(ar)
-    if axis is not None:
-        raise NotImplementedError("unique with axis is not supported yet")
     if not equal_nan:
         raise NotImplementedError("unique(equal_nan=False) is not supported")
-    vals, counts, indices, inverse = _unique_core(
-        x,
-        want_counts=return_counts,
-        want_indices=return_index,
-        want_inverse=return_inverse,
-    )
+    if axis is not None:
+        vals, counts, indices, inverse = _unique_axis_core(
+            x,
+            axis,
+            want_counts=return_counts,
+            want_indices=return_index,
+            want_inverse=return_inverse,
+        )
+    else:
+        vals, counts, indices, inverse = _unique_core(
+            x,
+            want_counts=return_counts,
+            want_indices=return_index,
+            want_inverse=return_inverse,
+        )
     out: list[Any] = [vals]
     if return_index:
         out.append(indices)

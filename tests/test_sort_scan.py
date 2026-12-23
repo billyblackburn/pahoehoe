@@ -510,9 +510,107 @@ def test_unique_family_and_nep18(dev):
     assert pahoe.unique_values(empty).shape == (0,)
     assert pahoe.unique(empty, return_counts=True)[1].shape == (0,)
     with pytest.raises(NotImplementedError):
-        pahoe.unique(x2, axis=0)
-    with pytest.raises(NotImplementedError):
         pahoe.unique(x2, equal_nan=False)
+
+
+def _assert_unique_axis_matches(dev, x_np, axis, dtype=None):
+    if dtype is None:
+        x = pahoe.asarray(x_np, device=dev)
+    else:
+        x = pahoe.asarray(x_np, dtype=dtype, device=dev)
+    got = pahoe.unique(x, axis=axis, return_index=True, return_inverse=True, return_counts=True)
+    ref = np.unique(x_np, axis=axis, return_index=True, return_inverse=True, return_counts=True)
+    np.testing.assert_allclose(got[0].to_numpy(), ref[0], equal_nan=True)
+    np.testing.assert_array_equal(got[1].to_numpy(), ref[1])
+    np.testing.assert_array_equal(got[2].to_numpy(), ref[2])
+    np.testing.assert_array_equal(got[3].to_numpy(), ref[3])
+    assert got[0].shape == ref[0].shape
+    only = pahoe.unique(x, axis=axis)
+    np.testing.assert_allclose(only.to_numpy(), ref[0], equal_nan=True)
+
+
+def test_unique_axis(dev):
+    a_np = np.array(
+        [[3, 1, 2], [1, 2, 3], [3, 1, 2], [1, 2, 3], [5, 5, 5], [1, 2, 3]], dtype=np.int32
+    )
+    for axis in (0, 1, -1, -2):
+        _assert_unique_axis_matches(dev, a_np, axis)
+
+    a3_np = np.array(
+        [
+            [[1, 2], [3, 4], [5, 6]],
+            [[1, 2], [3, 4], [5, 6]],
+            [[7, 8], [9, 10], [11, 12]],
+            [[7, 8], [9, 10], [11, 12]],
+        ],
+        dtype=np.int32,
+    )
+    for axis in (0, 1, 2, -1):
+        _assert_unique_axis_matches(dev, a3_np, axis)
+
+    rng = np.random.default_rng(3083)
+    one_d = np.array([3, 1, 3, 2, 1], dtype=np.int32)
+    _assert_unique_axis_matches(dev, one_d, 0)
+    big_one_d = rng.integers(0, 5, size=1300, dtype=np.int32)
+    _assert_unique_axis_matches(dev, big_one_d, 0)
+
+    f_np = rng.normal(size=(40, 5)).astype(np.float32)
+    f_np[7] = f_np[2]
+    f_np[19] = f_np[2]
+    f_np[30] = f_np[11]
+    _assert_unique_axis_matches(dev, f_np, 0)
+    f_cols = f_np.T.copy()
+    f_cols[:, 8] = f_cols[:, 3]
+    f_cols[:, 20] = f_cols[:, 3]
+    _assert_unique_axis_matches(dev, f_cols, 1)
+
+    b_np = rng.integers(0, 2, size=(20, 4), dtype=np.int32).astype(bool)
+    b_np[10] = b_np[1]
+    _assert_unique_axis_matches(dev, b_np, 0)
+    _assert_unique_axis_matches(dev, b_np, 1)
+
+    # Large row count exercises multi-block row histogram/scatter.
+    big_np = rng.integers(0, 4, size=(1300, 3), dtype=np.int32)
+    _assert_unique_axis_matches(dev, big_np, 0)
+    _assert_unique_axis_matches(dev, big_np, 1)
+
+    # equal_nan=True makes NaN-containing slices equal and canonicalizes -0/+0 for grouping.
+    nan_rows_np = np.array(
+        [[1.0, -0.0], [1.0, 0.0], [1.0, np.nan], [1.0, np.nan], [2.0, 3.0]], dtype=np.float32
+    )
+    nan_rows = pahoe.asarray(nan_rows_np, device=dev)
+    vals, idx, inv, cnt = pahoe.unique(
+        nan_rows, axis=0, return_index=True, return_inverse=True, return_counts=True
+    )
+    np.testing.assert_allclose(vals.to_numpy(), [[1.0, 0.0], [1.0, np.nan], [2.0, 3.0]], equal_nan=True)
+    np.testing.assert_array_equal(idx.to_numpy(), [0, 2, 4])
+    np.testing.assert_array_equal(inv.to_numpy(), [0, 0, 1, 1, 2])
+    np.testing.assert_array_equal(cnt.to_numpy(), [2, 2, 1])
+
+    # Empty dimensions match NumPy's axis semantics, including zero-width slices.
+    for shape, axis in (
+        ((0, 3), 1),
+        ((0, 3), 0),
+        ((2, 0), 0),
+        ((2, 0), 1),
+        ((0,), 0),
+    ):
+        e_np = np.empty(shape, dtype=np.int32)
+        _assert_unique_axis_matches(dev, e_np, axis)
+
+    # Float64 axis path (uses float64 key maps / radix sort and f64 row helpers).
+    if dev.info().has_float64:
+        q_np = rng.integers(-2, 3, size=(6, 4)).astype(np.float64)
+        q_np[4] = q_np[1]
+        _assert_unique_axis_matches(dev, q_np, 0, dtype=pahoe.float64)
+        _assert_unique_axis_matches(dev, q_np.T.copy(), 1, dtype=pahoe.float64)
+        q_big_np = rng.integers(-2, 3, size=(1100, 2)).astype(np.float64)
+        _assert_unique_axis_matches(dev, q_big_np, 0, dtype=pahoe.float64)
+
+    with pytest.raises(ValueError):
+        pahoe.unique(pahoe.asarray(a_np, device=dev), axis=2)
+    with pytest.raises(NotImplementedError):
+        pahoe.unique(pahoe.asarray(a_np, device=dev), axis=0, equal_nan=False)
 
 
 # ---------------------------------------------------------------------------
