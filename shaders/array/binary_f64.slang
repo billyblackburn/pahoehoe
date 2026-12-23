@@ -133,20 +133,30 @@ static double f64_exp(double x) {
 }
 
 static double f64_log(double x) {
-    if (isnan(x) || x < 0.0lf) return _qnan64();
-    if (x == 0.0lf) return _inf64(1u);
-    if (isinf(x)) return _inf64(0u);
-
     uint64_t bits = bit_cast<uint64_t>(x);
-    int e = int((bits >> 52u) & 0x7FFULL) - 1023;
-    if (e == -1023) {
-        // Normalize subnormal.
-        x *= 4503599627370496.0lf; // 2^52
-        bits = bit_cast<uint64_t>(x);
-        e = int((bits >> 52u) & 0x7FFULL) - 1023 - 52;
+    uint64_t exp_bits = (bits >> 52u) & 0x7FFULL;
+    uint64_t frac = bits & 0x000FFFFFFFFFFFFFULL;
+    bool neg = (bits >> 63u) != 0ULL;
+    if (exp_bits == 0x7FFULL) {
+        if (frac != 0ULL || neg) return _qnan64();
+        return _inf64(0u);
     }
-    uint64_t mbits = (bits & 0x000FFFFFFFFFFFFFULL) | 0x3FF0000000000000ULL;
-    double m = bit_cast<double>(mbits);
+    if (exp_bits == 0ULL && frac == 0ULL) return _inf64(1u); // +0 and -0
+    if (neg) return _qnan64();
+    int e = int(exp_bits) - 1023;
+    double m;
+    if (exp_bits == 0ULL) {
+        // Normalize subnormals with pure bit shifts (portable on FTZ backends);
+        // avoid comparisons/multiplies on subnormal inputs that FTZ would flush.
+        int k = 51;
+        while (k > 0 && (frac & (1ULL << uint(k))) == 0ULL) k -= 1;
+        uint64_t mbits = (frac << uint(52 - k)) & 0x000FFFFFFFFFFFFFULL;
+        m = bit_cast<double>((uint64_t(1023) << 52u) | mbits);
+        e = k - 1074;
+    } else {
+        uint64_t mbits = (bits & 0x000FFFFFFFFFFFFFULL) | 0x3FF0000000000000ULL;
+        m = bit_cast<double>(mbits);
+    }
     if (m > 1.41421356237309504880lf) {
         m *= 0.5lf;
         e += 1;
@@ -172,6 +182,60 @@ static double f64_log(double x) {
     const double LN2_LO = 1.90821492927058770002e-10lf;
     double ef = double(e);
     return ef * LN2_HI + (ln_m + ef * LN2_LO);
+}
+
+static double f64_log1p(double x) {
+    if (isnan(x)) return _qnan64();
+    if (x < -1.0lf) return _qnan64();
+    if (x == -1.0lf) return _inf64(1u);
+    if (isinf(x)) return x;
+    if (x == 0.0lf) return x;
+    double u = 1.0lf + x;
+    if (u == 1.0lf) return x;
+    return f64_log(u) * (x / (u - 1.0lf));
+}
+
+static double f64_atan_poly(double t) {
+    double s = t * t;
+    double p = 1.0lf / 41.0lf;
+    p = p * s - 1.0lf / 39.0lf;
+    p = p * s + 1.0lf / 37.0lf;
+    p = p * s - 1.0lf / 35.0lf;
+    p = p * s + 1.0lf / 33.0lf;
+    p = p * s - 1.0lf / 31.0lf;
+    p = p * s + 1.0lf / 29.0lf;
+    p = p * s - 1.0lf / 27.0lf;
+    p = p * s + 1.0lf / 25.0lf;
+    p = p * s - 1.0lf / 23.0lf;
+    p = p * s + 1.0lf / 21.0lf;
+    p = p * s - 1.0lf / 19.0lf;
+    p = p * s + 1.0lf / 17.0lf;
+    p = p * s - 1.0lf / 15.0lf;
+    p = p * s + 1.0lf / 13.0lf;
+    p = p * s - 1.0lf / 11.0lf;
+    p = p * s + 1.0lf / 9.0lf;
+    p = p * s - 1.0lf / 7.0lf;
+    p = p * s + 1.0lf / 5.0lf;
+    p = p * s - 1.0lf / 3.0lf;
+    p = p * s + 1.0lf;
+    return t * p;
+}
+
+static double f64_atan_unit(double ax) {
+    const double TAN_PI_8 = 0.41421356237309504880lf;
+    if (ax > TAN_PI_8) {
+        return 0.78539816339744830962lf + f64_atan_poly((ax - 1.0lf) / (ax + 1.0lf));
+    }
+    return f64_atan_poly(ax);
+}
+
+static double f64_atan(double x) {
+    if (isnan(x)) return _qnan64();
+    if (isinf(x)) return (x > 0.0lf) ? 1.57079632679489661923lf : -1.57079632679489661923lf;
+    if (x == 0.0lf) return x;
+    double ax = abs(x);
+    double r = (ax > 1.0lf) ? (1.57079632679489661923lf - f64_atan_unit(1.0lf / ax)) : f64_atan_unit(ax);
+    return (x < 0.0lf) ? -r : r;
 }
 
 static double f64_pow(double a, double b) {
@@ -205,6 +269,43 @@ static double f64_pow(double a, double b) {
         return b_is_odd ? -mag : mag;
     }
     return f64_exp(b * f64_log(a));
+}
+
+static double f64_atan2(double y, double x) {
+    const double PI = 3.14159265358979323846lf;
+    const double PI_OVER_2 = 1.57079632679489661923lf;
+    const double PI_OVER_4 = 0.78539816339744830962lf;
+    if (isnan(y) || isnan(x)) return _qnan64();
+    bool sy = (bit_cast<uint64_t>(y) >> 63u) != 0ULL;
+    bool sx = (bit_cast<uint64_t>(x) >> 63u) != 0ULL;
+    if (isinf(y)) {
+        double a;
+        if (isinf(x)) a = sx ? (3.0lf * PI_OVER_4) : PI_OVER_4;
+        else a = PI_OVER_2;
+        return sy ? -a : a;
+    }
+    if (isinf(x)) {
+        if (!sx) return sy ? -0.0lf : 0.0lf;
+        return sy ? -PI : PI;
+    }
+    if (y == 0.0lf) {
+        if (!sx) return sy ? -0.0lf : 0.0lf;
+        return sy ? -PI : PI;
+    }
+    if (x == 0.0lf) return sy ? -PI_OVER_2 : PI_OVER_2;
+    double ax = abs(x);
+    double ay = abs(y);
+    double a = (ay > ax) ? (PI_OVER_2 - f64_atan(ax / ay)) : f64_atan(ay / ax);
+    if (!sx) return sy ? -a : a;
+    return sy ? -(PI - a) : (PI - a);
+}
+
+static double f64_logaddexp(double a, double b) {
+    if (isnan(a) || isnan(b)) return _qnan64();
+    double hi = max(a, b);
+    double lo = min(a, b);
+    if (isinf(hi)) return hi;
+    return hi + f64_log1p(f64_exp(lo - hi));
 }
 
 double f64_nextafter(double x, double y) {
@@ -284,10 +385,12 @@ void binary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 13u) r = floor(a / b);
     else if (op == 14u) r = f64_remainder(a, b);
     else if (op == 15u) r = f64_fmod(a, b);
+    else if (op == 16u) r = f64_atan2(a, b);
     else if (op == 17u) r = f64_hypot(a, b);
     else if (op == 18u) r = f64_copysign(a, b);
     else if (op == 19u) r = isnan(a) ? b : (isnan(b) ? a : max(a, b));
     else if (op == 20u) r = isnan(a) ? b : (isnan(b) ? a : min(a, b));
+    else if (op == 21u) r = f64_logaddexp(a, b);
     else if (op == 22u) r = f64_nextafter(a, b);
     store_f64(Y, i, r);
 }

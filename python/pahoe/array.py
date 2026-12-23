@@ -1000,6 +1000,24 @@ _F64_UNARY_OPS = {
     "unary_relu": 10,
     "unary_clip": 11,
     "unary_exp": 14,
+    "unary_exp2": 15,
+    "unary_expm1": 16,
+    "unary_log": 17,
+    "unary_log2": 18,
+    "unary_log10": 19,
+    "unary_log1p": 20,
+    "unary_sin": 21,
+    "unary_cos": 22,
+    "unary_tan": 23,
+    "unary_sinh": 24,
+    "unary_cosh": 25,
+    "unary_tanh": 26,
+    "unary_asin": 27,
+    "unary_acos": 28,
+    "unary_atan": 29,
+    "unary_asinh": 30,
+    "unary_acosh": 31,
+    "unary_atanh": 32,
 }
 
 _F64_PRED_OPS = {
@@ -1280,7 +1298,7 @@ _BITWISE_OPS = {
     "bitwise_right_shift": 30,
 }
 _FLOAT_ONLY_OPS = {"atan2", "hypot", "copysign", "logaddexp", "nextafter"}
-_F64_BINARY_UNSUPPORTED = {"atan2", "logaddexp"}
+_F64_BINARY_UNSUPPORTED: set[str] = set()
 _INT_PROMOTE_BOOL_OPS = {"add", "subtract", "multiply", "pow", "floor_divide", "remainder", "fmod"}
 
 _F32_BINARY_ENTRIES = {
@@ -3453,6 +3471,41 @@ def _ops_dispatch_64(
     kern.dispatch(full[:4], grid, push=pc)
 
 
+def _rank_ops_dispatch_64(
+    dev: Device,
+    entry: str,
+    bufs: Sequence[Optional[Buffer]],
+    threads: int,
+    *,
+    n: int = 0,
+    rows: int = 0,
+    row_len: int = 0,
+    method: int = 0,
+    side: int = 0,
+    omit_nan: int = 0,
+) -> None:
+    if threads <= 0:
+        return
+    dummy = dev._dummy_buffer()
+    full = [b if b is not None else dummy for b in bufs]
+    while len(full) < 4:
+        full.append(dummy)
+    kern = dev.cached_kernel("array/rank_ops_f64.slang", entry=entry, num_buffers=4, push_bytes=32)
+    push = struct.pack(
+        "<8I",
+        int(n),
+        int(rows),
+        int(row_len),
+        int(method),
+        int(side),
+        int(omit_nan),
+        0,
+        0,
+    )
+    grid = ((int(threads) + 255) // 256, 1, 1)
+    kern.dispatch(full[:4], grid, push=push)
+
+
 def _sort_2d(
     x2: Array,
     *,
@@ -3748,31 +3801,40 @@ def isin(
     dev = _peer_device(element, test_elements)
     el = _as_gpu(element, device=dev)
     te = _as_gpu(test_elements, device=dev)
-    if el.dtype not in _KEY_MAPS or te.dtype not in _KEY_MAPS:
+    if (el.dtype not in _KEY_MAPS and el.dtype != float64) or (te.dtype not in _KEY_MAPS and te.dtype != float64):
         raise NotImplementedError(f"isin is not implemented for dtype {_promote(el.dtype, te.dtype)}")
     common = _promote(el.dtype, te.dtype)
-    if common not in (float32, int32, bool_):
+    if common not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"isin is not implemented for dtype {common}")
+    if common == float64:
+        _require_float64(dev, "float64 isin")
     el = _cast(el, common) if el.dtype != common else el
     te = _cast(te, common) if te.dtype != common else te
     out_shape = el.shape
     if te.size == 0 or el.size == 0:
         result = zeros(out_shape, dtype=bool_, device=dev)
     else:
-        sorted_te = unique_values(te)
+        # Sorting test_elements directly (without unique) avoids a data-dependent
+        # unique-count host sync; duplicates do not affect membership checks.
+        sorted_te = sort(te.reshape((te.size,)))
         pos = searchsorted(sorted_te, el, side="left")
         n_sorted = int(sorted_te.size)
         pos_flat = pos.reshape((el.size,))
         safe = minimum(pos_flat, n_sorted - 1)
         gathered_buf = _alloc_out(dev, (el.size,), common)
-        _ops_dispatch(
-            dev,
-            "gather_u32",
-            [],
-            [sorted_te.buffer, safe.buffer, None, gathered_buf],
-            el.size,
-            _pack_ops_pc(n=el.size),
-        )
+        if common == float64:
+            _rank_ops_dispatch_64(
+                dev, "gather_f64", [sorted_te.buffer, safe.buffer, None, gathered_buf], el.size, n=el.size
+            )
+        else:
+            _ops_dispatch(
+                dev,
+                "gather_u32",
+                [],
+                [sorted_te.buffer, safe.buffer, None, gathered_buf],
+                el.size,
+                _pack_ops_pc(n=el.size),
+            )
         gathered = Array(gathered_buf, (el.size,), dtype=common)
         result = equal(gathered, el.reshape((el.size,))).reshape(out_shape)
     return logical_not(result) if invert else result
@@ -3796,9 +3858,11 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
         raise ValueError("searchsorted requires a 1-D sorted array")
     if side not in ("left", "right"):
         raise ValueError("side must be 'left' or 'right'")
-    if a.dtype not in _KEY_MAPS:
+    if a.dtype not in _KEY_MAPS and a.dtype != float64:
         raise NotImplementedError(f"searchsorted is not implemented for dtype {a.dtype}")
     dev = a.device
+    if a.dtype == float64:
+        _require_float64(dev, "float64 searchsorted")
     if sorter is not None:
         if isinstance(sorter, Array):
             s_arr = sorter
@@ -3819,14 +3883,19 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
             if int(min(s_arr).to_numpy()) < 0 or int(max(s_arr).to_numpy()) >= a.size:
                 raise ValueError("sorter contains out-of-range indices")
             gathered_buf = _alloc_out(dev, (a.size,), a.dtype)
-            _ops_dispatch(
-                dev,
-                "gather_u32",
-                [],
-                [a.buffer, s_arr.buffer, None, gathered_buf],
-                a.size,
-                _pack_ops_pc(n=a.size),
-            )
+            if a.dtype == float64:
+                _rank_ops_dispatch_64(
+                    dev, "gather_f64", [a.buffer, s_arr.buffer, None, gathered_buf], a.size, n=a.size
+                )
+            else:
+                _ops_dispatch(
+                    dev,
+                    "gather_u32",
+                    [],
+                    [a.buffer, s_arr.buffer, None, gathered_buf],
+                    a.size,
+                    _pack_ops_pc(n=a.size),
+                )
             a = Array(gathered_buf, (a.size,), dtype=a.dtype)
     key = _key_map_name(a.dtype, equality=True)
     scalar_in = not isinstance(v, Array) and np.ndim(v) == 0
@@ -3841,14 +3910,25 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
     if n_v > 0:
         v_flat = v_arr.reshape((n_v,))
         out_buf = _alloc_out(dev, (n_v,), int32)
-        _ops_dispatch(
-            dev,
-            "searchsorted",
-            [key],
-            [a.buffer, v_flat.buffer, None, out_buf],
-            n_v,
-            _pack_ops_pc(n=n_v, row_len=a.size, side=0 if side == "left" else 1),
-        )
+        if a.dtype == float64:
+            _rank_ops_dispatch_64(
+                dev,
+                "searchsorted_f64",
+                [a.buffer, v_flat.buffer, None, out_buf],
+                n_v,
+                n=n_v,
+                row_len=a.size,
+                side=0 if side == "left" else 1,
+            )
+        else:
+            _ops_dispatch(
+                dev,
+                "searchsorted",
+                [key],
+                [a.buffer, v_flat.buffer, None, out_buf],
+                n_v,
+                _pack_ops_pc(n=n_v, row_len=a.size, side=0 if side == "left" else 1),
+            )
         res = Array(out_buf, v_arr.shape if not scalar_in else (1,), dtype=int32)
     else:
         res = out_arr
@@ -4624,9 +4704,14 @@ def rankdata(
         raise ValueError(f"unknown method {method!r}")
     if nan_policy not in ("propagate", "omit"):
         raise ValueError("nan_policy must be 'propagate' or 'omit'")
-    if x.dtype not in (float32, int32, bool_):
+    if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"rankdata is not implemented for dtype {x.dtype}")
     dev = x.device
+    is_f64 = x.dtype == float64
+    if is_f64:
+        _require_float64(dev, "float64 rankdata")
+    out_dtype = float64 if is_f64 else float32
+    is_float = x.dtype in (float32, float64)
     n_total = x.size
     if axis is None:
         rows, L = 1, n_total
@@ -4634,14 +4719,8 @@ def rankdata(
         restore_perm = None
         permuted_shape = (L,)
         out_shape = (L,)
-        has_nan = x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0
-        if has_nan and nan_policy == "propagate":
-            return full((n_total,), math.nan, dtype=float32, device=dev)
     else:
         ax = _normalize_axis(axis, x.ndim)
-        has_nan = x.dtype == float32 and int(count_nonzero(isnan(x)).to_numpy()) > 0
-        if has_nan and nan_policy == "propagate":
-            return full(x.shape, math.nan, dtype=float32, device=dev)
         L = x.shape[ax]
         rows = x.size // L if L else 0
         permuted = x
@@ -4659,55 +4738,84 @@ def rankdata(
         out_shape = x.shape
     if n_total == 0:
         if axis is None:
-            return Array(_alloc_out(dev, (0,), float32), (0,), dtype=float32)
-        return Array(_alloc_out(dev, x.shape, float32), x.shape, dtype=float32)
+            return Array(_alloc_out(dev, (0,), out_dtype), (0,), dtype=out_dtype)
+        return Array(_alloc_out(dev, x.shape, out_dtype), x.shape, dtype=out_dtype)
 
     if rows == 0 or L == 0:
         if axis is None:
-            return Array(_alloc_out(dev, (0,), float32), (0,), dtype=float32)
-        return Array(_alloc_out(dev, x.shape, float32), x.shape, dtype=float32)
+            return Array(_alloc_out(dev, (0,), out_dtype), (0,), dtype=out_dtype)
+        return Array(_alloc_out(dev, x.shape, out_dtype), x.shape, dtype=out_dtype)
 
     sorted_vals, sorted_idx = _sort_2d(x2, carry_indices=True, want_values=True, equality_keys=True)
     assert sorted_vals is not None and sorted_idx is not None
     n_all = rows * L
-    keymap = _key_map_name(x.dtype, equality=True)
-    mapped = dev.buffer((n_all,), np.uint32)
-    _ops_dispatch(dev, "map_keys", [keymap], [sorted_vals.buffer, None, None, mapped], n_all, _pack_ops_pc(n=n_all))
     flags_buf = _alloc_out(dev, (rows, L), int32)
-    _ops_dispatch(
-        dev,
-        "adjacent_flags",
-        [],
-        [mapped, None, None, flags_buf],
-        n_all,
-        _pack_ops_pc(n=n_all, row_len=L),
-    )
+    if is_f64:
+        mapped = dev.buffer((n_all,), np.uint64)
+        _rank_ops_dispatch_64(
+            dev, "map_keys_f64", [sorted_vals.buffer, None, None, mapped], n_all, n=n_all
+        )
+        _rank_ops_dispatch_64(
+            dev,
+            "adjacent_flags_f64",
+            [mapped, None, None, flags_buf],
+            n_all,
+            n=n_all,
+            row_len=L,
+        )
+    else:
+        keymap = _key_map_name(x.dtype, equality=True)
+        mapped = dev.buffer((n_all,), np.uint32)
+        _ops_dispatch(dev, "map_keys", [keymap], [sorted_vals.buffer, None, None, mapped], n_all, _pack_ops_pc(n=n_all))
+        _ops_dispatch(
+            dev,
+            "adjacent_flags",
+            [],
+            [mapped, None, None, flags_buf],
+            n_all,
+            _pack_ops_pc(n=n_all, row_len=L),
+        )
     flags = Array(flags_buf, (rows, L), dtype=int32)
     dense_buf: Optional[Buffer] = None
     if _RANK_METHODS[method] == 4:
         dense = _scan_impl(flags, "add", -1, int32)
         dense_buf = dense.buffer
-    if has_nan and nan_policy == "omit":
-        out = full((rows, L), math.nan, dtype=float32, device=dev)
+    if is_float and nan_policy == "omit":
+        out = full((rows, L), math.nan, dtype=out_dtype, device=dev)
         out_buf = out.buffer
     else:
-        out_buf = _alloc_out(dev, (rows, L), float32)
-    omit_nan = 1 if nan_policy == "omit" and x.dtype == float32 else 0
-    _ops_dispatch(
-        dev,
-        "rank_assign",
-        [],
-        [mapped, sorted_idx.buffer, dense_buf, out_buf],
-        n_all,
-        _pack_ops_pc(
+        out_buf = _alloc_out(dev, (rows, L), out_dtype)
+    omit_nan = 1 if nan_policy == "omit" and is_float else 0
+    if is_f64:
+        _rank_ops_dispatch_64(
+            dev,
+            "rank_assign_f64",
+            [mapped, sorted_idx.buffer, dense_buf, out_buf],
+            n_all,
             n=L,
             rows=rows,
             row_len=L,
             method=_RANK_METHODS[method],
             omit_nan=omit_nan,
-        ),
-    )
-    res = Array(out_buf, (rows, L), dtype=float32)
+        )
+    else:
+        _ops_dispatch(
+            dev,
+            "rank_assign",
+            [],
+            [mapped, sorted_idx.buffer, dense_buf, out_buf],
+            n_all,
+            _pack_ops_pc(
+                n=L,
+                rows=rows,
+                row_len=L,
+                method=_RANK_METHODS[method],
+                omit_nan=omit_nan,
+            ),
+        )
+    res = Array(out_buf, (rows, L), dtype=out_dtype)
+    if is_float and nan_policy == "propagate":
+        res = where(any(isnan(x)), math.nan, res)
     if axis is None:
         return res.reshape(out_shape)
     res = res.reshape(permuted_shape)
