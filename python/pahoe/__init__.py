@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import array, cache, runtime, slang_rt
+from .advise import AdvisedReport, advise_history, advised, clear_advise_history, format_bytes
 from .array import (
     Array,
     arange,
@@ -151,6 +152,11 @@ __all__ = [
     "torch",
     "torch_bridge",
     # Core runtime
+    "AdvisedReport",
+    "advise_history",
+    "advised",
+    "clear_advise_history",
+    "format_bytes",
     "Buffer",
     "Device",
     "DeviceInfo",

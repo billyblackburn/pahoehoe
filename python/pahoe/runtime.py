@@ -63,6 +63,25 @@ class DeviceInfo:
         return "unified_zero_copy" if (self.has_unified_memory and not self.force_staging) else "discrete_staging"
 
 
+class _PahoeMemoryInfoC(ctypes.Structure):
+    _fields_ = [
+        ("allocated_bytes", ctypes.c_uint64),
+        ("reserved_bytes", ctypes.c_uint64),
+        ("pool_bytes", ctypes.c_uint64),
+        ("pending_bytes", ctypes.c_uint64),
+        ("staging_bytes", ctypes.c_uint64),
+        ("peak_bytes", ctypes.c_uint64),
+        ("total_bytes", ctypes.c_uint64),
+        ("free_bytes", ctypes.c_uint64),
+        ("heap_budget_bytes", ctypes.c_uint64),
+        ("heap_usage_bytes", ctypes.c_uint64),
+        ("live_buffers", ctypes.c_uint64),
+        ("total_allocs", ctypes.c_uint64),
+        ("total_frees", ctypes.c_uint64),
+        ("has_memory_budget", ctypes.c_int32),
+    ]
+
+
 @dataclass(frozen=True)
 class DeviceStats:
     """Counters for host<->device transfers and compute dispatches on a Device."""
@@ -117,6 +136,10 @@ def _lib() -> ctypes.CDLL:
     lib.pahoe_device_api_version.restype = ctypes.c_uint32
     lib.pahoe_device_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PahoeDeviceInfoC)]
     lib.pahoe_device_info.restype = ctypes.c_int32
+    lib.pahoe_device_memory_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PahoeMemoryInfoC)]
+    lib.pahoe_device_memory_info.restype = ctypes.c_int32
+    lib.pahoe_reset_peak_memory.argtypes = [ctypes.c_void_p]
+    lib.pahoe_reset_peak_memory.restype = None
 
     lib.pahoe_buf_create.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
     lib.pahoe_buf_create.restype = ctypes.c_void_p
@@ -482,6 +505,82 @@ class Device:
         with self._lock:
             for key in self._stats:
                 self._stats[key] = 0
+
+    def memory_info(self) -> dict[str, object]:
+        """Return Vulkan buffer/memory accounting and host<->device transfer totals.
+
+        Bytes are capacity-based (power-of-two backing allocations):
+        - ``allocated_bytes``: live buffers owned by Python ``Buffer`` objects
+        - ``pool_bytes``: buffers parked in the reuse freelist
+        - ``pending_bytes``: deferred frees awaiting batch completion
+        - ``staging_bytes``: reusable discrete-transfer staging allocation
+        - ``reserved_bytes``: all of the above held by the runtime
+        - ``peak_bytes``: high-water mark of ``reserved_bytes``
+        - ``free_bytes``/``free_mb``: from VK_EXT_memory_budget when available,
+          otherwise ``None``.
+        - ``total_allocs``/``total_frees``: backing VkBuffer allocations/frees
+          (pool reuse hits are not new allocations).
+        """
+        with self._lock:
+            raw = _PahoeMemoryInfoC()
+            rc = _lib().pahoe_device_memory_info(self._ptr, ctypes.byref(raw))
+            if rc != 0:
+                raise RuntimeError(f"pahoe_device_memory_info failed: {_err()}")
+            stats = DeviceStats(**self._stats)
+        mb = float(1 << 20)
+        has_budget = bool(raw.has_memory_budget)
+        info: dict[str, object] = {
+            "allocated_bytes": int(raw.allocated_bytes),
+            "reserved_bytes": int(raw.reserved_bytes),
+            "pool_bytes": int(raw.pool_bytes),
+            "pending_bytes": int(raw.pending_bytes),
+            "staging_bytes": int(raw.staging_bytes),
+            "peak_bytes": int(raw.peak_bytes),
+            "total_bytes": int(raw.total_bytes),
+            "free_bytes": int(raw.free_bytes) if has_budget else None,
+            "heap_budget_bytes": int(raw.heap_budget_bytes) if has_budget else None,
+            "heap_usage_bytes": int(raw.heap_usage_bytes) if has_budget else None,
+            "live_buffers": int(raw.live_buffers),
+            "total_allocs": int(raw.total_allocs),
+            "total_frees": int(raw.total_frees),
+            "upload_bytes": int(stats.upload_bytes),
+            "download_bytes": int(stats.download_bytes),
+            "dispatches": int(stats.dispatches),
+            "has_memory_budget": has_budget,
+            "allocated_mb": round(raw.allocated_bytes / mb, 3),
+            "reserved_mb": round(raw.reserved_bytes / mb, 3),
+            "pool_mb": round(raw.pool_bytes / mb, 3),
+            "pending_mb": round(raw.pending_bytes / mb, 3),
+            "staging_mb": round(raw.staging_bytes / mb, 3),
+            "peak_mb": round(raw.peak_bytes / mb, 3),
+            "total_mb": round(raw.total_bytes / mb, 2),
+            "free_mb": round(raw.free_bytes / mb, 2) if has_budget else None,
+        }
+        return info
+
+    def reset_peak_memory(self) -> None:
+        """Reset the reserved-memory high-water mark to current reserved bytes."""
+        with self._lock:
+            if self._ptr:
+                _lib().pahoe_reset_peak_memory(self._ptr)
+
+    def memory_summary(self) -> str:
+        """Return a human-readable memory/transfer summary."""
+        m = self.memory_info()
+        mb = float(1 << 20)
+        free = f"{m['free_mb']:.2f} MB" if m["free_mb"] is not None else "n/a (VK_EXT_memory_budget unavailable)"
+        return "\n".join(
+            [
+                f"=== Vulkan Memory Summary ({self.name}) ===",
+                f"  Live Allocated : {m['allocated_mb']:8.3f} MB ({m['live_buffers']:,} buffers)",
+                f"  Cached (pool)  : {m['pool_mb']:8.3f} MB",
+                f"  Reserved       : {m['reserved_mb']:8.3f} MB",
+                f"  Peak Reserved  : {m['peak_mb']:8.3f} MB",
+                f"  Device Free    : {free} / {m['total_mb']:.2f} MB heap",
+                f"  Alloc / Free   : {m['total_allocs']:,} / {m['total_frees']:,}",
+                f"  H2D / D2H Copy : {m['upload_bytes'] / mb:.3f} MB up / {m['download_bytes'] / mb:.3f} MB down",
+            ]
+        )
 
     def _dummy_buffer(self) -> Buffer:
         with self._lock:

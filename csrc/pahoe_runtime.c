@@ -60,6 +60,9 @@ struct PahoeContext {
     int32_t validation_enabled;
     int32_t has_float64;
     int32_t has_int64;
+    int32_t has_memory_budget;
+    int32_t primary_heap;
+    uint64_t heap_total_bytes;
     uint32_t subgroup_size;
     char driver_name[128];
     char driver_info[128];
@@ -77,6 +80,16 @@ struct PahoeContext {
     uint32_t pool_counts[PAHOE_POOL_BUCKETS];
     uint64_t pool_total_bytes;
     PahoeBuffer *pending_free;
+    uint64_t pending_free_bytes;
+
+    /* Memory accounting (capacity-based, in bytes) for Device.memory_info(). */
+    uint64_t live_alloc_bytes;
+    uint64_t live_buffers;
+    uint64_t reserved_bytes;
+    uint64_t reserved_peak_bytes;
+    uint64_t staging_alloc_bytes;
+    uint64_t total_allocs;
+    uint64_t total_frees;
 };
 
 struct PahoeKernel {
@@ -112,6 +125,25 @@ static void buf_free_now(PahoeContext *ctx, PahoeBuffer *buf) {
     free(buf);
 }
 
+static void reserved_add(PahoeContext *ctx, uint64_t nbytes) {
+    ctx->reserved_bytes += nbytes;
+    if (ctx->reserved_bytes > ctx->reserved_peak_bytes) {
+        ctx->reserved_peak_bytes = ctx->reserved_bytes;
+    }
+}
+
+static void reserved_sub(PahoeContext *ctx, uint64_t nbytes) {
+    ctx->reserved_bytes = (ctx->reserved_bytes >= nbytes) ? (ctx->reserved_bytes - nbytes) : 0u;
+}
+
+static void buf_free_accounted(PahoeContext *ctx, PahoeBuffer *buf) {
+    if (!buf) return;
+    uint64_t cap = buf->capacity;
+    buf_free_now(ctx, buf);
+    reserved_sub(ctx, cap);
+    ctx->total_frees += 1u;
+}
+
 static void buf_recycle(PahoeContext *ctx, PahoeBuffer *buf) {
     uint32_t b = buf->bucket;
     if (b < PAHOE_POOL_BUCKETS &&
@@ -122,7 +154,7 @@ static void buf_recycle(PahoeContext *ctx, PahoeBuffer *buf) {
         ctx->pool_counts[b] += 1u;
         ctx->pool_total_bytes += buf->capacity;
     } else {
-        buf_free_now(ctx, buf);
+        buf_free_accounted(ctx, buf);
     }
 }
 
@@ -132,6 +164,8 @@ static void drain_pending_free(PahoeContext *ctx) {
     while (cur) {
         PahoeBuffer *next = cur->next;
         cur->next = NULL;
+        uint64_t cap = cur->capacity;
+        ctx->pending_free_bytes = (ctx->pending_free_bytes >= cap) ? (ctx->pending_free_bytes - cap) : 0u;
         buf_recycle(ctx, cur);
         cur = next;
     }
@@ -181,6 +215,26 @@ static int has_instance_layer(const char *layer_name) {
     return found;
 }
 
+static int has_device_extension(VkPhysicalDevice phys, const char *ext_name) {
+    uint32_t count = 0;
+    if (vkEnumerateDeviceExtensionProperties(phys, NULL, &count, NULL) != VK_SUCCESS || count == 0) {
+        return 0;
+    }
+    VkExtensionProperties *exts = (VkExtensionProperties *)calloc(count, sizeof(VkExtensionProperties));
+    if (!exts) return 0;
+    int found = 0;
+    if (vkEnumerateDeviceExtensionProperties(phys, NULL, &count, exts) == VK_SUCCESS) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (strcmp(exts[i].extensionName, ext_name) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(exts);
+    return found;
+}
+
 static int env_is_enabled(const char *name) {
     const char *v = getenv(name);
     return v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0);
@@ -188,6 +242,10 @@ static int env_is_enabled(const char *name) {
 
 static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
     if (ctx->staging_buf && ctx->staging_cap >= size_bytes) return 0;
+    if (ctx->staging_alloc_bytes) {
+        reserved_sub(ctx, ctx->staging_alloc_bytes);
+        ctx->staging_alloc_bytes = 0;
+    }
     if (ctx->staging_mapped) {
         vkUnmapMemory(ctx->device, ctx->staging_mem);
         ctx->staging_mapped = NULL;
@@ -265,6 +323,8 @@ static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
         return -5;
     }
     ctx->staging_cap = cap;
+    ctx->staging_alloc_bytes = req.size;
+    reserved_add(ctx, req.size);
     return 0;
 }
 
@@ -369,6 +429,26 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
     vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->mem_props);
+    ctx->primary_heap = -1;
+    for (uint32_t i = 0; i < ctx->mem_props.memoryHeapCount; ++i) {
+        if (ctx->mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            if (ctx->primary_heap < 0 ||
+                ctx->mem_props.memoryHeaps[i].size > ctx->mem_props.memoryHeaps[ctx->primary_heap].size) {
+                ctx->primary_heap = (int32_t)i;
+            }
+        }
+    }
+    if (ctx->primary_heap < 0 && ctx->mem_props.memoryHeapCount > 0u) {
+        ctx->primary_heap = 0;
+        for (uint32_t i = 1; i < ctx->mem_props.memoryHeapCount; ++i) {
+            if (ctx->mem_props.memoryHeaps[i].size > ctx->mem_props.memoryHeaps[ctx->primary_heap].size) {
+                ctx->primary_heap = (int32_t)i;
+            }
+        }
+    }
+    if (ctx->primary_heap >= 0) {
+        ctx->heap_total_bytes = (uint64_t)ctx->mem_props.memoryHeaps[ctx->primary_heap].size;
+    }
     /* On discrete GPUs with Resizable BAR, DEVICE_LOCAL | HOST_VISIBLE is PCIe
      * write-combined VRAM where CPU readbacks are uncached (~50 MB/s — 150x slower
      * than DMA staging to HOST_CACHED RAM). Use discrete staging by default on
@@ -434,11 +514,15 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         .queueCount = 1,
         .pQueuePriorities = &prio,
     };
+    int32_t use_memory_budget = has_device_extension(ctx->phys, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    const char *enabled_exts[1] = {VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &qci,
         .pEnabledFeatures = &enabled_features,
+        .enabledExtensionCount = use_memory_budget ? 1u : 0u,
+        .ppEnabledExtensionNames = use_memory_budget ? enabled_exts : NULL,
     };
     rc = vkCreateDevice(ctx->phys, &dci, NULL, &ctx->device);
     if (rc != VK_SUCCESS) {
@@ -448,6 +532,7 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         return NULL;
     }
     vkGetDeviceQueue(ctx->device, ctx->queue_family, 0, &ctx->queue);
+    ctx->has_memory_budget = use_memory_budget;
 
     VkCommandPoolCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -567,17 +652,17 @@ void pahoe_trim_pool(PahoeContext *ctx) {
     if (!ctx || !ctx->device) return;
     pahoe_flush(ctx);
     drain_pending_free(ctx);
+    ctx->pool_total_bytes = 0u;
     for (uint32_t b = 0; b < PAHOE_POOL_BUCKETS; ++b) {
         PahoeBuffer *cur = ctx->pool_heads[b];
         while (cur) {
             PahoeBuffer *next = cur->next;
-            buf_free_now(ctx, cur);
+            buf_free_accounted(ctx, cur);
             cur = next;
         }
         ctx->pool_heads[b] = NULL;
         ctx->pool_counts[b] = 0u;
     }
-    ctx->pool_total_bytes = 0u;
 }
 
 void pahoe_ctx_destroy(PahoeContext *ctx) {
@@ -586,15 +671,20 @@ void pahoe_ctx_destroy(PahoeContext *ctx) {
         pahoe_flush(ctx);
         vkDeviceWaitIdle(ctx->device);
         drain_pending_free(ctx);
+        ctx->pool_total_bytes = 0u;
         for (uint32_t b = 0; b < PAHOE_POOL_BUCKETS; ++b) {
             PahoeBuffer *cur = ctx->pool_heads[b];
             while (cur) {
                 PahoeBuffer *next = cur->next;
-                buf_free_now(ctx, cur);
+                buf_free_accounted(ctx, cur);
                 cur = next;
             }
             ctx->pool_heads[b] = NULL;
             ctx->pool_counts[b] = 0u;
+        }
+        if (ctx->staging_alloc_bytes) {
+            reserved_sub(ctx, ctx->staging_alloc_bytes);
+            ctx->staging_alloc_bytes = 0;
         }
         if (ctx->staging_mapped) vkUnmapMemory(ctx->device, ctx->staging_mem);
         if (ctx->staging_buf) vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
@@ -648,6 +738,45 @@ int32_t pahoe_device_info(const PahoeContext *ctx, PahoeDeviceInfo *out) {
     return 0;
 }
 
+int32_t pahoe_device_memory_info(const PahoeContext *ctx, PahoeMemoryInfo *out) {
+    if (!ctx || !out) {
+        set_error("NULL context or output pointer");
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    out->allocated_bytes = ctx->live_alloc_bytes;
+    out->reserved_bytes = ctx->reserved_bytes;
+    out->pool_bytes = ctx->pool_total_bytes;
+    out->pending_bytes = ctx->pending_free_bytes;
+    out->staging_bytes = ctx->staging_alloc_bytes;
+    out->peak_bytes = ctx->reserved_peak_bytes;
+    out->total_bytes = ctx->heap_total_bytes;
+    out->live_buffers = ctx->live_buffers;
+    out->total_allocs = ctx->total_allocs;
+    out->total_frees = ctx->total_frees;
+    out->has_memory_budget = ctx->has_memory_budget;
+    if (ctx->has_memory_budget && ctx->primary_heap >= 0 && ctx->primary_heap < VK_MAX_MEMORY_HEAPS) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+        };
+        VkPhysicalDeviceMemoryProperties2 props2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+            .pNext = &budget,
+        };
+        vkGetPhysicalDeviceMemoryProperties2(ctx->phys, &props2);
+        uint32_t h = (uint32_t)ctx->primary_heap;
+        out->heap_budget_bytes = (uint64_t)budget.heapBudget[h];
+        out->heap_usage_bytes = (uint64_t)budget.heapUsage[h];
+        out->free_bytes = out->heap_budget_bytes > out->heap_usage_bytes
+            ? out->heap_budget_bytes - out->heap_usage_bytes : 0u;
+    }
+    return 0;
+}
+
+void pahoe_reset_peak_memory(PahoeContext *ctx) {
+    if (ctx) ctx->reserved_peak_bytes = ctx->reserved_bytes;
+}
+
 PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
     if (!ctx) {
         set_error("NULL context");
@@ -664,6 +793,8 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
         ctx->pool_counts[bucket] -= 1u;
         ctx->pool_total_bytes -= buf->capacity;
         buf->size = size_bytes;
+        ctx->live_alloc_bytes += buf->capacity;
+        ctx->live_buffers += 1u;
         return buf;
     }
 
@@ -756,14 +887,22 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
             return NULL;
         }
     }
+    ctx->live_alloc_bytes += alloc_size;
+    ctx->live_buffers += 1u;
+    reserved_add(ctx, alloc_size);
+    ctx->total_allocs += 1u;
     return buf;
 }
 
 void pahoe_buf_destroy(PahoeContext *ctx, PahoeBuffer *buf) {
     if (!ctx || !buf) return;
+    uint64_t cap = buf->capacity;
+    ctx->live_alloc_bytes = (ctx->live_alloc_bytes >= cap) ? (ctx->live_alloc_bytes - cap) : 0u;
+    if (ctx->live_buffers > 0u) ctx->live_buffers -= 1u;
     if (ctx->batch_count > 0u) {
         buf->next = ctx->pending_free;
         ctx->pending_free = buf;
+        ctx->pending_free_bytes += cap;
     } else {
         buf_recycle(ctx, buf);
     }
