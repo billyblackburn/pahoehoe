@@ -16,7 +16,7 @@ from .array import (
     zeros,
 )
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
-from .runtime import Buffer, Device, DeviceInfo, Kernel, compile_kernel, sync_all_devices
+from .runtime import Buffer, Device, DeviceInfo, DeviceStats, Kernel, compile_kernel, sync_all_devices
 from .slang_rt import (
     BufferBinding,
     PushField,
@@ -154,6 +154,7 @@ __all__ = [
     "Buffer",
     "Device",
     "DeviceInfo",
+    "DeviceStats",
     "Kernel",
     "ScipyObjective",
     "SlangLinearOperator",

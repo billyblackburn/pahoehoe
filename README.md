@@ -126,10 +126,10 @@ pahoehoe/
 ├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 142 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 154 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 
-Env vars: `PAHOE_VALIDATION=1` (VVL), `PAHOE_FORCE_STAGING=1` (force DMA staging on APUs), `PAHOE_REQUIRE_VULKAN=1` (fail instead of skip), `pahoe cache-clear` (clear SHA-256 SPIR-V cache).
+Env vars: `PAHOE_VALIDATION=1` (VVL), `PAHOE_FORCE_STAGING=1` (force DMA staging on APUs), `PAHOE_REQUIRE_VULKAN=1` (fail instead of skip), `PAHOE_TRACE=1` (stderr trace of dispatches and host transfers), `pahoe cache-clear` (clear SHA-256 SPIR-V cache). Use `device.stats()` / `device.reset_stats()` to inspect dispatch, upload, download, and sync counters without tracing.
 
 </details>

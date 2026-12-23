@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import os
 import re
+import sys
 import threading
 import weakref
 from dataclasses import dataclass
@@ -60,6 +61,18 @@ class DeviceInfo:
     @property
     def memory_mode(self) -> str:
         return "unified_zero_copy" if (self.has_unified_memory and not self.force_staging) else "discrete_staging"
+
+
+@dataclass(frozen=True)
+class DeviceStats:
+    """Counters for host<->device transfers and compute dispatches on a Device."""
+
+    dispatches: int = 0
+    uploads: int = 0
+    upload_bytes: int = 0
+    downloads: int = 0
+    download_bytes: int = 0
+    syncs: int = 0
 
 
 def _find_lib() -> Path:
@@ -155,6 +168,10 @@ def _err() -> str:
     return msg.decode("utf-8", errors="replace") if msg else "unknown error"
 
 
+def _trace_enabled() -> bool:
+    return os.environ.get("PAHOE_TRACE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class Buffer:
     """Vulkan storage buffer backed by ``PahoeBuffer``."""
 
@@ -178,6 +195,8 @@ class Buffer:
         c = np.ascontiguousarray(arr, dtype=self.dtype)
         with self._device._lock:
             rc = _lib().pahoe_buf_upload(self._device._ptr, self._ptr, c.ctypes.data, c.nbytes)
+            if rc == 0:
+                self._device._record("uploads", c.nbytes, f"upload bytes={c.nbytes} shape={self.shape} dtype={self.dtype}")
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_upload failed: {_err()}")
 
@@ -189,6 +208,8 @@ class Buffer:
             return
         with self._device._lock:
             rc = _lib().pahoe_buf_upload(self._device._ptr, self._ptr, arr.ctypes.data, arr.nbytes)
+            if rc == 0:
+                self._device._record("uploads", arr.nbytes, f"upload bytes={arr.nbytes} shape={self.shape} dtype={self.dtype}")
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_upload failed: {_err()}")
 
@@ -201,6 +222,8 @@ class Buffer:
         out = np.empty((nb,), dtype=np.uint8)
         with self._device._lock:
             rc = _lib().pahoe_buf_download(self._device._ptr, self._ptr, out.ctypes.data, nb)
+            if rc == 0:
+                self._device._record("downloads", nb, f"download bytes={nb} shape={self.shape} dtype={self.dtype}")
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_download failed: {_err()}")
         return out.tobytes()
@@ -211,6 +234,8 @@ class Buffer:
         out = np.empty(self.shape, dtype=self.dtype)
         with self._device._lock:
             rc = _lib().pahoe_buf_download(self._device._ptr, self._ptr, out.ctypes.data, out.nbytes)
+            if rc == 0:
+                self._device._record("downloads", out.nbytes, f"download bytes={out.nbytes} shape={self.shape} dtype={self.dtype}")
         if rc != 0:
             raise RuntimeError(f"pahoe_buf_download failed: {_err()}")
         return out
@@ -241,6 +266,8 @@ class Kernel:
         compile_info: Optional[CompileResult] = None,
         reflection: Optional[Reflection] = None,
         runtime_compile_info: Optional[RuntimeCompileResult] = None,
+        entry: str = "main",
+        source: str = "",
     ):
         self._device = device
         self._ptr = ptr
@@ -249,6 +276,9 @@ class Kernel:
         self.compile_info = compile_info
         self.reflection = reflection
         self.runtime_compile_info = runtime_compile_info
+        self.entry = entry
+        self.source = source
+        self._label = f"{Path(source).name}:{entry}" if source else entry
 
     def describe(self) -> str:
         """Return a human- and agent-readable signature describing bindings, push fields, and threadgroup."""
@@ -377,6 +407,10 @@ class Kernel:
                 int(grid[1]),
                 int(grid[2]),
             )
+            if rc == 0:
+                self._device._record(
+                    "dispatches", 0, f"dispatch {self._label} grid={tuple(int(g) for g in grid)} buffers={n}"
+                )
         if rc != 0:
             raise RuntimeError(f"pahoe_dispatch failed: {_err()}")
 
@@ -419,7 +453,35 @@ class Device:
         self._kernel_cache: dict[tuple, Kernel] = {}
         self._live_buffers: weakref.WeakSet[Buffer] = weakref.WeakSet()
         self._dummy_buf: Optional[Buffer] = None
+        self._stats = {
+            "dispatches": 0,
+            "uploads": 0,
+            "upload_bytes": 0,
+            "downloads": 0,
+            "download_bytes": 0,
+            "syncs": 0,
+        }
         _LIVE_DEVICES.add(self)
+
+    def _record(self, key: str, nbytes: int = 0, detail: str = "") -> None:
+        self._stats[key] += 1
+        if key == "uploads":
+            self._stats["upload_bytes"] += int(nbytes)
+        elif key == "downloads":
+            self._stats["download_bytes"] += int(nbytes)
+        if detail and _trace_enabled():
+            print(f"[pahoe-trace] {detail}", file=sys.stderr)
+
+    def stats(self) -> DeviceStats:
+        """Return a snapshot of dispatch and host<->device transfer counters."""
+        with self._lock:
+            return DeviceStats(**self._stats)
+
+    def reset_stats(self) -> None:
+        """Reset dispatch and transfer counters to zero."""
+        with self._lock:
+            for key in self._stats:
+                self._stats[key] = 0
 
     def _dummy_buffer(self) -> Buffer:
         with self._lock:
@@ -433,6 +495,8 @@ class Device:
             with self._lock:
                 if self._ptr:
                     rc = _lib().pahoe_flush(self._ptr)
+                    if rc == 0:
+                        self._record("syncs", 0, "sync/flush")
                     if rc != 0:
                         raise RuntimeError(f"pahoe_flush failed: {_err()}")
 
@@ -567,7 +631,7 @@ class Device:
             )
             if not ptr:
                 raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
-            return Kernel(self, ptr, num_buffers, push_bytes, compile_info=res)
+            return Kernel(self, ptr, num_buffers, push_bytes, compile_info=res, entry=entry, source=str(source))
 
     def load_slang_source(
         self,
@@ -621,6 +685,8 @@ class Device:
                 refl.push_bytes,
                 reflection=refl,
                 runtime_compile_info=res,
+                entry=entry,
+                source=module_name,
             )
 
     def cached_specialized_kernel(

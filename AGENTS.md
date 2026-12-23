@@ -27,7 +27,7 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
 - `csrc/` — Slim C11 Vulkan 1.2+ compute runtime (`pahoe_runtime.{h,c}`, `pahoe_bindings.h`) with native `shaderFloat64`/`shaderInt64` + C++17 in-process Slang compiler & reflection bridge (`pahoe_slang.{h,cpp}`).
 - `shaders/` — Pure Slang compute modules (zero GLSL, zero Python shader ASTs):
   - `core/` — Reusable interfaces (`activations.slang`).
-  - `array/` — Typed `pahoe.Array` & `pahoe.nn` kernels (`unary`, `binary`, `reduce`, `linalg`, `select`, `ml`, `typed_*`).
+  - `array/` — Typed `pahoe.Array` & `pahoe.nn` kernels (`unary`, `binary`, `reduce`, `linalg`, `select`, `ml`, `typed_*`, capability-gated `*_f64`).
   - `arrow/` — Arrow columnar validity/Kleene, 64-bit numeric, offset/hash, Welford/histogram EDA, and feature transform kernels (`validity`, `numeric`, `offsets`, `profile`, `features`).
   - `nn/` — Reference kernels (`mini_llama.slang`, `gguf_quant.slang`) and parallel-chain `[Differentiable]` Bayesian HMC (`hmc.slang`).
   - `autodiff/` — `[Differentiable]` / `bwd_diff` neural field + GPU Adam kernels.
@@ -38,7 +38,7 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
   - Higher-level modules: `arrow/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc`, `sample_slang_hmc` for custom `[Differentiable]` Slang `logp` + `to_arviz()`), `editor.py` (lazy). Reference-only workloads (not production domain replacements): `photonics.py` (`photonic_fdtd`; use FDTDX/Tidy3D/Meep for photonics), `mini_llama.py` (`save_safetensors`/`load_safetensors`, `from_hf_llama_safetensors`, `from_gguf`/`save_gguf`; use PyTorch/Transformers/llama.cpp/ExecuTorch for Llama runtimes), `eda/` (optional GPU helpers + CLI profile/compare; use Polars/DuckDB over Parquet for EDA).
 - `apps/` — Reactive **marimo** Python apps (`nbody.py`, `gray_scott.py`, `power_plants_map.py`, `slang_studio.py`, `bayesian_hmc.py`) — runnable as both web apps (`marimo run`) and plain Python scripts (`python apps/<name>.py`). Shared live MJPEG streaming + HUD/JPEG helpers live in `apps/_stream.py`.
 - `examples/` — CI-tested plain Python scripts: existing-library drop-ins (`python_tooling.py`, `quickstart.py`, `scipy_quickstart.py`) and per-package plugin scripts in `examples/plugins/` (guide `examples/plugins/README.md`); see `examples/README.md`. Domain runtimes (photonics FDTD, LLM training/inference, EDA, custom shader tooling) are out of scope and left to upstream projects.
-- `tests/` — Fast pytest suite (142 tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
+- `tests/` — Fast pytest suite (154 tests) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
 - `repros/` — Minimal standalone `.slang` reproducers for upstream `shader-slang/slang` issues.
 
 ## Hard Invariants (Do Not Break)
@@ -61,5 +61,6 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
 - `PAHOE_VALIDATION=1` — Enable `VK_LAYER_KHRONOS_validation`.
 - `PAHOE_FORCE_STAGING=1` — Force discrete-GPU `DEVICE_LOCAL` + staging transfer path even on unified-memory APUs.
 - `PAHOE_REQUIRE_VULKAN=1` — Fail pytest loudly instead of skipping if no Vulkan device is found.
+- `PAHOE_TRACE=1` — Print stderr trace lines for dispatches and host<->device transfers (or use `Device.stats()` / `Device.reset_stats()`).
 - `PAHOE_CACHE_DIR=/path` — Override SHA-256 `.spv` disk cache location.
 - `PAHOE_SLANGC=/path/to/slangc` — Override `slangc` binary (falls back to bundled in-process `libslang-compiler.so` if absent).

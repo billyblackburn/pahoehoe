@@ -30,6 +30,7 @@ nan = math.nan
 newaxis = None
 
 _DTYPE_CODES = {float32: 0, int32: 1, bool_: 2}
+_DTYPE_CODES_64 = {float32: 0, int32: 1, bool_: 2, float64: 3}
 _STORAGE_DTYPES = {
     float32: np.dtype(np.float32),
     float64: np.dtype(np.float64),
@@ -243,6 +244,13 @@ def _dtype_code(dtype: np.dtype) -> int:
     return _DTYPE_CODES[dt]
 
 
+def _dtype_code64(dtype: np.dtype) -> int:
+    dt = _normalize_dtype(dtype)
+    if dt not in _DTYPE_CODES_64:
+        raise NotImplementedError(f"64-bit cast is not implemented for dtype {dt}")
+    return _DTYPE_CODES_64[dt]
+
+
 def _promote(*dtypes: np.dtype) -> np.dtype:
     dts = [_normalize_dtype(d) for d in dtypes]
     has_64 = builtins.any(d in (float64, complex128) for d in dts)
@@ -305,7 +313,32 @@ def _cast(x: "Array", dtype: object) -> "Array":
                 kern = dev.cached_kernel("fft/fft_f64_real.slang", entry="c128_to_f64_real", num_buffers=4, push_bytes=16)
                 kern.dispatch([out_buf, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
             return Array(out_buf, x.shape, dtype=float64)
-        return asarray(x.to_numpy().astype(target), dtype=target, device=dev)
+        real_dtypes = (float32, int32, bool_, float64)
+        if x.dtype in real_dtypes and target in real_dtypes:
+            out_buf = _alloc_out(dev, x.shape, target)
+            if n > 0:
+                kern = dev.cached_kernel("array/cast_f64.slang", entry="f64_cast", num_buffers=2, push_bytes=16)
+                push = struct.pack("<4I", n, _dtype_code64(x.dtype), _dtype_code64(target), 0)
+                kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+            return Array(out_buf, x.shape, dtype=target)
+        if x.dtype == complex64 and target == float64:
+            return _cast(real(x), float64)
+        if x.dtype == complex64 and target == complex128:
+            # Preserve the imaginary part (the real-only path below would drop it).
+            return asarray(x.to_numpy().astype(target), dtype=target, device=dev)
+        if target == complex128:
+            return _cast(_cast(x, float64), complex128)
+        if x.dtype == complex128:
+            if target == complex64:
+                re = _cast(real(x), float32)
+                im = _cast(imag(x), float32)
+                out_buf = _alloc_out(dev, x.shape, complex64)
+                if n > 0:
+                    _c64_dispatch(dev, "c64_from_parts", re.buffer, im.buffer, out_buf, n)
+                return Array(out_buf, x.shape, dtype=complex64)
+            if target in (float32, int32, bool_):
+                return _cast(_cast(x, float64), target)
+        raise NotImplementedError(f"cast {x.dtype} -> {target} is not implemented")
     out_buf = _alloc_out(dev, x.shape, target)
     if n > 0:
         kern = dev.cached_kernel("array/typed_cast.slang", entry="typed_cast", num_buffers=2, push_bytes=16)
@@ -673,6 +706,10 @@ def asarray(
         dev = device or default_device()
         if _is_64bit_dtype(sem):
             _require_float64(dev, str(sem))
+        if np_arr.ndim == 0 and _is_scalar(obj):
+            # Materialize Python/NumPy scalar constants with a GPU fill kernel instead of
+            # a host upload (keeps scalar constants in fused GPU pipelines transfer-free).
+            return full((), obj, dtype=sem, device=dev)
     sem_arr = np.asarray(arr, dtype=sem)
     storage_arr = np.ascontiguousarray(sem_arr.astype(_storage_dtype(sem)))
     buf_shape = _pad_buffer_shape(storage_arr.shape)
@@ -730,6 +767,14 @@ def full(
     shp = _normalize_shape(shape)
     n = _prod(shp)
     sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np.asarray(fill_value))
+    if sem == float64:
+        _require_float64(dev, str(sem))
+        out_buf = _alloc_out(dev, shp, sem)
+        if n > 0:
+            kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
+            push = struct.pack("<4I2d", n, 12, 0, 0, float(fill_value), 0.0)
+            kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, shp, dtype=sem)
     if _is_64bit_dtype(sem):
         _require_float64(dev, str(sem))
         out_buf = _alloc_out(dev, shp, sem)
@@ -778,9 +823,19 @@ def eye(
     if rows < 0 or cols < 0:
         raise ValueError(f"eye dimensions must be non-negative (got {rows}, {cols})")
     sem = _normalize_dtype(dtype, default=float32)
+    if _is_complex_dtype(sem):
+        raise NotImplementedError(f"eye is not implemented for dtype {sem}")
     dev = device or default_device()
     out_shape = (rows, cols)
     n = rows * cols
+    if sem == float64:
+        _require_float64(dev, "float64 eye")
+        out_buf = _alloc_out(dev, out_shape, sem)
+        if n > 0:
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_eye", num_buffers=2, push_bytes=80)
+            push = struct.pack("<4I4i12I", rows, cols, 0, 0, int(k), 0, 0, 0, *([0] * 12))
+            kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=sem)
     out_buf = _alloc_out(dev, out_shape, sem)
     if n > 0:
         kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_eye", num_buffers=2, push_bytes=80)
@@ -803,8 +858,8 @@ def arange(
         start, stop = 0.0, float(start)
     n = builtins.max(0, int(math.ceil((float(stop) - float(start)) / float(step))))
     sem = _normalize_dtype(dtype, default=float32)
-    if sem == bool_:
-        raise NotImplementedError("arange does not support bool dtype")
+    if sem == bool_ or _is_complex_dtype(sem):
+        raise NotImplementedError(f"arange is not implemented for dtype {sem}")
     dev = device or default_device()
     if sem == float32:
         out_buf = _alloc_out(dev, (n,), float32)
@@ -816,6 +871,17 @@ def arange(
                 push=struct.pack("<Iff", n, float(start), float(step)),
             )
         return Array(out_buf, (n,), dtype=float32)
+    if sem == float64:
+        _require_float64(dev, "float64 arange")
+        out_buf = _alloc_out(dev, (n,), float64)
+        if n > 0:
+            kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
+            kern.dispatch(
+                [out_buf, out_buf],
+                ((n + 255) // 256, 1, 1),
+                push=struct.pack("<4I2d", n, 13, 0, 0, float(start), float(step)),
+            )
+        return Array(out_buf, (n,), dtype=float64)
     out_buf = _alloc_out(dev, (n,), int32)
     if n > 0:
         kern = dev.cached_kernel("array/typed_fill.slang", entry="typed_arange", num_buffers=1, push_bytes=16)
@@ -920,6 +986,30 @@ def angle(x: Array) -> Array:
     return atan2(zeros_like(x, dtype=float32), _cast(x, float32))
 
 
+_F64_UNARY_OPS = {
+    "unary_neg": 0,
+    "unary_abs": 1,
+    "unary_sqrt": 2,
+    "unary_floor": 3,
+    "unary_ceil": 4,
+    "unary_trunc": 5,
+    "unary_round": 6,
+    "unary_sign": 7,
+    "unary_square": 8,
+    "unary_recip": 9,
+    "unary_relu": 10,
+    "unary_clip": 11,
+}
+
+_F64_PRED_OPS = {
+    "unary_isnan": 0,
+    "unary_isinf": 1,
+    "unary_isfinite": 2,
+    "unary_signbit": 3,
+    "unary_logical_not": 4,
+}
+
+
 def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
     x = _as_gpu(x)
     if x.dtype == complex64:
@@ -932,6 +1022,19 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
             _c64_dispatch(x.device, "c64_abs", x.buffer, x.buffer, out_buf, x.size)
             return Array(out_buf, x.shape, dtype=float32)
         raise NotImplementedError(f"Unary op {entry!r} is not implemented for complex64")
+    if x.dtype == float64:
+        _require_float64(x.device, f"float64 unary {entry!r}")
+        op = _F64_UNARY_OPS.get(entry)
+        if op is None:
+            raise NotImplementedError(f"Unary op {entry!r} is not implemented for float64")
+        dev = x.device
+        n = x.size
+        out_buf = _alloc_out(dev, x.shape, float64)
+        if n > 0:
+            kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
+            push = struct.pack("<4I2d", n, op, 0, 0, float(p0), float(p1))
+            kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, x.shape, dtype=float64)
     if _is_64bit_dtype(x.dtype):
         raise NotImplementedError(f"Unary op {entry!r} is not implemented for {x.dtype}")
     if x.dtype != float32:
@@ -963,6 +1066,18 @@ def _typed_unary(
     p2: float = 0.0,
 ) -> Array:
     x = _as_gpu(x)
+    if x.dtype == float64:
+        _require_float64(x.device, f"float64 unary {entry!r}")
+        op = _F64_PRED_OPS.get(entry)
+        if op is None or out_dtype != bool_:
+            raise NotImplementedError(f"Unary op {entry!r} is not implemented for float64")
+        dev = x.device
+        n = x.size
+        out_buf = _alloc_out(dev, x.shape, bool_)
+        if n > 0:
+            kern = dev.cached_kernel("array/pred_f64.slang", entry="pred_f64", num_buffers=2, push_bytes=16)
+            kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, op, 0, 0))
+        return Array(out_buf, x.shape, dtype=bool_)
     if x.dtype not in _DTYPE_CODES:
         raise NotImplementedError(f"Unary op {entry!r} is not implemented for dtype {x.dtype}")
     dev = x.device
@@ -1073,8 +1188,8 @@ def logical_not(x: Array) -> Array:
 
 def bitwise_invert(x: Array) -> Array:
     x = _as_gpu(x)
-    if x.dtype == float32:
-        raise TypeError("bitwise_invert is only supported for int32 and bool arrays (got float32)")
+    if x.dtype not in (int32, bool_):
+        raise TypeError(f"bitwise_invert is only supported for int32 and bool arrays (got {x.dtype})")
     return _typed_unary(x, "unary_bitwise_invert", x.dtype)
 
 
@@ -1089,6 +1204,17 @@ def nan_to_num(
     neginf: Optional[float] = None,
 ) -> Array:
     x = _as_gpu(x)
+    if x.dtype == float64:
+        fi = np.finfo(np.float64)
+        pos = float(fi.max) if posinf is None else float(posinf)
+        neg = float(fi.min) if neginf is None else float(neginf)
+        is_inf = isinf(x)
+        pos_mask = logical_and(is_inf, greater(x, 0.0))
+        neg_mask = logical_and(is_inf, less(x, 0.0))
+        out = where(isnan(x), float(nan), x)
+        out = where(pos_mask, pos, out)
+        out = where(neg_mask, neg, out)
+        return out
     if x.dtype != float32:
         return globals()["copy"](x) if copy else x
     fi = np.finfo(np.float32)
@@ -1153,6 +1279,7 @@ _BITWISE_OPS = {
     "bitwise_right_shift": 30,
 }
 _FLOAT_ONLY_OPS = {"atan2", "hypot", "copysign", "logaddexp", "nextafter"}
+_F64_BINARY_UNSUPPORTED = {"pow", "atan2", "logaddexp"}
 _INT_PROMOTE_BOOL_OPS = {"add", "subtract", "multiply", "pow", "floor_divide", "remainder", "fmod"}
 
 _F32_BINARY_ENTRIES = {
@@ -1261,8 +1388,47 @@ def _binary(a, b, op_name: str) -> Array:
             )
         return Array(out_buf, out_shape, dtype=out_sem)
 
-    if _is_64bit_dtype(common):
-        raise NotImplementedError(f"Binary op {op_name!r} is not implemented for dtype {common}")
+    if common == complex128:
+        raise NotImplementedError(f"Binary op {op_name!r} is not implemented for dtype complex128")
+    if common == float64:
+        if op_name in _F64_BINARY_UNSUPPORTED:
+            raise NotImplementedError(f"Binary op {op_name!r} is not implemented for float64")
+        _require_float64(_peer_device(a, b), f"float64 binary {op_name!r}")
+        kern = None
+        if a_scalar or b_scalar:
+            arr = b if a_scalar else a
+            arr = _cast(arr, float64) if arr.dtype != float64 else arr
+            scalar_val = a if a_scalar else b
+            mode = 2 if a_scalar else 1
+            dev = arr.device
+            n = arr.size
+            out_buf = _alloc_out(dev, arr.shape, out_sem)
+            if n > 0:
+                kern = dev.cached_kernel("array/binary_f64.slang", entry="binary_f64", num_buffers=3, push_bytes=80)
+                lo, hi = struct.unpack("<II", struct.pack("<d", float(scalar_val)))
+                push = struct.pack("<8I12I", n, op_code, 0, mode, lo, hi, 0, 0, *([0] * 12))
+                kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+            return Array(out_buf, arr.shape, dtype=out_sem)
+
+        aa = _cast(a, float64) if a.dtype != float64 else a
+        bb = _cast(b, float64) if b.dtype != float64 else b
+        dev = aa.device
+        out_shape = _broadcast_shapes(aa.shape, bb.shape)
+        n = _prod(out_shape)
+        out_buf = _alloc_out(dev, out_shape, out_sem)
+        if n > 0:
+            kern = dev.cached_kernel("array/binary_f64.slang", entry="binary_f64", num_buffers=3, push_bytes=80)
+            if aa.shape == bb.shape:
+                push = struct.pack("<8I12I", n, op_code, 0, 0, 0, 0, 0, 0, *([0] * 12))
+            else:
+                oshp = _pad4(out_shape, pad=1)
+                astr = _broadcast_strides(aa.shape, out_shape)
+                bstr = _broadcast_strides(bb.shape, out_shape)
+                push = struct.pack(
+                    "<8I4I4I4I", n, op_code, len(out_shape), 0, 0, 0, 0, 0, *oshp, *astr, *bstr
+                )
+            kern.dispatch([aa.buffer, bb.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=out_sem)
 
     common_code = _dtype_code(common)
     use_f32_fast = common == float32 and op_name in _F32_BINARY_ENTRIES
@@ -1418,6 +1584,14 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
         out_buf = _alloc_out(dev, out_shape, complex64)
         _c64_dispatch(dev, "c64_transpose_nd", x.buffer, x.buffer, out_buf, n, v0=oshp4, v1=istr4)
         return Array(out_buf, out_shape, dtype=complex64)
+    if x.dtype == float64:
+        _require_float64(dev, "float64 permute_dims")
+        out_buf = _alloc_out(dev, out_shape, float64)
+        if n > 0:
+            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_transpose_nd", num_buffers=4, push_bytes=80)
+            push = struct.pack("<4I4I4I4I4i", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
+            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=float64)
     if _is_64bit_dtype(x.dtype):
         _require_float64(dev, f"permute_dims({x.dtype})")
         return asarray(np.transpose(x.to_numpy(), ax), dtype=x.dtype, device=dev)
@@ -1493,6 +1667,16 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
             istr4 = _broadcast_strides(x.shape, target)
             _c64_dispatch(dev, "c64_transpose_nd", x.buffer, x.buffer, out_buf, n, v0=oshp4, v1=istr4)
         return Array(out_buf, target, dtype=complex64)
+    if x.dtype == float64:
+        _require_float64(dev, "float64 broadcast_to")
+        out_buf = _alloc_out(dev, target, float64)
+        if n > 0:
+            oshp4 = _pad4(target, pad=1)
+            istr4 = _broadcast_strides(x.shape, target)
+            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_transpose_nd", num_buffers=4, push_bytes=80)
+            push = struct.pack("<4I4I4I4I4i", n, len(target), 0, 0, *oshp4, *istr4, *([0] * 8))
+            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, target, dtype=float64)
     if _is_64bit_dtype(x.dtype):
         _require_float64(dev, f"broadcast_to({x.dtype})")
         return asarray(np.broadcast_to(x.to_numpy(), target), dtype=x.dtype, device=dev)
@@ -1557,6 +1741,11 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
         bk4 = _pad4(back, pad=0)
         if x.dtype == complex64:
             _c64_dispatch(dev, "c64_roll_4d", x.buffer, x.buffer, out_buf, n, v0=shp4, v1=str4, v2=bk4)
+        elif x.dtype == float64:
+            _require_float64(dev, "float64 roll")
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_roll_4d", num_buffers=2, push_bytes=80)
+            push = struct.pack("<4I4i4I4I4I", n, 0, 0, 0, 0, 0, 0, 0, *shp4, *str4, *bk4)
+            kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         elif _is_64bit_dtype(x.dtype):
             raise NotImplementedError(f"roll is not implemented for dtype {x.dtype}")
         else:
@@ -1569,6 +1758,8 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
 def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
     """Repeat ``x`` according to ``reps`` along each axis on GPU (up to 4D)."""
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        raise NotImplementedError(f"tile is not implemented for dtype {x.dtype}")
     reps_t = (int(reps),) if isinstance(reps, (int, np.integer)) else tuple(int(r) for r in reps)
     if builtins.any(r < 0 for r in reps_t):
         raise ValueError(f"tile repetitions must be non-negative (got {reps_t})")
@@ -1583,7 +1774,13 @@ def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
         oshp4 = _pad4(out_shape, pad=1)
         sshp4 = _pad4(src_shp, pad=1)
         sstr4 = _pad4(_row_major_strides(src_shp), pad=0)
-        kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_tile_4d", num_buffers=2, push_bytes=80)
+        if x.dtype == float64:
+            _require_float64(dev, "float64 tile")
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_tile_4d", num_buffers=2, push_bytes=80)
+        else:
+            if _is_64bit_dtype(x.dtype):
+                raise NotImplementedError(f"tile is not implemented for dtype {x.dtype}")
+            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_tile_4d", num_buffers=2, push_bytes=80)
         push = struct.pack("<4I4i4I4I4I", n, 0, 0, 0, 0, 0, 0, 0, *oshp4, *sshp4, *sstr4)
         kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
     return Array(out_buf, out_shape, dtype=x.dtype)
@@ -1592,6 +1789,8 @@ def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
 def repeat(x: Array, repeats: int, axis: Optional[int] = None) -> Array:
     """Repeat each element of ``x`` ``repeats`` times along ``axis`` on GPU."""
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        raise NotImplementedError(f"repeat is not implemented for dtype {x.dtype}")
     if not isinstance(repeats, (int, np.integer)):
         raise NotImplementedError("pahoe.repeat currently supports scalar integer `repeats`")
     rep = int(repeats)
@@ -1610,7 +1809,13 @@ def repeat(x: Array, repeats: int, axis: Optional[int] = None) -> Array:
     n = _prod(out_shape)
     out_buf = _alloc_out(dev, out_shape, x.dtype)
     if n > 0:
-        kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_repeat_axis", num_buffers=2, push_bytes=80)
+        if x.dtype == float64:
+            _require_float64(dev, "float64 repeat")
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_repeat_axis", num_buffers=2, push_bytes=80)
+        else:
+            if _is_64bit_dtype(x.dtype):
+                raise NotImplementedError(f"repeat is not implemented for dtype {x.dtype}")
+            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_repeat_axis", num_buffers=2, push_bytes=80)
         push = struct.pack("<4I4i12I", outer, src_axis, rep, inner, 0, 0, 0, 0, *([0] * 12))
         kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
     return Array(out_buf, out_shape, dtype=x.dtype)
@@ -1618,6 +1823,8 @@ def repeat(x: Array, repeats: int, axis: Optional[int] = None) -> Array:
 
 def _tri(x: Array, k: int, mode: int) -> Array:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        raise NotImplementedError(f"{'tril' if mode == 0 else 'triu'} is not implemented for dtype {x.dtype}")
     if x.ndim < 2:
         raise ValueError(f"{'tril' if mode == 0 else 'triu'} requires >= 2D array (got {x.ndim}D)")
     M, N = x.shape[-2], x.shape[-1]
@@ -1625,9 +1832,16 @@ def _tri(x: Array, k: int, mode: int) -> Array:
     n = x.size
     out_buf = _alloc_out(dev, x.shape, x.dtype)
     if n > 0:
-        zero_bits = _fill_bits(0, x.dtype)
-        kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_tri", num_buffers=2, push_bytes=80)
-        push = struct.pack("<4I4i12I", n, M, N, mode, int(k), zero_bits if zero_bits < (1 << 31) else zero_bits - (1 << 32), 0, 0, *([0] * 12))
+        if x.dtype == float64:
+            _require_float64(dev, "float64 triangular mask")
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_tri", num_buffers=2, push_bytes=80)
+            push = struct.pack("<4I4i12I", n, M, N, mode, int(k), 0, 0, 0, *([0] * 12))
+        else:
+            if _is_64bit_dtype(x.dtype):
+                raise NotImplementedError(f"triangular mask is not implemented for dtype {x.dtype}")
+            zero_bits = _fill_bits(0, x.dtype)
+            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_tri", num_buffers=2, push_bytes=80)
+            push = struct.pack("<4I4i12I", n, M, N, mode, int(k), zero_bits if zero_bits < (1 << 31) else zero_bits - (1 << 32), 0, 0, *([0] * 12))
         kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
     return Array(out_buf, x.shape, dtype=x.dtype)
 
@@ -1644,6 +1858,8 @@ def triu(x: Array, k: int = 0) -> Array:
 
 def diagonal(x: Array, offset: int = 0, axis1: int = -2, axis2: int = -1) -> Array:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        raise NotImplementedError(f"diagonal is not implemented for dtype {x.dtype}")
     if x.ndim < 2:
         raise ValueError(f"diagonal requires >= 2D array (got {x.ndim}D)")
     a1 = _normalize_axis(axis1, x.ndim)
@@ -1664,7 +1880,13 @@ def diagonal(x: Array, offset: int = 0, axis1: int = -2, axis2: int = -1) -> Arr
     n = batch * diag_len
     out_buf = _alloc_out(dev, out_shape, x.dtype)
     if n > 0:
-        kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_diag_extract", num_buffers=2, push_bytes=80)
+        if x.dtype == float64:
+            _require_float64(dev, "float64 diagonal")
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_diag_extract", num_buffers=2, push_bytes=80)
+        else:
+            if _is_64bit_dtype(x.dtype):
+                raise NotImplementedError(f"diagonal is not implemented for dtype {x.dtype}")
+            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_diag_extract", num_buffers=2, push_bytes=80)
         push = struct.pack("<4I4i12I", batch, M, N, diag_len, row_start, col_start, 0, 0, *([0] * 12))
         kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
     return Array(out_buf, out_shape, dtype=x.dtype)
@@ -1676,6 +1898,8 @@ def diag(v: Array, k: int = 0) -> Array:
         return diagonal(v, offset=k, axis1=0, axis2=1)
     if v.ndim != 1:
         raise ValueError(f"diag requires a 1D or 2D array (got {v.ndim}D)")
+    if _is_complex_dtype(v.dtype):
+        raise NotImplementedError(f"diag is not implemented for dtype {v.dtype}")
     diag_len = v.size
     M = diag_len + builtins.abs(int(k))
     out_shape = (M, M)
@@ -1683,9 +1907,16 @@ def diag(v: Array, k: int = 0) -> Array:
     n = M * M
     out_buf = _alloc_out(dev, out_shape, v.dtype)
     if n > 0:
-        zero_bits = _fill_bits(0, v.dtype)
-        kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_diag_construct", num_buffers=2, push_bytes=80)
-        push = struct.pack("<4I4i12I", M, diag_len, zero_bits, 0, int(k), 0, 0, 0, *([0] * 12))
+        if v.dtype == float64:
+            _require_float64(dev, "float64 diag")
+            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_diag_construct", num_buffers=2, push_bytes=80)
+            push = struct.pack("<4I4i12I", M, diag_len, 0, 0, int(k), 0, 0, 0, *([0] * 12))
+        else:
+            if _is_64bit_dtype(v.dtype):
+                raise NotImplementedError(f"diag is not implemented for dtype {v.dtype}")
+            zero_bits = _fill_bits(0, v.dtype)
+            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_diag_construct", num_buffers=2, push_bytes=80)
+            push = struct.pack("<4I4i12I", M, diag_len, zero_bits, 0, int(k), 0, 0, 0, *([0] * 12))
         kern.dispatch([v.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
     return Array(out_buf, out_shape, dtype=v.dtype)
 
@@ -1919,7 +2150,7 @@ def _reduce_empty(op_name: str, out_shape: Tuple[int, ...], out_dtype: np.dtype,
         return full(out_shape, True, dtype=bool_, device=dev)
     if op_name == "any":
         return full(out_shape, False, dtype=bool_, device=dev)
-    return full(out_shape, math.nan, dtype=float32, device=dev)
+    return full(out_shape, math.nan, dtype=out_dtype, device=dev)
 
 
 def _reduce(x: Array, entry: str, op_name: str, axis: Optional[int], keepdims: bool, divide_by_len: bool = False) -> Array:
@@ -1976,6 +2207,56 @@ def _typed_reduce(
     return Array(out_buf, out_shape, dtype=out_dtype)
 
 
+_F64_REDUCE_OPS = {
+    "sum": 0,
+    "prod": 1,
+    "max": 2,
+    "min": 3,
+    "all": 4,
+    "any": 5,
+    "argmax": 6,
+    "argmin": 7,
+}
+
+
+def _reduce_f64(
+    x: Array,
+    op_name: str,
+    axis: Optional[int],
+    keepdims: bool,
+    divide_by_len: bool = False,
+) -> Array:
+    _require_float64(x.device, f"float64 {op_name}")
+    outer_d, reduce_len, inner_d, out_shape = _reduction_geometry(x, axis, keepdims)
+    if op_name in ("all", "any"):
+        out_dtype = bool_
+    elif op_name in ("argmax", "argmin"):
+        out_dtype = int32
+    else:
+        out_dtype = float64
+    dev = x.device
+    total_out = outer_d * inner_d
+    if total_out == 0:
+        return Array(_alloc_out(dev, out_shape, out_dtype), out_shape, dtype=out_dtype)
+    if reduce_len == 0:
+        return _reduce_empty("mean" if divide_by_len else op_name, out_shape, out_dtype, dev)
+    out_buf = _alloc_out(dev, out_shape, out_dtype)
+    kern = dev.cached_kernel("array/typed_reduce_f64.slang", entry="typed_reduce_f64", num_buffers=2, push_bytes=32)
+    push = struct.pack(
+        "<IIIIIIII",
+        outer_d,
+        reduce_len,
+        inner_d,
+        _F64_REDUCE_OPS[op_name],
+        1 if divide_by_len else 0,
+        0,
+        0,
+        0,
+    )
+    kern.dispatch([x.buffer, out_buf], (total_out, 1, 1), push=push)
+    return Array(out_buf, out_shape, dtype=out_dtype)
+
+
 def _apply_multi_axis(
     x: Array,
     axis: AxisArg,
@@ -2013,6 +2294,8 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
             kern.dispatch([a.buffer, a.buffer, out_buf], (od * ind, 1, 1), push=push)
             return Array(out_buf, oshp, dtype=complex64)
         return _apply_multi_axis(x, axis, keepdims, c_step)
+    if x.dtype == float64:
+        return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _reduce_f64(a, "sum", ax, kd))
     if _is_64bit_dtype(x.dtype):
         raise NotImplementedError(f"sum is not implemented for dtype {x.dtype}")
     out_dt = float32 if x.dtype == float32 else int32
@@ -2027,17 +2310,29 @@ def prod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
     x = _as_gpu(x)
     if dtype is not None:
         x = _cast(x, dtype)
-    return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _typed_reduce(a, 1, "prod", ax, kd, a.dtype))
+    def step(a: Array, ax: Optional[int], kd: bool) -> Array:
+        if a.dtype == float64:
+            return _reduce_f64(a, "prod", ax, kd)
+        return _typed_reduce(a, 1, "prod", ax, kd, a.dtype)
+    return _apply_multi_axis(x, axis, keepdims, step)
 
 
 def all(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
-    return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _typed_reduce(a, 4, "all", ax, kd, bool_))
+    def step(a: Array, ax: Optional[int], kd: bool) -> Array:
+        if a.dtype == float64:
+            return _reduce_f64(a, "all", ax, kd)
+        return _typed_reduce(a, 4, "all", ax, kd, bool_)
+    return _apply_multi_axis(x, axis, keepdims, step)
 
 
 def any(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
-    return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _typed_reduce(a, 5, "any", ax, kd, bool_))
+    def step(a: Array, ax: Optional[int], kd: bool) -> Array:
+        if a.dtype == float64:
+            return _reduce_f64(a, "any", ax, kd)
+        return _typed_reduce(a, 5, "any", ax, kd, bool_)
+    return _apply_multi_axis(x, axis, keepdims, step)
 
 
 def mean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
@@ -2046,6 +2341,20 @@ def mean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
         cnt = _axis_count(x.shape, axis)
         s = sum(x, axis=axis, keepdims=keepdims)
         res = s / float(cnt) if cnt > 0 else full(s.shape, complex(math.nan, math.nan), dtype=complex64, device=x.device)
+        return _cast(res, dtype) if dtype is not None else res
+    if dtype is not None and _normalize_dtype(dtype) == float64 and x.dtype != float64:
+        x = _cast(x, float64)
+    if x.dtype == float64:
+        axes = _normalize_axes(axis, x.ndim)
+        if axes is None or len(axes) == 1:
+            ax = None if axes is None else axes[0]
+            res = _reduce_f64(x, "sum", ax, keepdims, divide_by_len=True)
+        elif len(axes) == 0:
+            res = copy(x)
+        else:
+            count = _prod([x.shape[a] for a in axes])
+            s = sum(x, axis=axes, keepdims=keepdims)
+            res = s / float(count) if count > 0 else full(s.shape, math.nan, dtype=float64, device=x.device)
         return _cast(res, dtype) if dtype is not None else res
     if _is_64bit_dtype(x.dtype):
         raise NotImplementedError(f"mean is not implemented for dtype {x.dtype}")
@@ -2069,6 +2378,8 @@ def max(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
             return _reduce(a, "reduce_max", "max", ax, kd, divide_by_len=False)
+        if a.dtype == float64:
+            return _reduce_f64(a, "max", ax, kd)
         return _typed_reduce(a, 2, "max", ax, kd, a.dtype)
     return _apply_multi_axis(x, axis, keepdims, step)
 
@@ -2078,16 +2389,24 @@ def min(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
             return _reduce(a, "reduce_min", "min", ax, kd, divide_by_len=False)
+        if a.dtype == float64:
+            return _reduce_f64(a, "min", ax, kd)
         return _typed_reduce(a, 3, "min", ax, kd, a.dtype)
     return _apply_multi_axis(x, axis, keepdims, step)
 
 
 def argmax(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
-    return _typed_reduce(_as_gpu(x), 6, "argmax", axis, keepdims, int32)
+    x = _as_gpu(x)
+    if x.dtype == float64:
+        return _reduce_f64(x, "argmax", axis, keepdims)
+    return _typed_reduce(x, 6, "argmax", axis, keepdims, int32)
 
 
 def argmin(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
-    return _typed_reduce(_as_gpu(x), 7, "argmin", axis, keepdims, int32)
+    x = _as_gpu(x)
+    if x.dtype == float64:
+        return _reduce_f64(x, "argmin", axis, keepdims)
+    return _typed_reduce(x, 7, "argmin", axis, keepdims, int32)
 
 
 def count_nonzero(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
@@ -2114,32 +2433,32 @@ def std(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool 
 
 def nansum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
-    if x.dtype != float32:
+    if x.dtype not in (float32, float64):
         return sum(x, axis=axis, keepdims=keepdims, dtype=dtype)
     return sum(where(isnan(x), 0.0, x), axis=axis, keepdims=keepdims, dtype=dtype)
 
 
 def nanprod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
-    if x.dtype != float32:
+    if x.dtype not in (float32, float64):
         return prod(x, axis=axis, keepdims=keepdims, dtype=dtype)
     return prod(where(isnan(x), 1.0, x), axis=axis, keepdims=keepdims, dtype=dtype)
 
 
 def nanmean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
-    if x.dtype != float32:
+    if x.dtype not in (float32, float64):
         return mean(x, axis=axis, keepdims=keepdims, dtype=dtype)
     valid = logical_not(isnan(x))
     s = sum(where(valid, x, 0.0), axis=axis, keepdims=keepdims)
-    cnt = sum(valid, axis=axis, keepdims=keepdims).astype(float32)
+    cnt = sum(valid, axis=axis, keepdims=keepdims).astype(float64 if x.dtype == float64 else float32)
     res = s / cnt
     return _cast(res, dtype) if dtype is not None else res
 
 
 def nanmax(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
-    if x.dtype != float32:
+    if x.dtype not in (float32, float64):
         return max(x, axis=axis, keepdims=keepdims)
     is_n = isnan(x)
     m = max(where(is_n, -inf, x), axis=axis, keepdims=keepdims)
@@ -2149,7 +2468,7 @@ def nanmax(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def nanmin(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
-    if x.dtype != float32:
+    if x.dtype not in (float32, float64):
         return min(x, axis=axis, keepdims=keepdims)
     is_n = isnan(x)
     m = min(where(is_n, inf, x), axis=axis, keepdims=keepdims)
@@ -2159,12 +2478,12 @@ def nanmin(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def nanvar(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
-    if x.dtype != float32:
+    if x.dtype not in (float32, float64):
         return var(x, axis=axis, correction=correction, keepdims=keepdims)
     valid = logical_not(isnan(x))
     mu = nanmean(x, axis=axis, keepdims=True)
     diff = where(valid, x - mu, 0.0)
-    cnt = sum(valid, axis=axis, keepdims=keepdims).astype(float32)
+    cnt = sum(valid, axis=axis, keepdims=keepdims).astype(float64 if x.dtype == float64 else float32)
     denom = cnt - float(correction)
     sq = sum(square(diff), axis=axis, keepdims=keepdims)
     return where(denom <= 0.0, nan, sq / denom)
@@ -2182,14 +2501,40 @@ def where(condition, x, y) -> Array:
     """Elementwise selection ``condition ? x : y`` with up to 4D NumPy broadcasting."""
     dev = _peer_device(condition, x, y)
     c_arr = condition if isinstance(condition, Array) else asarray(condition, device=dev)
-    x_arr = x if isinstance(x, Array) else asarray(x, device=dev)
-    y_arr = y if isinstance(y, Array) else asarray(y, device=dev)
-    result_dtype = _promote(x_arr.dtype, y_arr.dtype)
-    x_arr = _cast(x_arr, result_dtype) if x_arr.dtype != result_dtype else x_arr
-    y_arr = _cast(y_arr, result_dtype) if y_arr.dtype != result_dtype else y_arr
+    x_scalar = not isinstance(x, Array) and _is_scalar(x)
+    y_scalar = not isinstance(y, Array) and _is_scalar(y)
+    x_arr = None if x_scalar else (x if isinstance(x, Array) else asarray(x, device=dev))
+    y_arr = None if y_scalar else (y if isinstance(y, Array) else asarray(y, device=dev))
+    dx = _scalar_dtype(x) if x_scalar else x_arr.dtype
+    dy = _scalar_dtype(y) if y_scalar else y_arr.dtype
+    result_dtype = _promote(dx, dy)
+    if x_arr is None:
+        x_arr = asarray(x, dtype=result_dtype, device=dev)
+    elif x_arr.dtype != result_dtype:
+        x_arr = _cast(x_arr, result_dtype)
+    if y_arr is None:
+        y_arr = asarray(y, dtype=result_dtype, device=dev)
+    elif y_arr.dtype != result_dtype:
+        y_arr = _cast(y_arr, result_dtype)
 
     out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
     n = _prod(out_shape)
+    if result_dtype == float64:
+        _require_float64(dev, "float64 where")
+        if c_arr.dtype != bool_:
+            c_arr = astype(c_arr, bool_)
+        out_buf = _alloc_out(dev, out_shape, result_dtype)
+        if n > 0:
+            kern = dev.cached_kernel("array/where_f64.slang", entry="where_f64", num_buffers=4, push_bytes=80)
+            oshp = _pad4(out_shape, pad=1)
+            cs = _broadcast_strides(c_arr.shape, out_shape)
+            xs = _broadcast_strides(x_arr.shape, out_shape)
+            ys = _broadcast_strides(y_arr.shape, out_shape)
+            push = struct.pack("<4I4I4I4I4I", n, 2, 0, 0, *oshp, *cs, *xs, *ys)
+            kern.dispatch([c_arr.buffer, x_arr.buffer, y_arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=result_dtype)
+    if result_dtype == complex128:
+        raise NotImplementedError("where is not implemented for dtype complex128")
     out_buf = _alloc_out(dev, out_shape, result_dtype)
     if n > 0:
         kern = dev.cached_kernel("array/typed_select.slang", entry="typed_where_4d", num_buffers=4, push_bytes=80)
@@ -2217,8 +2562,10 @@ def select(condlist: Sequence[Any], choicelist: Sequence[Any], default: Any = 0)
         if c_arr.dtype != bool_:
             c_arr = astype(c_arr, bool_)
         cond_arrs.append(c_arr)
-    choice_arrs = [ch if isinstance(ch, Array) else asarray(ch, device=dev) for ch in choices]
-    result = default if isinstance(default, Array) else asarray(default, device=dev)
+    # Keep scalar choices/defaults raw so where() promotes them directly to the target dtype
+    # (preserving float64 precision instead of round-tripping through float32).
+    choice_arrs = list(choices)
+    result = default
     for cond, choice in zip(reversed(cond_arrs), reversed(choice_arrs)):
         result = where(cond, choice, result)
     return result
@@ -2335,6 +2682,17 @@ def concat(arrays: Sequence[Array], axis: int = 0) -> Array:
                     push = struct.pack("<4I2f2i4I4I4i", outer_d, src_axis, dst_axis, inner_d, 0.0, 0.0, int(offset), 0, *([0] * 12))
                     kern.dispatch([a.buffer, a.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
                 offset += src_axis
+        elif result_dtype == float64:
+            _require_float64(dev, "float64 concat")
+            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_concat_copy", num_buffers=4, push_bytes=80)
+            offset = 0
+            for a in arrs:
+                src_axis = a.shape[ax]
+                n = outer_d * src_axis * inner_d
+                if n > 0:
+                    push = struct.pack("<4I4I4I4I4i", outer_d, src_axis, dst_axis, inner_d, offset, 0, 0, 0, *([0] * 12))
+                    kern.dispatch([a.buffer, a.buffer, a.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+                offset += src_axis
         elif _is_64bit_dtype(result_dtype):
             raise NotImplementedError(f"concat is not implemented for dtype {result_dtype}")
         else:
@@ -2405,7 +2763,7 @@ def array_equal(a: Array, b: Array, equal_nan: builtins.bool = False) -> builtin
     if aa.size == 0:
         return True
     eq = aa == bb
-    if equal_nan and aa.dtype == float32 and bb.dtype == float32:
+    if equal_nan and aa.dtype == bb.dtype and aa.dtype in (float32, float64):
         eq = logical_or(eq, logical_and(isnan(aa), isnan(bb)))
     return bool(all(eq))
 

@@ -1,0 +1,452 @@
+"""Parity, residency, and stats tests for float64 GPU elementwise/reduction/shape ops."""
+
+from __future__ import annotations
+
+import numpy as np
+import pahoe
+import pytest
+
+pytestmark = pytest.mark.vulkan
+
+
+@pytest.fixture(scope="module")
+def dev():
+    with pahoe.Device(0) as d:
+        yield d
+
+
+def _require_f64(dev) -> bool:
+    if dev.info().has_float64:
+        return True
+    with pytest.raises(RuntimeError, match="shaderFloat64"):
+        pahoe.asarray(np.ones(2, np.float64), dtype=pahoe.float64, device=dev)
+    return False
+
+
+def test_float64_unary_predicates_and_binary(dev):
+    if not _require_f64(dev):
+        return
+    special_np = np.array([3.0, np.nan, -np.inf, np.inf, -0.0, 0.0, -2.5, 2.5], dtype=np.float64)
+    x = pahoe.asarray(special_np, dtype=pahoe.float64, device=dev)
+
+    for fn, ref in (
+        (pahoe.isnan, np.isnan(special_np)),
+        (pahoe.isinf, np.isinf(special_np)),
+        (pahoe.isfinite, np.isfinite(special_np)),
+        (pahoe.signbit, np.signbit(special_np)),
+        (pahoe.logical_not, np.logical_not(special_np)),
+    ):
+        got = fn(x)
+        assert got.dtype == pahoe.bool_
+        np.testing.assert_array_equal(got.to_numpy(), ref)
+    with pytest.raises(TypeError, match="int32 and bool"):
+        pahoe.bitwise_invert(x)
+
+    rng = np.random.default_rng(4101)
+    v_np = np.concatenate([rng.normal(size=33), np.array([-2.5, -1.5, 0.5, 1.5, 2.5])]).astype(np.float64)
+    v = pahoe.asarray(v_np, dtype=pahoe.float64, device=dev)
+    for fn, ref in (
+        (pahoe.negative, -v_np),
+        (pahoe.abs, np.abs(v_np)),
+        (pahoe.floor, np.floor(v_np)),
+        (pahoe.ceil, np.ceil(v_np)),
+        (pahoe.trunc, np.trunc(v_np)),
+        (pahoe.rint, np.rint(v_np)),
+        (pahoe.sign, np.sign(v_np)),
+        (pahoe.square, np.square(v_np)),
+        (pahoe.relu, np.where(np.isnan(v_np), np.nan, np.maximum(v_np, 0.0))),
+    ):
+        got = fn(v)
+        assert got.dtype == pahoe.float64
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-13, atol=1e-13, equal_nan=True)
+
+    pos_np = np.abs(v_np) + 0.25
+    pos = pahoe.asarray(pos_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(pahoe.sqrt(pos).to_numpy(), np.sqrt(pos_np), rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(pahoe.reciprocal(pos).to_numpy(), 1.0 / pos_np, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(
+        pahoe.clip(v, -0.75, 0.75).to_numpy(), np.clip(v_np, -0.75, 0.75), rtol=0, atol=0, equal_nan=True
+    )
+    with pytest.raises(NotImplementedError, match="not implemented for float64"):
+        pahoe.exp(v)
+
+    a_np = np.array([3.7, -3.7, 1.0, 2.5, -1.25, 0.5], dtype=np.float64)
+    b_np = np.array([2.0, 2.0, 0.25, 1.75, 3.0, 1.5], dtype=np.float64)
+    a = pahoe.asarray(a_np, dtype=pahoe.float64, device=dev)
+    b = pahoe.asarray(b_np, dtype=pahoe.float64, device=dev)
+    binary_refs = (
+        (pahoe.add, np.add),
+        (pahoe.subtract, np.subtract),
+        (pahoe.multiply, np.multiply),
+        (pahoe.divide, np.divide),
+        (pahoe.floor_divide, np.floor_divide),
+        (pahoe.remainder, np.remainder),
+        (pahoe.fmod, np.fmod),
+        (pahoe.maximum, np.maximum),
+        (pahoe.minimum, np.minimum),
+        (pahoe.fmax, np.fmax),
+        (pahoe.fmin, np.fmin),
+        (pahoe.hypot, np.hypot),
+        (pahoe.copysign, np.copysign),
+        (pahoe.nextafter, np.nextafter),
+    )
+    for fn, ref_fn in binary_refs:
+        got = fn(a, b)
+        assert got.dtype == pahoe.float64
+        ref = ref_fn(a_np, b_np)
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+    for fn, ref_fn in (
+        (pahoe.equal, np.equal),
+        (pahoe.not_equal, np.not_equal),
+        (pahoe.less, np.less),
+        (pahoe.less_equal, np.less_equal),
+        (pahoe.greater, np.greater),
+        (pahoe.greater_equal, np.greater_equal),
+        (pahoe.logical_and, np.logical_and),
+        (pahoe.logical_or, np.logical_or),
+        (pahoe.logical_xor, np.logical_xor),
+    ):
+        got = fn(a, b)
+        assert got.dtype == pahoe.bool_
+        np.testing.assert_array_equal(got.to_numpy(), ref_fn(a_np, b_np))
+
+    # Scalar operands in both positions and 4D broadcasting.
+    np.testing.assert_allclose((a + 2.5).to_numpy(), a_np + 2.5, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose((10.0 - a).to_numpy(), 10.0 - a_np, rtol=1e-13, atol=1e-13)
+    np.testing.assert_array_equal((a > 1.0).to_numpy(), a_np > 1.0)
+    mat_np = np.arange(12, dtype=np.float64).reshape(3, 4)
+    row_np = np.array([0.5, 1.5, 2.5, 3.5], dtype=np.float64)
+    mat = pahoe.asarray(mat_np, dtype=pahoe.float64, device=dev)
+    row = pahoe.asarray(row_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose((mat + row).to_numpy(), mat_np + row_np, rtol=1e-13, atol=1e-13)
+    col_np = np.array([[1.0], [2.0], [3.0]], dtype=np.float64)
+    col = pahoe.asarray(col_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose((mat * col).to_numpy(), mat_np * col_np, rtol=1e-13, atol=1e-13)
+    with pytest.raises(NotImplementedError, match="not implemented for float64"):
+        pahoe.pow(a, b)
+
+
+def test_float64_casts_where_and_helpers(dev):
+    if not _require_f64(dev):
+        return
+    f32_np = np.array([1.5, -2.25, 0.0, np.nan, np.inf], dtype=np.float32)
+    i32_np = np.array([-3, 0, 7, 42], dtype=np.int32)
+    b_np = np.array([True, False, True, False], dtype=bool)
+    f32 = pahoe.asarray(f32_np, device=dev)
+    i32 = pahoe.asarray(i32_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+
+    f64_from_f32 = f32.astype(pahoe.float64)
+    assert f64_from_f32.dtype == pahoe.float64
+    np.testing.assert_array_equal(f64_from_f32.to_numpy(), f32_np.astype(np.float64))
+    np.testing.assert_array_equal(i32.astype(pahoe.float64).to_numpy(), i32_np.astype(np.float64))
+    np.testing.assert_array_equal(b.astype(pahoe.float64).to_numpy(), b_np.astype(np.float64))
+
+    f64_np = np.array([1.9, -2.9, 0.0, np.nan, np.inf, -np.inf], dtype=np.float64)
+    f64 = pahoe.asarray(f64_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(f64.astype(pahoe.float32).to_numpy(), f64_np.astype(np.float32), equal_nan=True)
+    # Out-of-range float->int conversions are backend-defined; verify in-range values only.
+    f64_small = pahoe.asarray(np.array([1.9, -2.9, 0.0, 7.0], np.float64), dtype=pahoe.float64, device=dev)
+    np.testing.assert_array_equal(f64_small.astype(pahoe.int32).to_numpy(), np.array([1.9, -2.9, 0.0, 7.0]).astype(np.int32))
+    np.testing.assert_array_equal(f64_small.astype(pahoe.bool_).to_numpy(), np.array([1.9, -2.9, 0.0, 7.0]) != 0)
+    np.testing.assert_array_equal(
+        pahoe.asarray(np.array([0.0, 1.0, np.nan]), dtype=pahoe.float64, device=dev).astype(pahoe.bool_).to_numpy(),
+        np.array([False, True, True]),
+    )
+
+    cond_np = np.array([[True], [False]], dtype=bool)
+    x_np = np.array([1.5, np.nan, -2.0], dtype=np.float64)
+    y_np = np.array([9.0, 8.0, 7.0], dtype=np.float64)
+    cond = pahoe.asarray(cond_np, device=dev)
+    x = pahoe.asarray(x_np, dtype=pahoe.float64, device=dev)
+    y = pahoe.asarray(y_np, dtype=pahoe.float64, device=dev)
+    for c in (cond, pahoe.asarray(cond_np.astype(np.int32), device=dev), pahoe.asarray(cond_np.astype(np.float64), dtype=pahoe.float64, device=dev)):
+        got = pahoe.where(c, x, y)
+        assert got.dtype == pahoe.float64
+        np.testing.assert_allclose(got.to_numpy(), np.where(cond_np, x_np, y_np), rtol=0, atol=0, equal_nan=True)
+    sel = pahoe.select([cond, pahoe.less(x, 0.0)], [x, y], default=3.5)
+    assert sel.dtype == pahoe.float64
+
+    special_np = np.array([np.nan, np.inf, -np.inf, 2.5, -0.0], dtype=np.float64)
+    special = pahoe.asarray(special_np, dtype=pahoe.float64, device=dev)
+    np.testing.assert_allclose(
+        pahoe.nan_to_num(special).to_numpy(),
+        np.nan_to_num(special_np),
+        rtol=0,
+        atol=0,
+        equal_nan=True,
+    )
+    np.testing.assert_allclose(
+        pahoe.nan_to_num(special, nan=-1.5, posinf=100.0, neginf=-100.0).to_numpy(),
+        np.nan_to_num(special_np, nan=-1.5, posinf=100.0, neginf=-100.0),
+        rtol=0,
+        atol=0,
+        equal_nan=True,
+    )
+    np.testing.assert_allclose(
+        pahoe.clip(special, -1.0, 1.0).to_numpy(),
+        np.clip(special_np, -1.0, 1.0),
+        rtol=0,
+        atol=0,
+        equal_nan=True,
+    )
+
+    close_a = pahoe.asarray(np.array([1.0, np.nan, np.inf, 2.0], np.float64), dtype=pahoe.float64, device=dev)
+    close_b = pahoe.asarray(np.array([1.0 + 1e-12, np.nan, np.inf, 2.0 + 1e-10], np.float64), dtype=pahoe.float64, device=dev)
+    assert pahoe.allclose(close_a, close_b, rtol=1e-9, atol=1e-9, equal_nan=True)
+    assert pahoe.allclose(close_a, close_b, rtol=1e-9, atol=1e-9, equal_nan=False) is False
+    assert pahoe.array_equal(close_a, close_a, equal_nan=True)
+
+
+def test_float64_reductions(dev):
+    if not _require_f64(dev):
+        return
+    rng = np.random.default_rng(4102)
+    x_np = rng.uniform(0.5, 1.5, size=(3, 300, 2)).astype(np.float64)
+    x_np[1, 250, 0] = -1.25
+    x = pahoe.asarray(x_np, dtype=pahoe.float64, device=dev)
+    for axis in (None, 0, 1, 2, (0, 2)):
+        kd_ref_axis = axis
+        for keepdims in (False, True):
+            ref_sum = np.sum(x_np, axis=kd_ref_axis, keepdims=keepdims)
+            ref_mean = np.mean(x_np, axis=kd_ref_axis, keepdims=keepdims)
+            ref_max = np.max(x_np, axis=kd_ref_axis, keepdims=keepdims)
+            ref_min = np.min(x_np, axis=kd_ref_axis, keepdims=keepdims)
+            for got, ref in (
+                (pahoe.sum(x, axis=axis, keepdims=keepdims), ref_sum),
+                (pahoe.mean(x, axis=axis, keepdims=keepdims), ref_mean),
+                (pahoe.max(x, axis=axis, keepdims=keepdims), ref_max),
+                (pahoe.min(x, axis=axis, keepdims=keepdims), ref_min),
+            ):
+                assert got.dtype == pahoe.float64
+                np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-11, atol=1e-11)
+        if axis in (None, 0, 1, 2):
+            ax_arg = axis
+            np.testing.assert_allclose(
+                pahoe.prod(x, axis=ax_arg).to_numpy(),
+                np.prod(x_np, axis=ax_arg),
+                rtol=1e-10,
+                atol=1e-10,
+            )
+            np.testing.assert_array_equal(
+                pahoe.argmax(x, axis=ax_arg).to_numpy(),
+                np.argmax(x_np, axis=ax_arg).astype(np.int32),
+            )
+            np.testing.assert_array_equal(
+                pahoe.argmin(x, axis=ax_arg).to_numpy(),
+                np.argmin(x_np, axis=ax_arg).astype(np.int32),
+            )
+        np.testing.assert_array_equal(pahoe.all(x, axis=axis).to_numpy(), np.all(x_np, axis=axis))
+        np.testing.assert_array_equal(pahoe.any(x, axis=axis).to_numpy(), np.any(x_np, axis=axis))
+
+    # NaN/inf propagation, NaN-aware family, and argmax first-NaN index.
+    nan_np = x_np.copy()
+    nan_np[0, 10, 1] = np.nan
+    nan_np[2, 20, 0] = np.inf
+    nan_np[2, 21, 1] = -np.inf
+    nx = pahoe.asarray(nan_np, dtype=pahoe.float64, device=dev)
+    for fn, ref_fn, kwargs in (
+        (pahoe.max, np.max, {}),
+        (pahoe.min, np.min, {}),
+        (pahoe.argmax, np.argmax, {}),
+        (pahoe.argmin, np.argmin, {}),
+    ):
+        for axis in (0, 1, 2, None):
+            np.testing.assert_allclose(
+                fn(nx, axis=axis, **kwargs).to_numpy(),
+                ref_fn(nan_np, axis=axis, **kwargs),
+                rtol=0,
+                atol=0,
+                equal_nan=True,
+            )
+    for fn, ref_fn in (
+        (pahoe.nansum, np.nansum),
+        (pahoe.nanprod, np.nanprod),
+        (pahoe.nanmean, np.nanmean),
+        (pahoe.nanmax, np.nanmax),
+        (pahoe.nanmin, np.nanmin),
+    ):
+        np.testing.assert_allclose(
+            fn(nx, axis=2).to_numpy(), ref_fn(nan_np, axis=2), rtol=1e-10, atol=1e-10, equal_nan=True
+        )
+    np.testing.assert_allclose(
+        pahoe.var(nx, axis=2).to_numpy(), np.var(nan_np, axis=2), rtol=1e-11, atol=1e-11, equal_nan=True
+    )
+    np.testing.assert_allclose(
+        pahoe.std(nx, axis=2, correction=1.0).to_numpy(),
+        np.std(nan_np, axis=2, ddof=1),
+        rtol=1e-11,
+        atol=1e-11,
+        equal_nan=True,
+    )
+    np.testing.assert_allclose(
+        pahoe.nanvar(nx, axis=2).to_numpy(), np.nanvar(nan_np, axis=2), rtol=1e-11, atol=1e-11, equal_nan=True
+    )
+    np.testing.assert_allclose(
+        pahoe.nanstd(nx, axis=2, correction=1.0).to_numpy(),
+        np.nanstd(nan_np, axis=2, ddof=1),
+        rtol=1e-11,
+        atol=1e-11,
+        equal_nan=True,
+    )
+    np.testing.assert_array_equal(pahoe.count_nonzero(nx, axis=2).to_numpy(), np.count_nonzero(nan_np, axis=2))
+
+    # dtype-directed accumulation and float32 inputs upcast to float64.
+    xf_np = np.linspace(-1.0, 1.0, 24, dtype=np.float32).reshape(4, 6)
+    xf = pahoe.asarray(xf_np, device=dev)
+    got_mean = pahoe.mean(xf, axis=1, dtype=pahoe.float64)
+    assert got_mean.dtype == pahoe.float64
+    np.testing.assert_allclose(got_mean.to_numpy(), xf_np.astype(np.float64).mean(axis=1), rtol=1e-13, atol=1e-13)
+    got_sum = pahoe.sum(xf, axis=1, dtype=pahoe.float64)
+    assert got_sum.dtype == pahoe.float64
+    np.testing.assert_allclose(got_sum.to_numpy(), xf_np.astype(np.float64).sum(axis=1), rtol=1e-13, atol=1e-13)
+
+    # Empty reductions keep dtypes and identity values.
+    empty = pahoe.asarray(np.empty((0, 3), dtype=np.float64), dtype=pahoe.float64, device=dev)
+    s = pahoe.sum(empty, axis=0)
+    assert s.dtype == pahoe.float64
+    np.testing.assert_array_equal(s.to_numpy(), np.zeros(3))
+    p = pahoe.prod(empty, axis=0)
+    assert p.dtype == pahoe.float64
+    np.testing.assert_array_equal(p.to_numpy(), np.ones(3))
+    m = pahoe.mean(empty, axis=0)
+    assert m.dtype == pahoe.float64
+    assert np.all(np.isnan(m.to_numpy()))
+    assert np.array_equal(pahoe.all(empty, axis=0).to_numpy(), np.all(np.empty((0, 3)), axis=0))
+    assert np.array_equal(pahoe.any(empty, axis=0).to_numpy(), np.any(np.empty((0, 3)), axis=0))
+    for fn in (pahoe.max, pahoe.min, pahoe.argmax, pahoe.argmin):
+        with pytest.raises(ValueError):
+            fn(empty, axis=0)
+
+
+def test_float64_shape_creation(dev):
+    if not _require_f64(dev):
+        return
+    rng = np.random.default_rng(4103)
+    a_np = rng.normal(size=(2, 3, 4)).astype(np.float64)
+    a = pahoe.asarray(a_np, dtype=pahoe.float64, device=dev)
+    b = pahoe.asarray(a_np + 1.0, dtype=pahoe.float64, device=dev)
+
+    for got, ref in (
+        (pahoe.permute_dims(a, (2, 0, 1)), np.transpose(a_np, (2, 0, 1))),
+        (pahoe.transpose(a), np.transpose(a_np)),
+        (pahoe.swapaxes(a, 0, 2), np.swapaxes(a_np, 0, 2)),
+        (pahoe.roll(a, -1, axis=2), np.roll(a_np, -1, axis=2)),
+        (pahoe.roll(a, 5), np.roll(a_np, 5)),
+        (pahoe.tile(a, (2, 1, 1)), np.tile(a_np, (2, 1, 1))),
+        (pahoe.repeat(a, 2, axis=1), np.repeat(a_np, 2, axis=1)),
+        (pahoe.concat([a, b], axis=1), np.concatenate([a_np, a_np + 1.0], axis=1)),
+        (pahoe.stack([a, b], axis=0), np.stack([a_np, a_np + 1.0], axis=0)),
+    ):
+        assert got.dtype == pahoe.float64
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-13, atol=1e-13)
+
+    src_np = rng.normal(size=(1, 3, 1)).astype(np.float64)
+    src = pahoe.asarray(src_np, dtype=pahoe.float64, device=dev)
+    got = pahoe.broadcast_to(src, (2, 3, 4))
+    assert got.dtype == pahoe.float64
+    np.testing.assert_allclose(got.to_numpy(), np.broadcast_to(src_np, (2, 3, 4)), rtol=1e-13, atol=1e-13)
+
+    # Mixed float32/float64 concat upcasts entirely on GPU.
+    mixed = pahoe.concat([pahoe.asarray(np.ones((2, 2), np.float32), device=dev), a[:1, :2, :2].reshape((2, 2)) * 0 + 2.0], axis=0)
+    assert mixed.dtype == pahoe.float64
+    np.testing.assert_allclose(mixed.to_numpy(), np.array([[1, 1], [1, 1], [2, 2], [2, 2]], dtype=np.float64))
+
+    m_np = rng.normal(size=(3, 4)).astype(np.float64)
+    m = pahoe.asarray(m_np, dtype=pahoe.float64, device=dev)
+    v1_np = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+    v1 = pahoe.asarray(v1_np, dtype=pahoe.float64, device=dev)
+    for got, ref in (
+        (pahoe.tril(m, k=1), np.tril(m_np, k=1)),
+        (pahoe.triu(m, k=-1), np.triu(m_np, k=-1)),
+        (pahoe.diagonal(m, offset=1), np.diagonal(m_np, offset=1)),
+        (pahoe.diag(v1, k=-1), np.diag(v1_np, k=-1)),
+        (pahoe.diag(m, k=0), np.diag(m_np, k=0)),
+        (pahoe.eye(3, 4, k=1, dtype=pahoe.float64, device=dev), np.eye(3, 4, k=1)),
+        (pahoe.arange(1.0, 5.0, 0.5, dtype=pahoe.float64, device=dev), np.arange(1.0, 5.0, 0.5)),
+        (pahoe.full((2, 3), 2.5, dtype=pahoe.float64, device=dev), np.full((2, 3), 2.5)),
+        (pahoe.zeros((2, 3), dtype=pahoe.float64, device=dev), np.zeros((2, 3))),
+        (pahoe.ones((2, 3), dtype=pahoe.float64, device=dev), np.ones((2, 3))),
+    ):
+        assert got.dtype == pahoe.float64
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=0, atol=0)
+
+
+def test_device_stats_and_gpu_residency(dev, monkeypatch, capsys):
+    if not _require_f64(dev):
+        return
+    rng = np.random.default_rng(4104)
+    a_np = rng.normal(size=(4, 5)).astype(np.float64)
+    b_np = rng.normal(size=(4, 5)).astype(np.float64)
+
+    dev.reset_stats()
+    initial = dev.stats()
+    assert initial == pahoe.DeviceStats()
+    a = pahoe.asarray(a_np, dtype=pahoe.float64, device=dev)
+    b = pahoe.asarray(b_np, dtype=pahoe.float64, device=dev)
+    after_upload = dev.stats()
+    assert after_upload.dispatches == 0
+    assert after_upload.uploads == 2
+    assert after_upload.upload_bytes == a_np.nbytes + b_np.nbytes
+    assert after_upload.downloads == 0
+
+    dev.reset_stats()
+    y = (a + 1.25) * 2.0 - b / 3.0
+    z = pahoe.where(y > 0.0, pahoe.sqrt(pahoe.abs(y)), 0.0)
+    zt = pahoe.permute_dims(z, (1, 0))
+    zb = pahoe.broadcast_to(zt, (3, 5, 4))
+    zc = pahoe.concat([zb, zb], axis=0)
+    red = pahoe.sum(zc, axis=0) + pahoe.mean(zc, axis=0)
+    mean_axis1 = pahoe.mean(zc, axis=1)
+    mx = pahoe.max(zc, axis=1)
+    am = pahoe.argmax(zc, axis=1)
+    pred = pahoe.logical_or(pahoe.isnan(zc), pahoe.isinf(zc))
+    fin = pahoe.isfinite(zc)
+    close = pahoe.isclose(zc, zc, rtol=1e-12, atol=1e-12)
+    srt = pahoe.sort(zc, axis=-1)
+    csum = pahoe.cumsum(zc, axis=0)
+    q = pahoe.quantile(zc, 0.5, axis=1)
+    final_arr = (red + pahoe.mean(q, axis=0).reshape((1, 4)) * 0.0)[0]
+    mid = dev.stats()
+    assert mid.uploads == 0 and mid.upload_bytes == 0
+    assert mid.downloads == 0 and mid.download_bytes == 0
+    assert mid.dispatches > 25
+    # All intermediate results remain alive and GPU-resident; only the final row transfers.
+    for arr in (y, z, zt, zb, zc, red, mean_axis1, mx, am, pred, fin, close, srt, csum, q, final_arr):
+        assert isinstance(arr, pahoe.Array)
+    assert final_arr.shape == (4,)
+
+    dev.reset_stats()
+    got = final_arr.to_numpy()
+    st = dev.stats()
+    assert st.uploads == 0 and st.downloads == 1 and st.download_bytes == got.nbytes
+    assert st.dispatches == 0
+    # Expected value via NumPy for the static-shape block.
+    yy = (a_np + 1.25) * 2.0 - b_np / 3.0
+    zz = np.where(yy > 0.0, np.sqrt(np.abs(yy)), 0.0)
+    zzt = np.transpose(zz, (1, 0))
+    zzb = np.broadcast_to(zzt, (3, 5, 4))
+    zzc = np.concatenate([zzb, zzb], axis=0)
+    np.testing.assert_allclose(
+        got, (np.sum(zzc, axis=0) + np.mean(zzc, axis=0))[0], rtol=1e-10, atol=1e-10
+    )
+    # Only the final explicit download happened; red was never read back.
+    assert red.shape == (5, 4)
+
+    # Explicit sync is counted separately from transfers.
+    sync_before = dev.stats().syncs
+    dev.sync()
+    assert dev.stats().syncs == sync_before + 1
+
+    # Optional trace output exposes uploads, dispatches, and downloads.
+    dev.reset_stats()
+    monkeypatch.setenv("PAHOE_TRACE", "1")
+    traced = pahoe.asarray(np.array([1.0, 2.0], np.float64), dtype=pahoe.float64, device=dev)
+    _ = (traced + 1.0).to_numpy()
+    monkeypatch.delenv("PAHOE_TRACE", raising=False)
+    err = capsys.readouterr().err
+    assert "[pahoe-trace] upload" in err
+    assert "[pahoe-trace] dispatch" in err
+    assert "[pahoe-trace] download" in err
+    dev.reset_stats()

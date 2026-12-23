@@ -2,6 +2,18 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [Unreleased]
+
+### Added
+- **Device activity stats & trace (`pahoe.DeviceStats`, `Device.stats()`, `Device.reset_stats()`, `PAHOE_TRACE=1`):** count compute dispatches, uploads/downloads and bytes, and explicit syncs per `Device`; opt-in stderr tracing labels every event. Residency tests verify a float64 NumPy pipeline runs with zero host transfers between the initial upload and final download.
+- **Float64 GPU coverage (`shaders/array/*_f64.slang`):** capability-gated unary arithmetic (`neg`/`abs`/`sqrt`/`floor`/`ceil`/`trunc`/`rint`/`sign`/`square`/`reciprocal`/`relu`/`clip`), predicates, casts between float32/int32/bool/float64, 4D-broadcast binary arithmetic/comparisons/logical ops, `where`/`select`/`nan_to_num`/`isclose`, reductions (`sum`, `prod`, `mean`, `min`, `max`, `all`, `any`, `argmax`, `argmin`, NaN-aware family, `var`/`std`), and shape/creation ops (`permute_dims`, `broadcast_to`, `concat`, `roll`, `tile`, `repeat`, `tril`/`triu`, `diagonal`/`diag`, `eye`, `arange`, `full`/`zeros`/`ones`).
+- **Transfer-free scalar constants:** scalar `asarray` values are materialized with GPU fill kernels instead of 1-element host uploads, and `where`/`select` promote Python/NumPy scalar operands directly to the target dtype (preserving float64 precision).
+- **Portable float64 `rint`:** round-half-to-even implemented explicitly in `unary_f64.slang` so RADV and Lavapipe agree with NumPy.
+
+### Fixed
+- **Float64 NaN-aware reductions:** `nansum`/`nanprod`/`nanmean`/`nanmax`/`nanmin`/`nanvar`/`nanstd` now use NaN-aware GPU paths for float64 instead of forwarding to plain reductions.
+- **Unsupported 64-bit shape paths fail loudly:** complex64/complex128 `tile`/`repeat`/`tril`/`triu`/`diagonal`/`diag`/`eye` no longer reinterpret 8/16-byte values through 32-bit slots.
+
 ## [0.1.4] - 2026-12-21
 
 ### Fixed
