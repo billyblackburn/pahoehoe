@@ -42,9 +42,9 @@ FONT_MONO_BOLD = "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf"
 
 CW, CH = 1280, 720
 GALAXY_X, GALAXY_Y, GALAXY_SIZE = 620, 40, 640
-PANEL_BOX = (32, 36, 596, 684)
-TEXT_X = 64
-TEXT_RIGHT = 566
+PANEL_BOX = (28, 36, 604, 684)
+TEXT_X = 58
+TEXT_RIGHT = 574
 
 BG = (7, 11, 20)
 CARD = (12, 18, 32)
@@ -184,31 +184,32 @@ void tonemap_alpha(uint3 tid : SV_DispatchThreadID) {
 
 CODE_NUMPY = [
     ("import numpy as np, pahoe", CYAN),
-    ("", TEXT),
-    ("x = pahoe.asarray(x_np)      # upload once", TEXT),
-    ("e = np.exp(x)                 # NEP-13 ufunc", TEXT),
-    ("s = np.cumsum(x, axis=1)      # NEP-18 scan", TEXT),
-    ("X = np.fft.rfft2(x)           # GPU FFT", TEXT),
-    ("", TEXT),
-    ("s.to_numpy()                  # back to host", MUTED),
+    ("x = pahoe.asarray(x_np)", TEXT),
+    ("e = np.exp(x)          # GPU", TEXT),
+    ("s = np.cumsum(x, axis=1)  # GPU", TEXT),
+    ("X = np.fft.rfft2(x)    # GPU", TEXT),
 ]
 
 CODE_SLANG = [
-    ('k = pahoe.compile_kernel("""', CYAN),
-    ("[[vk::binding(0, 0)]] StructuredBuffer<float> a;", GREEN),
-    ("[[vk::binding(1, 0)]] RWStructuredBuffer<float> b;", GREEN),
-    ('[shader("compute")] [numthreads(64, 1, 1)]', AMBER),
-    ("void scale(uint3 tid : SV_DispatchThreadID) {", TEXT),
-    ("    if (tid.x < 1024) b[tid.x] = a[tid.x] * 3.0;", TEXT),
-    ("}", TEXT),
-    ('""")', CYAN),
-    ("out = pahoe.zeros((1024,), device=dev)", CYAN),
-    ("k(a=x, b=out)", CYAN),
+    ("k = pahoe.compile_kernel(src)", CYAN),
+    ("x = pahoe.asarray(x_np)", CYAN),
+    ("out = pahoe.zeros(1024, device=dev)", CYAN),
+    ("k(a=x, b=out)", TEXT),
 ]
 
 
 def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(path, size)
+
+
+def _fit_mono(draw: ImageDraw.ImageDraw, lines: list[str], start: int, max_width: int) -> ImageFont.FreeTypeFont:
+    size = start
+    while size > 10:
+        font = _font(FONT_MONO, size)
+        if max(draw.textlength(line, font=font) for line in lines if line) <= max_width:
+            return font
+        size -= 1
+    return _font(FONT_MONO, 10)
 
 
 def _init_galaxies(
@@ -373,91 +374,94 @@ def _build_panels() -> list[Image.Image]:
     im = Image.new("RGBA", (CW, CH), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     _draw_card(d, CYAN, "VULKAN + SLANG")
-    d.text((TEXT_X, 86), "pahoehoe", font=_font(FONT_BOLD, 68), fill=TEXT)
-    d.rectangle((TEXT_X, 174, TEXT_X + 112, 180), fill=CYAN)
-    d.text((TEXT_X, 214), "NumPy stays.", font=_font(FONT_BOLD, 42), fill=TEXT)
-    d.text((TEXT_X, 266), "Kernels fly.", font=_font(FONT_BOLD, 42), fill=CYAN)
-    body_font = _font(FONT_REG, 21)
+    d.text((TEXT_X, 78), "pahoehoe", font=_font(FONT_BOLD, 74), fill=TEXT)
+    d.rectangle((TEXT_X, 172, TEXT_X + 124, 179), fill=CYAN)
+    d.text((TEXT_X, 212), "NumPy stays.", font=_font(FONT_BOLD, 46), fill=TEXT)
+    d.text((TEXT_X, 268), "Kernels fly.", font=_font(FONT_BOLD, 46), fill=CYAN)
+    body_font = _font(FONT_REG, 24)
     d.multiline_text(
-        (TEXT_X, 354),
+        (TEXT_X, 356),
         "The 1-dependency Vulkan + Slang\nGPU bridge for Python.",
         font=body_font,
-        fill=MUTED,
-        spacing=8,
+        fill=TEXT,
+        spacing=10,
     )
     chips = [("numpy only", GREEN), ("zero CUDA", CYAN), ("Slang kernels", PINK)]
-    cy = 478
+    cy = 482
     cx = TEXT_X
-    chip_font = _font(FONT_MONO_BOLD, 15)
+    chip_font = _font(FONT_MONO_BOLD, 17)
     for label, colour in chips:
-        w = int(d.textlength(label, font=chip_font)) + 28
-        d.rounded_rectangle((cx, cy, cx + w, cy + 34), radius=17, fill=(17, 26, 43), outline=colour, width=1)
-        d.text((cx + 14, cy + 8), label, font=chip_font, fill=colour)
+        w = int(d.textlength(label, font=chip_font)) + 30
+        d.rounded_rectangle((cx, cy, cx + w, cy + 38), radius=19, fill=(17, 26, 43), outline=colour, width=1)
+        d.text((cx + 15, cy + 9), label, font=chip_font, fill=colour)
         cx += w + 10
-    d.text((TEXT_X, 566), "Live demo → real GPU N-body on Vulkan", font=_font(FONT_REG, 18), fill=DIM)
-    d.text((TEXT_X, 598), "github.com/billyblackburn/pahoehoe", font=_font(FONT_MONO, 17), fill=MUTED)
+    d.text((TEXT_X, 568), "Live demo → real GPU N-body on Vulkan", font=_font(FONT_REG, 20), fill=MUTED)
+    d.text((TEXT_X, 604), "github.com/billyblackburn/pahoehoe", font=_font(FONT_MONO, 18), fill=TEXT)
     panels.append(im)
 
     # 1 — NumPy, unchanged
     im = Image.new("RGBA", (CW, CH), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     _draw_card(d, CYAN, "01 / NUMPY")
-    d.text((TEXT_X, 86), "Same NumPy calls.", font=_font(FONT_BOLD, 38), fill=TEXT)
-    d.text((TEXT_X, 142), "Just upload once with pahoe.asarray().", font=_font(FONT_REG, 20), fill=MUTED)
-    code_font = _font(FONT_MONO, 17)
-    y = 218
+    d.text((TEXT_X, 86), "Same NumPy calls.", font=_font(FONT_BOLD, 42), fill=TEXT)
+    d.text((TEXT_X, 146), "Just upload once with pahoe.asarray().", font=_font(FONT_REG, 22), fill=MUTED)
+    code_font = _fit_mono(d, [line for line, _ in CODE_NUMPY], 22, TEXT_RIGHT - TEXT_X)
+    comment_x = TEXT_X + int(d.textlength("x" * 28, font=code_font))
+    y = 222
     for line, colour in CODE_NUMPY:
         if line:
-            d.text((TEXT_X, y), line, font=code_font, fill=colour)
-        y += 40
+            # Highlight and column-align the trailing "# GPU" comment in green.
+            if "# GPU" in line:
+                code, comment = line.split("#", 1)
+                d.text((TEXT_X, y), code.rstrip(), font=code_font, fill=colour)
+                d.text((comment_x, y), "#" + comment, font=code_font, fill=GREEN)
+            else:
+                d.text((TEXT_X, y), line, font=code_font, fill=colour)
+        y += 50
     d.rounded_rectangle((TEXT_X, 574, TEXT_RIGHT, 636), radius=14, fill=(15, 24, 40), outline=CARD_LINE)
-    d.text((TEXT_X + 18, 592), "NumPy API  →  Slang kernels on Vulkan", font=_font(FONT_MONO_BOLD, 16), fill=GREEN)
+    d.text((TEXT_X + 16, 590), "NumPy API  →  Slang kernels on Vulkan", font=_fit_mono(d, ["NumPy API  →  Slang kernels on Vulkan"], 18, TEXT_RIGHT - TEXT_X - 30), fill=GREEN)
     panels.append(im)
 
     # 2 — Custom Slang kernel
     im = Image.new("RGBA", (CW, CH), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     _draw_card(d, PINK, "02 / SLANG")
-    d.text((TEXT_X, 86), "Own the hot loop.", font=_font(FONT_BOLD, 38), fill=TEXT)
-    d.text((TEXT_X, 142), "A tiny custom kernel, compiled in-process.", font=_font(FONT_REG, 20), fill=MUTED)
-    code_font = _font(FONT_MONO, 13)
-    max_w = TEXT_RIGHT - TEXT_X
-    while max(d.textlength(line, font=code_font) for line, _ in CODE_SLANG if line) > max_w:
-        size = int(code_font.size) - 1
-        if size < 10:
-            break
-        code_font = _font(FONT_MONO, size)
-    y = 202
-    line_h = 33
+    d.text((TEXT_X, 86), "Own the hot loop.", font=_font(FONT_BOLD, 42), fill=TEXT)
+    d.text((TEXT_X, 146), "A tiny custom kernel, compiled in-process.", font=_font(FONT_REG, 22), fill=MUTED)
+    code_font = _fit_mono(d, [line for line, _ in CODE_SLANG], 22, TEXT_RIGHT - TEXT_X)
+    y = 238
     for line, colour in CODE_SLANG:
         if line:
             d.text((TEXT_X, y), line, font=code_font, fill=colour)
-        y += line_h
-    d.rounded_rectangle((TEXT_X, 574, TEXT_RIGHT, 636), radius=14, fill=(15, 24, 40), outline=CARD_LINE)
-    d.text((TEXT_X + 18, 592), "compile_kernel() → reflected dispatch", font=_font(FONT_MONO_BOLD, 16), fill=AMBER)
+        y += 62
+    d.rounded_rectangle((TEXT_X, 556, TEXT_RIGHT, 636), radius=14, fill=(15, 24, 40), outline=CARD_LINE)
+    d.text((TEXT_X + 16, 568), "Slang:", font=_font(FONT_MONO_BOLD, 17), fill=AMBER)
+    d.text((TEXT_X + 88, 568), "b[tid.x] = a[tid.x] * 3.0", font=_fit_mono(d, ["b[tid.x] = a[tid.x] * 3.0"], 18, TEXT_RIGHT - TEXT_X - 108), fill=TEXT)
+    d.text((TEXT_X + 16, 602), "compile_kernel() → reflected dispatch", font=_fit_mono(d, ["compile_kernel() → reflected dispatch"], 17, TEXT_RIGHT - TEXT_X - 30), fill=GREEN)
     panels.append(im)
 
     # 3 — Outro
     im = Image.new("RGBA", (CW, CH), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     _draw_card(d, GREEN, "pip install pahoehoe")
-    d.text((TEXT_X, 92), "One dependency.", font=_font(FONT_BOLD, 46), fill=TEXT)
-    d.text((TEXT_X, 152), "NumPy only.", font=_font(FONT_BOLD, 46), fill=GREEN)
+    d.text((TEXT_X, 88), "One dependency.", font=_font(FONT_BOLD, 48), fill=TEXT)
+    d.text((TEXT_X, 150), "NumPy only.", font=_font(FONT_BOLD, 48), fill=GREEN)
     bullets = [
-        ("NumPy · SciPy · FFT · sort · scans", MUTED),
-        ("Slang kernels + bwd_diff autodiff", MUTED),
-        ("CPU stays in charge. GPU does the hot loops.", MUTED),
+        "NumPy · SciPy · FFT · sort · scans",
+        "Slang kernels + bwd_diff autodiff",
+        "CPU stays in charge. GPU does the hot loops.",
     ]
-    by = 252
-    for text, colour in bullets:
-        d.ellipse((TEXT_X, by + 9, TEXT_X + 8, by + 17), fill=CYAN)
-        d.text((TEXT_X + 22, by), text, font=_font(FONT_REG, 20), fill=colour)
-        by += 44
-    d.rounded_rectangle((TEXT_X, 420, TEXT_RIGHT, 500), radius=14, fill=(15, 24, 40), outline=CARD_LINE)
-    d.text((TEXT_X + 18, 434), "pip install pahoehoe", font=_font(FONT_MONO_BOLD, 20), fill=GREEN)
-    d.text((TEXT_X + 18, 466), "github.com/billyblackburn/pahoehoe", font=_font(FONT_MONO, 16), fill=MUTED)
-    d.text((TEXT_X, 548), "4,096 stars · real-time GPU compute", font=_font(FONT_REG, 18), fill=DIM)
-    d.text((TEXT_X, 578), "Zero CUDA. Zero LLVM. Zero rewrite.", font=_font(FONT_BOLD, 20), fill=TEXT)
+    bullet_font = _fit_mono(d, bullets, 19, TEXT_RIGHT - TEXT_X - 30)
+    by = 248
+    for text in bullets:
+        d.ellipse((TEXT_X, by + 9, TEXT_X + 9, by + 18), fill=CYAN)
+        d.text((TEXT_X + 24, by), text, font=bullet_font, fill=TEXT)
+        by += 46
+    d.rounded_rectangle((TEXT_X, 420, TEXT_RIGHT, 512), radius=14, fill=(15, 24, 40), outline=CARD_LINE)
+    d.text((TEXT_X + 18, 434), "pip install pahoehoe", font=_font(FONT_MONO_BOLD, 22), fill=GREEN)
+    d.text((TEXT_X + 18, 472), "github.com/billyblackburn/pahoehoe", font=_font(FONT_MONO, 17), fill=MUTED)
+    d.text((TEXT_X, 552), "4,096 stars · real-time GPU compute", font=_font(FONT_REG, 20), fill=MUTED)
+    d.text((TEXT_X, 590), "Zero CUDA. Zero LLVM. Zero rewrite.", font=_font(FONT_BOLD, 22), fill=TEXT)
     panels.append(im)
     return panels
 
@@ -710,7 +714,7 @@ def main() -> None:
             "-i",
             str(mp4_path),
             "-filter_complex",
-            "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4",
+            "fps=12,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4",
             "-loop",
             "0",
             str(gif_path),
