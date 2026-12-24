@@ -21,16 +21,22 @@ from .scipy_bridge import (
     scipy_residuals,
     solve_ivp_slang,
 )
+from .sparse import CSRMatrix, bicgstab, cg, eigsh, gmres
 from .spatial import cdist, pdist, squareform, vq
 
 __all__ = [
+    "CSRMatrix",
     "ScipyObjective",
     "SlangLinearOperator",
     "SlangOdeRhs",
     "SlangResiduals",
+    "bicgstab",
     "cdist",
+    "cg",
     "cho_factor",
     "cho_solve",
+    "eigsh",
+    "gmres",
     "least_squares_slang",
     "linear_operator",
     "lu_factor",
