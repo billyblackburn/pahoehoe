@@ -1,7 +1,7 @@
 # pahoehoe showcase — 30 seconds, two tiny examples
 
 <p align="center">
-  <a href="assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_poster.png" alt="pahoehoe — 30 second GPU demo" width="720" /></a>
+  <a href="assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_poster.png?v=2" alt="pahoehoe — 30 second GPU demo" width="720" /></a>
 </p>
 
 ▶ **[Watch the 30-second demo (MP4)](assets/promo.mp4)** — 1280×720, 30 fps, silent.
