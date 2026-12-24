@@ -381,7 +381,7 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
         "G": 1.0,
         "eps": 0.18,
         "tilt": 30.0,
-        "zoom": 1.25,
+        "zoom": 1.35,
         "exposure": 1.0,
         "bloom": True,
         "bloom_strength": 0.45,
@@ -520,7 +520,7 @@ def _(mo):
     gravity = mo.ui.slider(0.2, 3.0, step=0.1, value=1.0, label="Gravity G")
     eps = mo.ui.slider(0.05, 0.60, step=0.05, value=0.18, label="Softening ε")
     tilt_deg = mo.ui.slider(0, 85, step=5, value=30, label="Tilt (°)")
-    zoom = mo.ui.slider(0.5, 2.5, step=0.1, value=1.25, label="Zoom")
+    zoom = mo.ui.slider(0.5, 2.5, step=0.1, value=1.35, label="Zoom")
     exposure = mo.ui.slider(0.3, 2.5, step=0.1, value=1.0, label="Exposure")
     bloom = mo.ui.switch(value=True, label="Bloom")
     bloom_strength = mo.ui.slider(0.0, 1.5, step=0.05, value=0.45, label="Bloom strength")
