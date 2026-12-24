@@ -2071,8 +2071,15 @@ def matmul(a: Array, b: Array) -> Array:
     dev = _peer_device(a, b)
     a = _as_gpu(a, device=dev)
     b = _as_gpu(b, device=dev)
-    if a.dtype != float32 or b.dtype != float32:
-        raise TypeError("matmul currently supports float32 arrays (use .astype(float32) to cast)")
+    if a.dtype not in (float32, float64) or b.dtype not in (float32, float64):
+        raise TypeError("matmul currently supports float32 and float64 arrays (use .astype(float32) to cast)")
+    work_dtype = float64 if (a.dtype == float64 or b.dtype == float64) else float32
+    if work_dtype == float64:
+        _require_float64(dev, "float64 matmul")
+    if a.dtype != work_dtype:
+        a = _cast(a, work_dtype)
+    if b.dtype != work_dtype:
+        b = _cast(b, work_dtype)
     if a.ndim == 0 or b.ndim == 0:
         raise ValueError("matmul does not support 0D scalar inputs")
 
@@ -2097,15 +2104,19 @@ def matmul(a: Array, b: Array) -> Array:
 
     B = _prod(batch_shape) if batch_shape else 1
     out_shape = batch_shape + (M, N)
-    out_buf = _alloc_out(dev, out_shape, float32)
+    out_buf = _alloc_out(dev, out_shape, work_dtype)
     if _prod(out_shape) > 0 and K > 0:
-        kern = dev.cached_kernel("array/linalg.slang", entry="matmul_batched", num_buffers=3, push_bytes=48)
         push = struct.pack("<IIII8I", B, M, N, K, *([0] * 8))
-        kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 63) // 64, (M + 63) // 64, B), push=push)
+        if work_dtype == float64:
+            kern = dev.cached_kernel("array/linalg_f64.slang", entry="matmul_batched_f64", num_buffers=3, push_bytes=48)
+            kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 31) // 32, (M + 31) // 32, B), push=push)
+        else:
+            kern = dev.cached_kernel("array/linalg.slang", entry="matmul_batched", num_buffers=3, push_bytes=48)
+            kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 63) // 64, (M + 63) // 64, B), push=push)
     elif _prod(out_shape) > 0 and K == 0:
-        return zeros(out_shape, dtype=float32, device=dev)
+        return zeros(out_shape, dtype=work_dtype, device=dev)
 
-    out = Array(out_buf, out_shape, dtype=float32)
+    out = Array(out_buf, out_shape, dtype=work_dtype)
     if squeeze_a and squeeze_b:
         return out.reshape(())
     if squeeze_a:
@@ -5568,6 +5579,29 @@ def _register_fft_nep18() -> None:
 
 
 _register_fft_nep18()
+
+
+def _register_linalg_nep18() -> None:
+    def _make_linalg_handler(name: str):
+        def handler(*args, **kwargs):
+            from . import linalg as _linalg
+            if kwargs.get("out") is not None:
+                return NotImplemented
+            return getattr(_linalg, name)(*args, **kwargs)
+        return handler
+
+    for lname in (
+        "norm", "vector_norm", "matrix_norm",
+        "cholesky", "solve", "inv", "det", "slogdet",
+        "qr", "eigh", "eigvalsh", "svd", "svdvals",
+        "pinv", "lstsq", "matrix_rank", "cond", "multi_dot",
+    ):
+        obj = getattr(np.linalg, lname, None)
+        if obj is not None:
+            _ARRAY_FUNCTIONS[obj] = _make_linalg_handler(lname)
+
+
+_register_linalg_nep18()
 
 
 # ---------------------------------------------------------------------------
