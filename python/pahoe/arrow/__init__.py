@@ -63,6 +63,7 @@ from .schema import (
     uint64,
     utf8,
 )
+from .table import GroupBy, Table, table_group_by
 
 from_arrow = Column.from_arrow
 from_numpy = Column.from_numpy
@@ -72,6 +73,9 @@ __all__ = [
     "ArrowField",
     "ArrowType",
     "Column",
+    "GroupBy",
+    "Table",
+    "table_group_by",
     "from_arrow",
     "from_numpy",
     "from_pandas",
