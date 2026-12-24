@@ -914,10 +914,10 @@ def test_slice_ellipsis_safe_with_non_slice_keys(dev):
 
     # Unsupported array-index keys fail with a clean TypeError instead of dispatching
     # ``Array.__eq__`` while checking for Ellipsis membership.
-    mask = pahoe.asarray([True, False], device=dev)
+    bad_idx = pahoe.asarray([0.5, 1.5], device=dev)
     with pytest.raises(TypeError, match="Unsupported index type"):
-        _ = arr[mask]
+        _ = arr[bad_idx]
     with pytest.raises(TypeError, match="Unsupported index type"):
-        _ = arr[1, mask]
+        _ = arr[1, bad_idx]
     with pytest.raises(TypeError, match="Unsupported index type"):
-        _ = arr[..., mask]
+        _ = arr[..., bad_idx]

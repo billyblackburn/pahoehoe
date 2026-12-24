@@ -548,6 +548,9 @@ class Array:
     def __getitem__(self, key) -> "Array":
         return _slice_array(self, key)
 
+    def __setitem__(self, key, value) -> None:
+        _setitem_array(self, key, value)
+
     # --- Shape ops (zero-copy view over same Buffer) ---
     def reshape(self, *shape) -> "Array":
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
@@ -2647,7 +2650,614 @@ def select(condlist: Sequence[Any], choicelist: Sequence[Any], default: Any = 0)
     return result
 
 
+def _pack_index_pc(
+    n: int,
+    outer: int = 1,
+    src_axis: int = 1,
+    inner: int = 1,
+    idx_axis: int = 1,
+    mode: int = 0,
+    out_k: int = 0,
+    shape: Tuple[int, ...] = (),
+) -> bytes:
+    if len(shape) > 4:
+        raise ValueError(f"index unravel supports up to 4D shapes (got {len(shape)}D)")
+    shp4 = tuple([int(v) for v in shape] + [1] * (4 - len(shape)))
+    return struct.pack(
+        "<8I4I",
+        int(n),
+        int(outer),
+        int(src_axis),
+        int(inner),
+        int(idx_axis),
+        int(mode),
+        int(out_k),
+        0,
+        *shp4,
+    )
+
+
+def _index_shader_and_suffix(dtype: np.dtype, op: str) -> Tuple[str, str]:
+    dt = np.dtype(dtype)
+    if dt in (float64, complex64):
+        return "array/index_f64.slang", "_64"
+    if _is_64bit_dtype(dt):
+        raise NotImplementedError(f"{op} is not implemented for dtype {dt}")
+    return "array/index.slang", "_32"
+
+
+def _index_dispatch(
+    dev: Device,
+    shader: str,
+    entry: str,
+    buffers: Sequence[Buffer],
+    n: int,
+    push: bytes,
+) -> None:
+    if n <= 0:
+        return
+    kern = dev.cached_kernel(shader, entry=entry, num_buffers=4, push_bytes=48)
+    kern.dispatch(list(buffers), ((n + 255) // 256, 1, 1), push=push)
+
+
+def _as_index_array(indices: Any, dev: Device, name: str = "indices") -> Array:
+    if isinstance(indices, Array):
+        if indices.device is not dev:
+            raise ValueError(f"{name} must be on the same Device as the target array")
+        if indices.dtype == bool_:
+            raise TypeError(f"{name} must have an integer dtype, got bool")
+        if not np.issubdtype(indices.dtype, np.integer):
+            raise TypeError(f"{name} must have an integer dtype, got {indices.dtype}")
+        return indices if indices.dtype == int32 else indices.astype(int32)
+    arr_np = np.asarray(indices)
+    if arr_np.dtype == np.bool_ or not np.issubdtype(arr_np.dtype, np.integer):
+        raise TypeError(f"{name} must have an integer dtype, got {arr_np.dtype}")
+    return asarray(arr_np.astype(np.int32), dtype=int32, device=dev)
+
+
+def _parse_index_mode(mode: str, *, allow_raise: bool = True) -> int:
+    if mode == "raise":
+        if not allow_raise:
+            raise ValueError("mode='raise' is not supported here")
+        return 0
+    if mode == "wrap":
+        return 0
+    if mode == "clip":
+        return 1
+    raise ValueError(f"mode must be 'raise', 'wrap', or 'clip', got {mode!r}")
+
+
+def _check_index_bounds(idx: Array, axis_len: int, mode: str) -> None:
+    if mode != "raise" or idx.size == 0:
+        return
+    if axis_len == 0:
+        raise IndexError("cannot do a non-empty take/put from an empty axis")
+    oob = logical_or(idx < -axis_len, idx >= axis_len)
+    if bool(any(oob).to_numpy()):
+        raise IndexError(f"index out of bounds for axis with size {axis_len}")
+
+
+def _normalize_indices_gpu(idx: Array, axis_len: int, mode: str) -> Array:
+    dev = idx.device
+    if mode == "clip":
+        lo = full((), 0, dtype=int32, device=dev)
+        hi = full((), builtins.max(axis_len - 1, 0), dtype=int32, device=dev)
+        return clip(idx, lo, hi)
+    # wrap (or already bounds-checked raise)
+    return where(idx < 0, idx + axis_len, idx).astype(int32)
+
+
+def take(
+    a: Any,
+    indices: Any,
+    axis: Optional[int] = None,
+    *,
+    mode: str = "raise",
+) -> Array:
+    """Take elements from an array along an axis (or flattened when ``axis=None``)."""
+    mode_code = _parse_index_mode(mode)
+    dev = a.device if isinstance(a, Array) else (indices.device if isinstance(indices, Array) else default_device())
+    arr = _as_gpu(a, device=dev)
+    idx = _as_index_array(indices, dev, "indices")
+    shader, suffix = _index_shader_and_suffix(arr.dtype, "take")
+
+    if axis is None:
+        _check_index_bounds(idx, arr.size, mode)
+        out_shape = idx.shape
+        out_buf = _alloc_out(dev, out_shape, arr.dtype)
+        n = _prod(out_shape)
+        if n > 0:
+            _index_dispatch(
+                dev,
+                shader,
+                f"take_flat{suffix}",
+                [arr.buffer, idx.buffer, arr.buffer, out_buf],
+                n,
+                _pack_index_pc(n, src_axis=arr.size, mode=mode_code),
+            )
+        return Array(out_buf, out_shape, dtype=arr.dtype)
+
+    ax = _normalize_axis(axis, arr.ndim)
+    src_axis = arr.shape[ax]
+    _check_index_bounds(idx, src_axis, mode)
+    outer = _prod(arr.shape[:ax])
+    inner = _prod(arr.shape[ax + 1 :])
+    idx_axis = idx.size
+    out_shape = arr.shape[:ax] + idx.shape + arr.shape[ax + 1 :]
+    out_buf = _alloc_out(dev, out_shape, arr.dtype)
+    n = _prod(out_shape)
+    if n > 0:
+        _index_dispatch(
+            dev,
+            shader,
+            f"take_axis{suffix}",
+            [arr.buffer, idx.buffer, arr.buffer, out_buf],
+            n,
+            _pack_index_pc(n, outer=outer, src_axis=src_axis, inner=inner, idx_axis=idx_axis, mode=mode_code),
+        )
+    return Array(out_buf, out_shape, dtype=arr.dtype)
+
+
+def take_along_axis(arr: Any, indices: Any, axis: Optional[int]) -> Array:
+    """Take values from ``arr`` by matching 1D index slices along ``axis``."""
+    dev = arr.device if isinstance(arr, Array) else (indices.device if isinstance(indices, Array) else default_device())
+    x = _as_gpu(arr, device=dev)
+    idx = _as_index_array(indices, dev, "indices")
+    shader, suffix = _index_shader_and_suffix(x.dtype, "take_along_axis")
+
+    if axis is None:
+        if idx.ndim != 1:
+            raise ValueError("indices must be 1D when axis=None")
+        return take(x, idx, axis=None, mode="raise")
+
+    if idx.ndim != x.ndim:
+        raise ValueError(f"indices and arr must have the same number of dimensions ({idx.ndim} vs {x.ndim})")
+    ax = _normalize_axis(axis, x.ndim)
+    b_shape = tuple(
+        idx.shape[d] if d == ax else builtins.max(x.shape[d], idx.shape[d]) for d in range(x.ndim)
+    )
+    x_shape_b = tuple(x.shape[d] if d == ax else b_shape[d] for d in range(x.ndim))
+    if x.shape != x_shape_b:
+        x = broadcast_to(x, x_shape_b)
+    if idx.shape != b_shape:
+        idx = broadcast_to(idx, b_shape)
+
+    src_axis = x.shape[ax]
+    _check_index_bounds(idx, src_axis, "raise")
+    outer = _prod(b_shape[:ax])
+    inner = _prod(b_shape[ax + 1 :])
+    idx_axis = b_shape[ax]
+    out_buf = _alloc_out(dev, b_shape, x.dtype)
+    n = _prod(b_shape)
+    if n > 0:
+        _index_dispatch(
+            dev,
+            shader,
+            f"take_along_axis{suffix}",
+            [x.buffer, idx.buffer, x.buffer, out_buf],
+            n,
+            _pack_index_pc(n, outer=outer, src_axis=src_axis, inner=inner, idx_axis=idx_axis, mode=0),
+        )
+    return Array(out_buf, b_shape, dtype=x.dtype)
+
+
+def put(a: Array, ind: Any, v: Any, mode: str = "raise") -> None:
+    """Replace specified flat elements of ``a`` in-place with values from ``v``."""
+    if not isinstance(a, Array):
+        raise TypeError("put requires a pahoe.Array target")
+    mode_code = _parse_index_mode(mode)
+    dev = a.device
+    idx = _as_index_array(ind, dev, "ind")
+    _check_index_bounds(idx, a.size, mode)
+    if idx.size == 0:
+        return
+    vals = v if isinstance(v, Array) else asarray(np.asarray(v), dtype=a.dtype, device=dev)
+    if vals.dtype != a.dtype:
+        vals = vals.astype(a.dtype)
+    if vals.size == 0:
+        raise ValueError("cannot put from an empty values array")
+    shader, suffix = _index_shader_and_suffix(a.dtype, "put")
+    _index_dispatch(
+        dev,
+        shader,
+        f"put_flat{suffix}",
+        [idx.buffer, vals.buffer, idx.buffer, a.buffer],
+        idx.size,
+        _pack_index_pc(idx.size, src_axis=a.size, idx_axis=vals.size, mode=mode_code),
+    )
+
+
+def put_along_axis(arr: Array, indices: Any, values: Any, axis: Optional[int]) -> None:
+    """Put values into ``arr`` in-place along ``axis`` using ``indices``."""
+    if not isinstance(arr, Array):
+        raise TypeError("put_along_axis requires a pahoe.Array target")
+    dev = arr.device
+    idx = _as_index_array(indices, dev, "indices")
+    vals = values if isinstance(values, Array) else asarray(np.asarray(values), dtype=arr.dtype, device=dev)
+    if vals.dtype != arr.dtype:
+        vals = vals.astype(arr.dtype)
+    if axis is None:
+        if idx.ndim != 1:
+            raise ValueError("indices must be 1D when axis=None")
+        put(arr, idx, vals, mode="raise")
+        return
+    if idx.ndim != arr.ndim:
+        raise ValueError(f"indices and arr must have the same number of dimensions ({idx.ndim} vs {arr.ndim})")
+    ax = _normalize_axis(axis, arr.ndim)
+    _check_index_bounds(idx, arr.shape[ax], "raise")
+    vals_b = broadcast_to(vals, idx.shape) if vals.shape != idx.shape else vals
+    outer = _prod(idx.shape[:ax])
+    inner = _prod(idx.shape[ax + 1 :])
+    idx_axis = idx.shape[ax]
+    n = _prod(idx.shape)
+    if n == 0:
+        return
+    shader, suffix = _index_shader_and_suffix(arr.dtype, "put_along_axis")
+    _index_dispatch(
+        dev,
+        shader,
+        f"put_along_axis{suffix}",
+        [idx.buffer, vals_b.buffer, idx.buffer, arr.buffer],
+        n,
+        _pack_index_pc(n, outer=outer, src_axis=arr.shape[ax], inner=inner, idx_axis=idx_axis, mode=0),
+    )
+
+
+def scatter_add(
+    out: Array,
+    indices: Any,
+    values: Any,
+    axis: Optional[int] = None,
+    *,
+    mode: str = "raise",
+) -> Array:
+    """In-place scatter-add: ``out[indices] += values`` (returns ``out``).
+
+    Uses portable 32-bit CAS/atomic adds for ``float32``/``int32``, and an atomic-free
+    deterministic sort+prefix-sum reduction for ``float64`` (no ``atomic_float`` ext).
+    """
+    if not isinstance(out, Array):
+        raise TypeError("scatter_add requires a pahoe.Array target")
+    mode_code = _parse_index_mode(mode)
+    dev = out.device
+    idx = _as_index_array(indices, dev, "indices")
+    vals = values if isinstance(values, Array) else asarray(np.asarray(values), dtype=out.dtype, device=dev)
+    if vals.dtype != out.dtype:
+        vals = vals.astype(out.dtype)
+    if idx.size == 0:
+        return out
+
+    if out.dtype == float64:
+        _require_float64(dev, "float64 scatter_add")
+        if axis is None:
+            _check_index_bounds(idx, out.size, mode)
+            idx_norm = _normalize_indices_gpu(idx.reshape((idx.size,)), out.size, mode)
+            m = idx_norm.size
+            if vals.size == 1:
+                v_exp = broadcast_to(vals.reshape((1,)), (m,))
+            elif vals.size == m:
+                v_exp = vals.reshape((m,))
+            else:
+                v_idx = remainder(arange(0, m, dtype=int32, device=dev), vals.size)
+                v_exp = take(vals.reshape((vals.size,)), v_idx, axis=None, mode="wrap")
+            dst_n = out.size
+        else:
+            ax = _normalize_axis(axis, out.ndim)
+            dst_axis = out.shape[ax]
+            _check_index_bounds(idx, dst_axis, mode)
+            outer = _prod(out.shape[:ax])
+            inner = _prod(out.shape[ax + 1 :])
+            idx_axis = idx.size
+            expected_shape = out.shape[:ax] + idx.shape + out.shape[ax + 1 :]
+            v_b = broadcast_to(vals, expected_shape) if vals.shape != expected_shape else vals
+            m = _prod(expected_shape)
+            idx_1d = _normalize_indices_gpu(idx.reshape((idx_axis,)), dst_axis, mode)
+            # Build flat destination index o * (dst_axis * inner) + d * inner + k
+            o_grid = arange(0, outer, dtype=int32, device=dev).reshape((outer, 1, 1))
+            d_grid = idx_1d.reshape((1, idx_axis, 1))
+            k_grid = arange(0, inner, dtype=int32, device=dev).reshape((1, 1, inner))
+            idx_norm = (o_grid * (dst_axis * inner) + d_grid * inner + k_grid).reshape((m,))
+            v_exp = v_b.reshape((m,))
+            dst_n = out.size
+
+        order = argsort(idx_norm)
+        s_idx = take(idx_norm, order, axis=None, mode="wrap")
+        s_val = take(v_exp, order, axis=None, mode="wrap")
+        prefix = cumsum(s_val)
+        bins = arange(0, dst_n, dtype=int32, device=dev)
+        starts = searchsorted(s_idx, bins, side="left")
+        ends = searchsorted(s_idx, bins, side="right")
+        zero_i = zeros((), dtype=int32, device=dev)
+        safe_end = where(ends > 0, ends - 1, zero_i)
+        safe_start = where(starts > 0, starts - 1, zero_i)
+        p_end = take(prefix, safe_end, axis=None, mode="wrap")
+        p_start = where(starts > 0, take(prefix, safe_start, axis=None, mode="wrap"), zeros((), dtype=float64, device=dev))
+        added = where(ends > starts, p_end - p_start, zeros((), dtype=float64, device=dev))
+        updated = out.reshape((dst_n,)) + added
+        put(out, bins, updated, mode="wrap")
+        return out
+
+    if out.dtype not in (float32, int32):
+        raise NotImplementedError(f"scatter_add is not implemented for dtype {out.dtype}")
+    suffix = "f32" if out.dtype == float32 else "i32"
+
+    if axis is None:
+        _check_index_bounds(idx, out.size, mode)
+        if vals.size == 0:
+            raise ValueError("cannot scatter_add from an empty values array")
+        _index_dispatch(
+            dev,
+            "array/index.slang",
+            f"scatter_add_flat_{suffix}",
+            [idx.buffer, vals.buffer, idx.buffer, out.buffer],
+            idx.size,
+            _pack_index_pc(idx.size, src_axis=out.size, idx_axis=vals.size, mode=mode_code),
+        )
+        return out
+
+    ax = _normalize_axis(axis, out.ndim)
+    dst_axis = out.shape[ax]
+    _check_index_bounds(idx, dst_axis, mode)
+    outer = _prod(out.shape[:ax])
+    inner = _prod(out.shape[ax + 1 :])
+    idx_axis = idx.size
+    expected_shape = out.shape[:ax] + idx.shape + out.shape[ax + 1 :]
+    vals_b = broadcast_to(vals, expected_shape) if vals.shape != expected_shape else vals
+    n = _prod(expected_shape)
+    if n > 0:
+        _index_dispatch(
+            dev,
+            "array/index.slang",
+            f"scatter_add_axis_{suffix}",
+            [idx.buffer, vals_b.buffer, idx.buffer, out.buffer],
+            n,
+            _pack_index_pc(n, outer=outer, src_axis=dst_axis, inner=inner, idx_axis=idx_axis, mode=mode_code),
+        )
+    return out
+
+
+def compress(condition: Any, a: Any, axis: Optional[int] = None) -> Array:
+    """Return selected slices of ``a`` along ``axis`` where ``condition`` is True."""
+    dev = a.device if isinstance(a, Array) else (condition.device if isinstance(condition, Array) else default_device())
+    arr = _as_gpu(a, device=dev)
+    cond = _as_gpu(condition, device=dev)
+    if cond.ndim != 1:
+        raise ValueError(f"condition must be a 1D array, got shape {cond.shape}")
+    cond_b = cond if cond.dtype == bool_ else cond.astype(bool_)
+    shader, suffix = _index_shader_and_suffix(arr.dtype, "compress")
+
+    if axis is None:
+        if cond_b.size > arr.size:
+            raise IndexError(f"condition length ({cond_b.size}) exceeds flattened array size ({arr.size})")
+        m = cond_b.size
+        if m == 0:
+            return Array(_alloc_out(dev, (0,), arr.dtype), (0,), dtype=arr.dtype)
+        prefix = cumsum(cond_b.astype(int32))
+        total = int(prefix[m - 1 : m].to_numpy()[0])
+        out_buf = _alloc_out(dev, (total,), arr.dtype)
+        if total > 0:
+            _index_dispatch(
+                dev,
+                shader,
+                f"compact_scatter{suffix}",
+                [arr.buffer, cond_b.buffer, prefix.buffer, out_buf],
+                m,
+                _pack_index_pc(m, out_k=total),
+            )
+        return Array(out_buf, (total,), dtype=arr.dtype)
+
+    ax = _normalize_axis(axis, arr.ndim)
+    src_axis = arr.shape[ax]
+    if cond_b.size > src_axis:
+        raise IndexError(f"condition length ({cond_b.size}) exceeds axis {ax} size ({src_axis})")
+    m = cond_b.size
+    if m == 0:
+        out_shape = arr.shape[:ax] + (0,) + arr.shape[ax + 1 :]
+        return Array(_alloc_out(dev, out_shape, arr.dtype), out_shape, dtype=arr.dtype)
+    prefix = cumsum(cond_b.astype(int32))
+    out_axis = int(prefix[m - 1 : m].to_numpy()[0])
+    out_shape = arr.shape[:ax] + (out_axis,) + arr.shape[ax + 1 :]
+    out_buf = _alloc_out(dev, out_shape, arr.dtype)
+    if out_axis > 0 and _prod(out_shape) > 0:
+        outer = _prod(arr.shape[:ax])
+        inner = _prod(arr.shape[ax + 1 :])
+        src_work = outer * m * inner
+        # If condition is shorter than src_axis, slice leading m entries along axis.
+        src_arr = arr
+        if m < src_axis:
+            sl = tuple(slice(0, m) if d == ax else slice(None) for d in range(arr.ndim))
+            src_arr = _slice_array(arr, sl)
+        _index_dispatch(
+            dev,
+            shader,
+            f"compress_axis{suffix}",
+            [src_arr.buffer, cond_b.buffer, prefix.buffer, out_buf],
+            src_work,
+            _pack_index_pc(src_work, outer=outer, src_axis=m, inner=inner, idx_axis=out_axis),
+        )
+    return Array(out_buf, out_shape, dtype=arr.dtype)
+
+
+def flatnonzero(a: Any) -> Array:
+    """Return 1D ``int32`` indices of non-zero elements in flattened ``a``."""
+    arr = _as_gpu(a)
+    dev = arr.device
+    if arr.size == 0:
+        return Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32)
+    mask = (arr != 0) if arr.dtype != bool_ else arr
+    mask_flat = mask.reshape((mask.size,))
+    prefix = cumsum(mask_flat.astype(int32))
+    k = int(prefix[mask_flat.size - 1 : mask_flat.size].to_numpy()[0])
+    out_buf = _alloc_out(dev, (k,), int32)
+    if k > 0:
+        _index_dispatch(
+            dev,
+            "array/index.slang",
+            "compact_indices_1d",
+            [mask_flat.buffer, prefix.buffer, mask_flat.buffer, out_buf],
+            mask_flat.size,
+            _pack_index_pc(mask_flat.size, out_k=k),
+        )
+    return Array(out_buf, (k,), dtype=int32)
+
+
+def nonzero(a: Any) -> Tuple[Array, ...]:
+    """Return a tuple of 1D ``int32`` arrays holding indices of non-zero elements."""
+    arr = _as_gpu(a)
+    dev = arr.device
+    if arr.ndim == 0:
+        if bool(arr.to_numpy()):
+            return (zeros((1,), dtype=int32, device=dev),)
+        return (Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32),)
+    if arr.ndim == 1:
+        return (flatnonzero(arr),)
+    if arr.ndim > 4:
+        raise NotImplementedError(f"nonzero currently supports up to 4D arrays (got {arr.ndim}D)")
+    flat_idx = flatnonzero(arr)
+    k = flat_idx.size
+    if k == 0:
+        return tuple(Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32) for _ in range(arr.ndim))
+    coords_buf = _alloc_out(dev, (arr.ndim, k), int32)
+    _index_dispatch(
+        dev,
+        "array/index.slang",
+        "unravel_nonzero_4d",
+        [flat_idx.buffer, flat_idx.buffer, flat_idx.buffer, coords_buf],
+        k,
+        _pack_index_pc(k, idx_axis=arr.ndim, out_k=k, shape=arr.shape),
+    )
+    coords = Array(coords_buf, (arr.ndim, k), dtype=int32)
+    return tuple(_slice_array(coords, (d, slice(None))) for d in range(arr.ndim))
+
+
+def argwhere(a: Any) -> Array:
+    """Return a 2D ``(k, ndim)`` ``int32`` array of coordinates where ``a`` is non-zero."""
+    arr = _as_gpu(a)
+    dev = arr.device
+    if arr.ndim == 0:
+        k = 1 if bool(arr.to_numpy()) else 0
+        return Array(_alloc_out(dev, (k, 0), int32), (k, 0), dtype=int32)
+    if arr.ndim > 4:
+        raise NotImplementedError(f"argwhere currently supports up to 4D arrays (got {arr.ndim}D)")
+    flat_idx = flatnonzero(arr)
+    k = flat_idx.size
+    out_buf = _alloc_out(dev, (k, arr.ndim), int32)
+    if k > 0:
+        _index_dispatch(
+            dev,
+            "array/index.slang",
+            "unravel_argwhere_4d",
+            [flat_idx.buffer, flat_idx.buffer, flat_idx.buffer, out_buf],
+            k,
+            _pack_index_pc(k, idx_axis=arr.ndim, out_k=k, shape=arr.shape),
+        )
+    return Array(out_buf, (k, arr.ndim), dtype=int32)
+
+
+def _bool_getitem(x: Array, mask: Array) -> Array:
+    if mask.device is not x.device:
+        raise ValueError("boolean mask must be on the same Device as the target array")
+    if mask.shape == x.shape:
+        return compress(mask.reshape((mask.size,)), x.reshape((x.size,)), axis=None)
+    if mask.ndim == 1 and x.ndim >= 1 and mask.shape[0] == x.shape[0]:
+        return compress(mask, x, axis=0)
+    raise IndexError(f"boolean index did not match indexed array; shape {mask.shape} vs {x.shape}")
+
+
+def _setitem_array(x: Array, key: Any, value: Any) -> None:
+    dev = x.device
+    # Boolean mask write (in-place)
+    is_bool_key = False
+    mask: Optional[Array] = None
+    if isinstance(key, Array) and key.dtype == bool_:
+        is_bool_key = True
+        mask = key
+    elif isinstance(key, np.ndarray) and key.dtype == np.bool_:
+        is_bool_key = True
+        mask = asarray(key, dtype=bool_, device=dev)
+    elif isinstance(key, list):
+        k_np = np.asarray(key)
+        if k_np.dtype == np.bool_:
+            is_bool_key = True
+            mask = asarray(k_np, dtype=bool_, device=dev)
+
+    if is_bool_key:
+        assert mask is not None
+        if mask.device is not dev:
+            raise ValueError("boolean mask must be on the same Device as the target array")
+        if mask.shape != x.shape:
+            raise IndexError(f"boolean index did not match indexed array; shape {mask.shape} vs {x.shape}")
+        if isinstance(value, Array):
+            vals = value
+        elif np.isscalar(value):
+            vals = full((), value, dtype=x.dtype, device=dev)
+        else:
+            vals = asarray(np.asarray(value), dtype=x.dtype, device=dev)
+        if vals.dtype != x.dtype:
+            vals = vals.astype(x.dtype)
+        shader, suffix = _index_shader_and_suffix(x.dtype, "__setitem__")
+        n = x.size
+        if n == 0:
+            return
+        if vals.size == 1 or vals.shape == x.shape:
+            v_flat = vals.reshape((vals.size,))
+            _index_dispatch(
+                dev,
+                shader,
+                f"masked_scatter{suffix}",
+                [mask.buffer, v_flat.buffer, mask.buffer, x.buffer],
+                n,
+                _pack_index_pc(n, idx_axis=v_flat.size, mode=1),
+            )
+        else:
+            prefix = cumsum(mask.reshape((n,)).astype(int32))
+            k = int(prefix[n - 1 : n].to_numpy()[0])
+            if vals.size != k:
+                raise ValueError(f"NumPy boolean array indexing assignment cannot assign {vals.size} input values to the {k} output values where the mask is true")
+            if k > 0:
+                v_flat = vals.reshape((k,))
+                _index_dispatch(
+                    dev,
+                    shader,
+                    f"masked_scatter{suffix}",
+                    [mask.buffer, v_flat.buffer, prefix.buffer, x.buffer],
+                    n,
+                    _pack_index_pc(n, idx_axis=k, mode=0),
+                )
+        return
+
+    # 1D integer fancy index write
+    if x.ndim == 1 and (
+        (isinstance(key, Array) and np.issubdtype(key.dtype, np.integer) and key.dtype != bool_)
+        or (isinstance(key, np.ndarray) and np.issubdtype(key.dtype, np.integer))
+        or (isinstance(key, list) and key and isinstance(key[0], (int, np.integer)) and not isinstance(key[0], bool))
+    ):
+        put(x, key, value, mode="raise")
+        return
+
+    raise TypeError(f"Unsupported __setitem__ key type: {type(key).__name__}")
+
+
 def _slice_array(x: Array, key) -> Array:
+    if isinstance(key, Array):
+        if key.dtype == bool_:
+            return _bool_getitem(x, key)
+        if np.issubdtype(key.dtype, np.integer):
+            return take(x, key, axis=0)
+        raise TypeError(f"Unsupported index type: {type(key).__name__}")
+    if isinstance(key, np.ndarray):
+        if key.dtype == np.bool_:
+            return _bool_getitem(x, asarray(key, dtype=bool_, device=x.device))
+        if np.issubdtype(key.dtype, np.integer):
+            return take(x, asarray(key.astype(np.int32), dtype=int32, device=x.device), axis=0)
+        raise TypeError(f"Unsupported index type: {type(key).__name__}")
+    if isinstance(key, list):
+        k_np = np.asarray(key)
+        if k_np.dtype == np.bool_:
+            return _bool_getitem(x, asarray(k_np, dtype=bool_, device=x.device))
+        if np.issubdtype(k_np.dtype, np.integer):
+            return take(x, asarray(k_np.astype(np.int32), dtype=int32, device=x.device), axis=0)
+        raise TypeError(f"Unsupported index type: {type(key).__name__}")
     if not isinstance(key, tuple):
         key = (key,)
     # Count non-newaxis entries for Ellipsis expansion. Compare by identity only:
@@ -5553,6 +6163,52 @@ def _np_isin(element, test_elements, assume_unique=False, invert=False, *, kind=
     return isin(element, test_elements, assume_unique=assume_unique, invert=invert, kind=kind)
 
 
+@_implements(np.take)
+def _np_take(a, indices, axis=None, out=None, mode="raise"):
+    if out is not None:
+        return NotImplemented
+    return take(a, indices, axis=axis, mode=mode)
+
+
+@_implements(np.take_along_axis)
+def _np_take_along_axis(arr, indices, axis):
+    return take_along_axis(arr, indices, axis)
+
+
+@_implements(np.put)
+def _np_put(a, ind, v, mode="raise"):
+    put(a, ind, v, mode=mode)
+    return None
+
+
+@_implements(np.put_along_axis)
+def _np_put_along_axis(arr, indices, values, axis):
+    put_along_axis(arr, indices, values, axis)
+    return None
+
+
+@_implements(np.compress)
+def _np_compress(condition, a, axis=None, out=None):
+    if out is not None:
+        return NotImplemented
+    return compress(condition, a, axis=axis)
+
+
+@_implements(np.flatnonzero)
+def _np_flatnonzero(a):
+    return flatnonzero(a)
+
+
+@_implements(np.nonzero)
+def _np_nonzero(a):
+    return nonzero(a)
+
+
+@_implements(np.argwhere)
+def _np_argwhere(a):
+    return argwhere(a)
+
+
 if hasattr(np, "in1d"):
     @_implements(np.in1d)
     def _np_in1d(ar1, ar2, assume_unique=False, invert=False):
@@ -5869,6 +6525,16 @@ array_api = _ArrayNamespace(
     histogram=histogram,
     digitize=digitize,
     rankdata=rankdata,
+    # Gather, scatter, compaction & fancy indexing
+    take=take,
+    take_along_axis=take_along_axis,
+    put=put,
+    put_along_axis=put_along_axis,
+    scatter_add=scatter_add,
+    compress=compress,
+    flatnonzero=flatnonzero,
+    nonzero=nonzero,
+    argwhere=argwhere,
 )
 
 # NEP-13 NumPy ufunc dispatch tables (used by Array.__array_ufunc__).
