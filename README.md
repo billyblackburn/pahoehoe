@@ -19,7 +19,7 @@
 | Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · `8,192` stars · GPU AA Starfield) |
 | :---: |
 | ![Tiled N-Body galaxy merger](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/nbody_galaxy.png) |
-| `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py)) — 60 FPS tiled $O(N^2)$ gravity + GPU AA starfield & ACES tonemapping. |
+| `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py)) — 60 FPS tiled $O(N^2)$ gravity + GPU AA starfield, live quarter-res bloom & ACES tonemapping. |
 
 | WRI Global Power Plants (`34,936` real plants · GeoArrow + Vulkan Slang Capacity-Factor Audit) |
 | :---: |

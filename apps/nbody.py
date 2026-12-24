@@ -150,15 +150,163 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
     }
     """
 
+    _BLOOM_DOWN_SLANG = """
+    [[vk::binding(0, 0)]] ByteAddressBuffer FB_R;
+    [[vk::binding(1, 0)]] ByteAddressBuffer FB_G;
+    [[vk::binding(2, 0)]] ByteAddressBuffer FB_B;
+    [[vk::binding(3, 0)]] RWStructuredBuffer<float4> OUT4;
+
+    struct BloomPC {
+        uint W;
+        uint BW;
+        float exposure;
+        float threshold;
+        float strength;
+        float pad0;
+        float pad1;
+        float pad2;
+    };
+    [[vk::push_constant]] ConstantBuffer<BloomPC> pc;
+
+    [shader("compute")]
+    [numthreads(256, 1, 1)]
+    void bloom_downsample(uint3 tid : SV_DispatchThreadID) {
+        uint i = tid.x;
+        if (i >= pc.BW * pc.BW) return;
+        uint bx = i % pc.BW;
+        uint by = i / pc.BW;
+        float3 acc = float3(0.0f);
+        for (uint dy = 0u; dy < 4u; ++dy) {
+            for (uint dx = 0u; dx < 4u; ++dx) {
+                uint idx = (by * 4u + dy) * pc.W + (bx * 4u + dx);
+                float3 hdr = float3(
+                    float(FB_R.Load(idx * 4u)),
+                    float(FB_G.Load(idx * 4u)),
+                    float(FB_B.Load(idx * 4u))
+                ) * (pc.exposure / 255.0f);
+                acc += max(hdr - pc.threshold, float3(0.0f));
+            }
+        }
+        acc *= (1.0f / 16.0f);
+        OUT4[i] = float4(acc, 0.0f);
+    }
+    """
+
+    _BLOOM_BLUR_SLANG = """
+    [[vk::binding(0, 0)]] StructuredBuffer<float4> IN4;
+    [[vk::binding(1, 0)]] RWStructuredBuffer<float4> OUT4;
+
+    struct BlurPC {
+        uint BW;
+        uint dir;
+        uint pad0;
+        uint pad1;
+    };
+    [[vk::push_constant]] ConstantBuffer<BlurPC> pc;
+
+    [shader("compute")]
+    [numthreads(256, 1, 1)]
+    void bloom_blur(uint3 tid : SV_DispatchThreadID) {
+        uint i = tid.x;
+        if (i >= pc.BW * pc.BW) return;
+        int bx = int(i % pc.BW);
+        int by = int(i / pc.BW);
+        int lim = int(pc.BW) - 1;
+        const float SIGMA = 4.0f;
+        const float INV2S2 = 1.0f / (2.0f * SIGMA * SIGMA);
+        float3 acc = float3(0.0f);
+        float wsum = 0.0f;
+        for (int k = -6; k <= 6; ++k) {
+            int sx = bx;
+            int sy = by;
+            if (pc.dir == 0u) sx = clamp(bx + k, 0, lim);
+            else sy = clamp(by + k, 0, lim);
+            float w = exp(-float(k * k) * INV2S2);
+            acc += IN4[uint(sy * int(pc.BW) + sx)].xyz * w;
+            wsum += w;
+        }
+        acc *= (1.0f / wsum);
+        OUT4[i] = float4(acc, 0.0f);
+    }
+    """
+
+    _BLOOM_COMP_SLANG = """
+    [[vk::binding(0, 0)]] ByteAddressBuffer FB_R;
+    [[vk::binding(1, 0)]] ByteAddressBuffer FB_G;
+    [[vk::binding(2, 0)]] ByteAddressBuffer FB_B;
+    [[vk::binding(3, 0)]] StructuredBuffer<float4> BL4;
+    [[vk::binding(4, 0)]] RWStructuredBuffer<uint> RGBA_OUT;
+
+    struct CompPC {
+        uint W;
+        uint BW;
+        float exposure;
+        float strength;
+    };
+    [[vk::push_constant]] ConstantBuffer<CompPC> pc;
+
+    float3 aces_bloom(float3 x) {
+        return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
+    }
+
+    float3 bloom_bilerp4(StructuredBuffer<float4> t, uint bw, float fx, float fy) {
+        float maxc = float(bw - 1u);
+        fx = clamp(fx, 0.0f, maxc);
+        fy = clamp(fy, 0.0f, maxc);
+        uint x0 = uint(floor(fx));
+        uint y0 = uint(floor(fy));
+        uint x1 = min(x0 + 1u, bw - 1u);
+        uint y1 = min(y0 + 1u, bw - 1u);
+        float tx = fx - float(x0);
+        float ty = fy - float(y0);
+        float3 a = lerp(t[y0 * bw + x0].xyz, t[y0 * bw + x1].xyz, tx);
+        float3 b = lerp(t[y1 * bw + x0].xyz, t[y1 * bw + x1].xyz, tx);
+        return lerp(a, b, ty);
+    }
+
+    [shader("compute")]
+    [numthreads(256, 1, 1)]
+    void bloom_tonemap(uint3 tid : SV_DispatchThreadID) {
+        uint i = tid.x;
+        if (i >= pc.W * pc.W) return;
+        uint y = i / pc.W;
+        uint x = i - y * pc.W;
+        float2 uv = (float2(float(x), float(y)) / float(pc.W)) * 2.0f - 1.0f;
+        float vig = saturate(1.0f - 0.35f * dot(uv, uv));
+        float3 bg = float3(0.012f, 0.018f, 0.042f) * vig;
+        float fx = (float(x) + 0.5f) * 0.25f - 0.5f;
+        float fy = (float(y) + 0.5f) * 0.25f - 0.5f;
+        float3 hdr = float3(
+            float(FB_R.Load(i * 4u)),
+            float(FB_G.Load(i * 4u)),
+            float(FB_B.Load(i * 4u))
+        ) * (pc.exposure / 255.0f);
+        float3 bloom = bloom_bilerp4(BL4, pc.BW, fx, fy) * pc.strength;
+        float3 mapped = aces_bloom(bg + hdr + bloom);
+        float3 srgb = pow(max(mapped, float3(0.0f)), float3(1.0f / 2.2f));
+        uint r8 = uint(saturate(srgb.x) * 255.0f + 0.5f);
+        uint g8 = uint(saturate(srgb.y) * 255.0f + 0.5f);
+        uint b8 = uint(saturate(srgb.z) * 255.0f + 0.5f);
+        RGBA_OUT[i] = r8 | (g8 << 8u) | (b8 << 16u) | (255u << 24u);
+    }
+    """
+
     clear_kern = pahoe.compile_kernel(_RENDER_SLANG, entry="clear_fb", device=dev)
     splat_kern = pahoe.compile_kernel(_RENDER_SLANG, entry="splat_stars", device=dev)
     tonemap_kern = pahoe.compile_kernel(_RENDER_SLANG, entry="tonemap", device=dev)
+    bloom_down_kern = pahoe.compile_kernel(_BLOOM_DOWN_SLANG, entry="bloom_downsample", device=dev)
+    bloom_blur_kern = pahoe.compile_kernel(_BLOOM_BLUR_SLANG, entry="bloom_blur", device=dev)
+    bloom_comp_kern = pahoe.compile_kernel(_BLOOM_COMP_SLANG, entry="bloom_tonemap", device=dev)
 
     W_IMG = 560
+    BW_IMG = W_IMG // 4
     fb_r = dev.buffer((W_IMG * W_IMG,), "uint32")
     fb_g = dev.buffer((W_IMG * W_IMG,), "uint32")
     fb_b = dev.buffer((W_IMG * W_IMG,), "uint32")
     rgba_buf = dev.buffer((W_IMG * W_IMG,), "uint32")
+    # Packed float4 RGBA bloom ping-pong buffers (quarter resolution, ~78 KB each).
+    bloom_a = dev.buffer((BW_IMG * BW_IMG, 4), np.float32)
+    bloom_b = dev.buffer((BW_IMG * BW_IMG, 4), np.float32)
 
     def _init_particles(preset_name: str, n_val: int, g_init: float):
         rng = np.random.default_rng(42)
@@ -235,6 +383,8 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
         "tilt": 30.0,
         "zoom": 1.1,
         "exposure": 1.0,
+        "bloom": True,
+        "bloom_strength": 0.75,
         "target_fps": 60,
         "reset_needed": True,
         "step": 0,
@@ -263,11 +413,14 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
             tilt_v = engine["tilt"]
             zoom_v = engine["zoom"]
             exp_v = engine["exposure"]
+            use_bloom = engine["bloom"] and engine["bloom_strength"] > 0.0
+            bloom_strength_v = engine["bloom_strength"]
             p_a, v_a, p_b, v_b = engine["p_a"], engine["v_a"], engine["p_b"], engine["v_b"]
 
             t0 = time.perf_counter()
             grid_n = ((N + 255) // 256, 1, 1)
             grid_px = ((W_IMG * W_IMG + 255) // 256, 1, 1)
+            grid_bw = ((BW_IMG * BW_IMG + 255) // 256, 1, 1)
             if k_steps > 0:
                 push = struct.pack("<Ifff", N, dt_val, eps2, g_val)
                 for _ in range(k_steps):
@@ -299,7 +452,20 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
             )
             clear_kern(**rkw, grid=grid_px)
             splat_kern(**rkw, grid=grid_n)
-            tonemap_kern(**rkw, grid=grid_px)
+            if use_bloom:
+                bloom_pc = struct.pack(
+                    "<2I6f", W_IMG, BW_IMG, float(exp_v), 0.22, float(bloom_strength_v), 0.0, 0.0, 0.0
+                )
+                bloom_down_kern.dispatch([fb_r, fb_g, fb_b, bloom_a], grid_bw, push=bloom_pc)
+                bloom_blur_kern.dispatch([bloom_a, bloom_b], grid_bw, push=struct.pack("<4I", BW_IMG, 0, 0, 0))
+                bloom_blur_kern.dispatch([bloom_b, bloom_a], grid_bw, push=struct.pack("<4I", BW_IMG, 1, 0, 0))
+                bloom_comp_kern.dispatch(
+                    [fb_r, fb_g, fb_b, bloom_a, rgba_buf],
+                    grid_px,
+                    push=struct.pack("<2I2f", W_IMG, BW_IMG, float(exp_v), float(bloom_strength_v)),
+                )
+            else:
+                tonemap_kern(**rkw, grid=grid_px)
             rgba = rgba_buf.to_numpy().view(np.uint8).reshape(W_IMG, W_IMG, 4)
             gpu_ms = (time.perf_counter() - t0) * 1000.0
             engine["gpu_ms"] = gpu_ms
@@ -319,7 +485,7 @@ def _(info, mo):
         f"""
         # pahoehoe — 60 FPS Live GPU N-Body Galaxy Simulator
 
-        Pure Slang tiled $O(N^2)$ gravity + **GPU sub-pixel anti-aliased Gaussian starfield & ACES tonemapper**
+        Pure Slang tiled $O(N^2)$ gravity + **GPU sub-pixel anti-aliased Gaussian starfield, half-res bloom & ACES tonemapper**
         streaming live from **`{info.name}`** (`{info.driver_name}`) — zero extra dependencies.
         """
     )
@@ -356,7 +522,11 @@ def _(mo):
     tilt_deg = mo.ui.slider(0, 85, step=5, value=30, label="Tilt (°)")
     zoom = mo.ui.slider(0.5, 2.5, step=0.1, value=1.1, label="Zoom")
     exposure = mo.ui.slider(0.3, 2.5, step=0.1, value=1.0, label="Exposure")
+    bloom = mo.ui.switch(value=True, label="Bloom")
+    bloom_strength = mo.ui.slider(0.0, 1.5, step=0.05, value=0.75, label="Bloom strength")
     return (
+        bloom,
+        bloom_strength,
         dt,
         eps,
         exposure,
@@ -374,6 +544,8 @@ def _(mo):
 
 @app.cell
 def _(
+    bloom,
+    bloom_strength,
     dt,
     engine,
     eps,
@@ -406,11 +578,15 @@ def _(
         engine["tilt"] = float(tilt_deg.value)
         engine["zoom"] = float(zoom.value)
         engine["exposure"] = float(exposure.value)
+        engine["bloom"] = bool(bloom.value)
+        engine["bloom_strength"] = float(bloom_strength.value)
     return
 
 
 @app.cell
 def _(
+    bloom,
+    bloom_strength,
     dt,
     engine,
     eps,
@@ -451,6 +627,8 @@ def _(
             tilt_deg,
             zoom,
             exposure,
+            bloom,
+            bloom_strength,
         ],
         gap=0.45,
     )
