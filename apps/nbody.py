@@ -381,10 +381,10 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
         "G": 1.0,
         "eps": 0.18,
         "tilt": 30.0,
-        "zoom": 1.1,
+        "zoom": 1.25,
         "exposure": 1.0,
         "bloom": True,
-        "bloom_strength": 0.75,
+        "bloom_strength": 0.45,
         "target_fps": 60,
         "reset_needed": True,
         "step": 0,
@@ -454,7 +454,7 @@ def _(encode_rgba_jpeg, np, pahoe, start_mjpeg_server, struct, threading, time):
             splat_kern(**rkw, grid=grid_n)
             if use_bloom:
                 bloom_pc = struct.pack(
-                    "<2I6f", W_IMG, BW_IMG, float(exp_v), 0.22, float(bloom_strength_v), 0.0, 0.0, 0.0
+                    "<2I6f", W_IMG, BW_IMG, float(exp_v), 0.30, float(bloom_strength_v), 0.0, 0.0, 0.0
                 )
                 bloom_down_kern.dispatch([fb_r, fb_g, fb_b, bloom_a], grid_bw, push=bloom_pc)
                 bloom_blur_kern.dispatch([bloom_a, bloom_b], grid_bw, push=struct.pack("<4I", BW_IMG, 0, 0, 0))
@@ -520,10 +520,10 @@ def _(mo):
     gravity = mo.ui.slider(0.2, 3.0, step=0.1, value=1.0, label="Gravity G")
     eps = mo.ui.slider(0.05, 0.60, step=0.05, value=0.18, label="Softening ε")
     tilt_deg = mo.ui.slider(0, 85, step=5, value=30, label="Tilt (°)")
-    zoom = mo.ui.slider(0.5, 2.5, step=0.1, value=1.1, label="Zoom")
+    zoom = mo.ui.slider(0.5, 2.5, step=0.1, value=1.25, label="Zoom")
     exposure = mo.ui.slider(0.3, 2.5, step=0.1, value=1.0, label="Exposure")
     bloom = mo.ui.switch(value=True, label="Bloom")
-    bloom_strength = mo.ui.slider(0.0, 1.5, step=0.05, value=0.75, label="Bloom strength")
+    bloom_strength = mo.ui.slider(0.0, 1.5, step=0.05, value=0.45, label="Bloom strength")
     return (
         bloom,
         bloom_strength,

@@ -1,7 +1,7 @@
 # pahoehoe showcase — 30 seconds, two tiny examples
 
 <p align="center">
-  <a href="assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_poster.png?v=3" alt="pahoehoe — 30 second GPU demo" width="720" /></a>
+  <a href="assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_poster.png?v=4" alt="pahoehoe — 30 second GPU demo" width="720" /></a>
 </p>
 
 ▶ **[Watch the 30-second demo (MP4)](assets/promo.mp4)** — 1280×720, 30 fps, silent.
@@ -77,9 +77,9 @@ Outputs:
 
 | File | Purpose |
 |---|---|
-| [`docs/assets/promo.mp4`](assets/promo.mp4) | 30 s, 1280×720, 30 fps silent H.264 (~8.6 MB) |
+| [`docs/assets/promo.mp4`](assets/promo.mp4) | 30 s, 1280×720, 30 fps silent H.264 (~9.5 MB) |
 | [`docs/assets/promo_poster.png`](assets/promo_poster.png) | 1280×720 poster / YouTube or Release thumbnail |
-| [`docs/assets/promo_loop.gif`](assets/promo_loop.gif) | 4.5 s, 640 px, 12 fps README-safe autoplay loop (~1.5 MB) |
+| [`docs/assets/promo_loop.gif`](assets/promo_loop.gif) | 4.5 s, 640 px, 12 fps README-safe autoplay loop (~1.6 MB) |
 
 `scripts/make_promo.py` is deterministic: it renders a live N-body + GPU splat/tonemap pass
 through pahoehoe and composites the code panels with Pillow before piping raw frames to

@@ -453,7 +453,7 @@ def _scene_params(t: float, total: float, base_substeps: float, base_gravity: fl
         u = _smoothstep(0.0, 4.0, t)
         return _SceneParams(
             tilt=_lerp(0.42, 0.50, u),
-            zoom=_lerp(1.04, 0.98, u),
+            zoom=_lerp(1.10, 1.04, u),
             exposure=_lerp(1.15, 1.24, u),
             yaw_rate=0.18 + 0.04 * math.sin(0.9 * t),
             gravity=base_gravity * 0.95,
@@ -464,7 +464,7 @@ def _scene_params(t: float, total: float, base_substeps: float, base_gravity: fl
         u = _smoothstep(4.0, 14.0, t)
         return _SceneParams(
             tilt=_lerp(0.36, 0.64, u) + 0.07 * math.sin(0.8 * t),
-            zoom=_lerp(0.96, 1.10, u) + 0.035 * math.sin(1.1 * t),
+            zoom=_lerp(1.06, 1.28, u) + 0.030 * math.sin(1.1 * t),
             exposure=_lerp(1.18, 1.34, u),
             yaw_rate=_lerp(0.36, 0.58, u),
             gravity=base_gravity * _lerp(0.92, 1.10, u),
@@ -475,7 +475,7 @@ def _scene_params(t: float, total: float, base_substeps: float, base_gravity: fl
         u = _smoothstep(14.0, 24.0, t)
         return _SceneParams(
             tilt=_lerp(0.74, 0.34, u) + 0.06 * math.sin(1.2 * t),
-            zoom=_lerp(1.12, 0.97, u) + 0.03 * math.sin(1.4 * t),
+            zoom=_lerp(1.22, 1.06, u) + 0.030 * math.sin(1.4 * t),
             exposure=_lerp(1.24, 1.40, u),
             yaw_rate=_lerp(0.64, 0.44, u),
             gravity=base_gravity * _lerp(1.02, 1.16, u),
@@ -485,7 +485,7 @@ def _scene_params(t: float, total: float, base_substeps: float, base_gravity: fl
     u = _smoothstep(24.0, min(total, 30.0), t)
     return _SceneParams(
         tilt=_lerp(0.48, 0.68, u) + 0.03 * math.sin(0.6 * t),
-        zoom=_lerp(1.04, 0.86, u),
+        zoom=_lerp(1.08, 0.92, u),
         exposure=_lerp(1.34, 1.22, u),
         yaw_rate=_lerp(0.36, 0.14, u),
         gravity=base_gravity * _lerp(1.12, 0.92, u),
@@ -674,8 +674,8 @@ def main() -> None:
     ap.add_argument("--eps", type=float, default=0.16, help="Base N-body softening length (schedule scales it)")
     ap.add_argument("--gif-start", type=float, default=4.5, help="GIF start time in seconds")
     ap.add_argument("--no-bloom", action="store_true", help="Disable the GPU bloom pass")
-    ap.add_argument("--bloom-strength", type=float, default=0.85, help="Bloom composite strength (default 0.85)")
-    ap.add_argument("--bloom-threshold", type=float, default=0.22, help="HDR threshold for bloom (default 0.22)")
+    ap.add_argument("--bloom-strength", type=float, default=0.50, help="Bloom composite strength (default 0.50)")
+    ap.add_argument("--bloom-threshold", type=float, default=0.30, help="HDR threshold for bloom (default 0.30)")
     ap.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "assets")
     ap.add_argument("--no-gif", action="store_true", help="Skip README loop GIF")
     args = ap.parse_args()

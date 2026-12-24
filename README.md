@@ -5,7 +5,7 @@
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
 <p align="center">
-  <a href="docs/assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_loop.gif?v=3" alt="Watch the 30-second pahoehoe GPU demo" width="640" /></a>
+  <a href="docs/assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_loop.gif?v=4" alt="Watch the 30-second pahoehoe GPU demo" width="640" /></a>
 </p>
 <p align="center">
   <a href="docs/assets/promo.mp4"><b>▶ Watch the 30-second demo</b></a> · <a href="docs/showcase.md">Showcase &amp; two tiny code examples</a>
