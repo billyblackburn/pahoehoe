@@ -43,6 +43,7 @@ _LAZY_SUBMODULES = frozenset(
         "mini_llama",
         "nn",
         "photonics",
+        "random",
         "safetensors",
         "scipy",
         "scipy_bridge",
@@ -55,6 +56,8 @@ _LAZY_SUBMODULES = frozenset(
 )
 
 _LAZY_SYMBOLS = {
+    # Random (Philox4x32-10 GPU RNG)
+    "default_rng": ("random", "default_rng"),
     # Benchmarking
     "gpu_slug": ("bench", "gpu_slug"),
     "save_benchmark_json": ("bench", "save_benchmark_json"),
@@ -149,6 +152,7 @@ __all__ = [
     "mini_llama",
     "nn",
     "photonics",
+    "random",
     "runtime",
     "scipy",
     "slang_rt",
@@ -174,6 +178,7 @@ __all__ = [
     "SlangResiduals",
     "compile_kernel",
     "default_device",
+    "default_rng",
     "least_squares_slang",
     "linear_operator",
     "load_safetensors",
