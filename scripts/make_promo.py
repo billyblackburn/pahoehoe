@@ -413,6 +413,14 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=30.0, help="Total duration (default 30)")
     ap.add_argument("--fps", type=int, default=30, help="Frames per second (default 30)")
     ap.add_argument("--stars", type=int, default=4096, help="N-body star count (default 4096)")
+    ap.add_argument("--substeps", type=int, default=2, help="N-body steps per rendered frame (default 2)")
+    ap.add_argument("--dt", type=float, default=0.010, help="N-body timestep (default 0.010)")
+    ap.add_argument("--warmup", type=int, default=0, help="Warmup N-body steps before the first scene")
+    ap.add_argument("--gravity", type=float, default=1.0, help="N-body gravitational constant")
+    ap.add_argument("--eps", type=float, default=0.16, help="N-body softening length")
+    ap.add_argument("--yaw-rate", type=float, default=0.45, help="Extra camera yaw radians/second in the N-body scenes")
+    ap.add_argument("--zoom-pulse", type=float, default=0.12, help="Camera zoom pulse amplitude")
+    ap.add_argument("--gif-start", type=float, default=4.5, help="GIF start time in seconds")
     ap.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "assets")
     ap.add_argument("--no-gif", action="store_true", help="Skip README loop GIF")
     args = ap.parse_args()
@@ -437,9 +445,11 @@ def main() -> None:
     n = int(args.stars)
     width = GALAXY_SIZE
     pos_np, vel_np = _init_galaxies(n)
-    pos_a = dev.from_numpy(pos_np.reshape(-1))
+    pos_flat = np.ascontiguousarray(pos_np.reshape(-1), dtype=np.float32)
+    vel_flat = np.ascontiguousarray(vel_np.reshape(-1), dtype=np.float32)
+    pos_a = dev.from_numpy(pos_flat)
     pos_b = dev.buffer((n * 4,), np.float32)
-    vel_a = dev.from_numpy(vel_np.reshape(-1))
+    vel_a = dev.from_numpy(vel_flat)
     vel_b = dev.buffer((n * 4,), np.float32)
     fb_r = dev.buffer((width * width,), "uint32")
     fb_g = dev.buffer((width * width,), "uint32")
@@ -448,11 +458,19 @@ def main() -> None:
 
     grid_n = ((n + 255) // 256, 1, 1)
     grid_px = ((width * width + 255) // 256, 1, 1)
-    step_pc = struct.pack("<Ifff", n, 0.010, 0.18 * 0.18, 1.0)
-    for _ in range(120):
-        nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=step_pc)
-        pos_a, pos_b = pos_b, pos_a
-        vel_a, vel_b = vel_b, vel_a
+    step_pc = struct.pack("<Ifff", n, args.dt, args.eps * args.eps, args.gravity)
+
+    def reset_sim() -> None:
+        """Rewind the N-body to the initial twin-galaxy state (+ optional warmup)."""
+        nonlocal pos_a, pos_b, vel_a, vel_b
+        pos_a.upload(pos_flat)
+        vel_a.upload(vel_flat)
+        for _ in range(max(0, args.warmup)):
+            nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=step_pc)
+            pos_a, pos_b = pos_b, pos_a
+            vel_a, vel_b = vel_b, vel_a
+
+    reset_sim()
 
     base = _base_canvas()
     panels = _build_panels()
@@ -496,15 +514,25 @@ def main() -> None:
     assert ff.stdin is not None
 
     t_start = time.perf_counter()
+    reset_scene2 = False
     for frame_idx in range(total_frames):
         t = frame_idx / float(args.fps)
-        for _sub in range(2):
-            nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=step_pc)
-            pos_a, pos_b = pos_b, pos_a
-            vel_a, vel_b = vel_b, vel_a
+        # Hold the twin galaxies at the starting pose during the intro, then
+        # launch the collision when scene 01 begins at t=4 s. Scene 02 rewinds
+        # for a fresh collision under a different camera angle.
+        if t >= 14.0 and not reset_scene2:
+            reset_sim()
+            reset_scene2 = True
+        if t >= 4.0:
+            for _sub in range(max(1, args.substeps)):
+                nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=step_pc)
+                pos_a, pos_b = pos_b, pos_a
+                vel_a, vel_b = vel_b, vel_a
 
-        yaw = 0.20 * t
-        tilt = 0.48
+        scene_t = max(0.0, t - 4.0)
+        yaw = 0.15 * t + args.yaw_rate * scene_t
+        tilt = 0.45 + 0.12 * math.sin(0.55 * t)
+        zoom = 1.0 + args.zoom_pulse * math.sin((2.0 * math.pi / 5.0) * scene_t + 0.4)
         rkw = dict(
             pos=pos_a,
             vel=vel_a,
@@ -514,12 +542,12 @@ def main() -> None:
             rgba_out=rgba_buf,
             N=n,
             W=width,
-            scale_px=(width * 0.42 * 1.15) / 5.5,
+            scale_px=((width * 0.42 * 1.15) / 5.5) * zoom,
             cos_t=math.cos(tilt),
             sin_t=math.sin(tilt),
             cos_y=math.cos(yaw),
             sin_y=math.sin(yaw),
-            exposure=1.1,
+            exposure=1.28,
         )
         clear_kern(**rkw, grid=grid_px)
         splat_kern(**rkw, grid=grid_n)
@@ -558,7 +586,7 @@ def main() -> None:
     print(f"[promo] wrote {mp4_path} ({size_mb:.2f} MB), {poster_path.name}", flush=True)
 
     if not args.no_gif:
-        gif_start = min(4.0, max(0.0, args.seconds - 4.5))
+        gif_start = min(args.gif_start, max(0.0, args.seconds - 4.5))
         gif_dur = min(4.5, args.seconds - gif_start)
         gif_cmd = [
             ffmpeg,
