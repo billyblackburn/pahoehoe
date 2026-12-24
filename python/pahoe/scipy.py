@@ -20,18 +20,23 @@ from .scipy_bridge import (
     scipy_residuals,
     solve_ivp_slang,
 )
+from .spatial import cdist, pdist, squareform, vq
 
 __all__ = [
     "ScipyObjective",
     "SlangLinearOperator",
     "SlangOdeRhs",
     "SlangResiduals",
+    "cdist",
     "least_squares_slang",
     "linear_operator",
     "minimize_slang",
     "ode_rhs",
+    "pdist",
     "scipy_backend",
     "scipy_objective",
     "scipy_residuals",
     "solve_ivp_slang",
+    "squareform",
+    "vq",
 ]
