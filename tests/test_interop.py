@@ -212,6 +212,11 @@ def test_dlpack_roundtrip_and_array_api_compat(device):
     assert xp.isdtype(xp.bool, "bool")
     assert not xp.isdtype(xp.int32, "real floating")
     assert xp.result_type(xp.int32, xp.float32) == xp.float32
+    # SciPy 2.0 Array API promotion passes Python scalars alongside arrays/dtypes.
+    assert xp.result_type(xp.float32, 1.0) == xp.float32
+    assert xp.result_type(gpu_f, 0.5) == np.float32
+    assert xp.result_type(xp.float64, 1.0) == np.float64
+    assert xp.result_type(xp.int32, 1.0) == np.float32
     assert xp.finfo(xp.float32).bits == 32
     assert xp.iinfo(xp.int32).bits == 32
     assert xp.astype(gpu_f, xp.int32).dtype == xp.int32

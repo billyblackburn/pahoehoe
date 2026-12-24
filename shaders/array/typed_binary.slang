@@ -76,6 +76,37 @@ float f_nextafter(float x, float y) {
     return asfloat(inc ? (ux + 1u) : (ux - 1u));
 }
 
+// HLSL/Slang pow() is undefined for negative bases; match C/IEEE powf semantics.
+float f_pow(float a, float b) {
+    if (b == 0.0f) return 1.0f;
+    if (a == 1.0f) return 1.0f;
+    if (isnan(a) || isnan(b)) return asfloat(0x7FC00000u);
+    bool b_is_int = (floor(b) == b) && isfinite(b);
+    bool b_is_odd = b_is_int && (floor(b * 0.5f) * 2.0f != b);
+    bool a_neg_zero = (asuint(a) == 0x80000000u);
+    if (a == 0.0f) {
+        if (b < 0.0f) return (a_neg_zero && b_is_odd) ? asfloat(0xFF800000u) : asfloat(0x7F800000u);
+        return (a_neg_zero && b_is_odd) ? -0.0f : 0.0f;
+    }
+    if (isinf(b)) {
+        float abs_a = abs(a);
+        if (abs_a == 1.0f) return 1.0f;
+        bool gt1 = abs_a > 1.0f;
+        return (gt1 == (b > 0.0f)) ? asfloat(0x7F800000u) : 0.0f;
+    }
+    if (isinf(a)) {
+        if (a > 0.0f) return (b > 0.0f) ? asfloat(0x7F800000u) : 0.0f;
+        if (b > 0.0f) return b_is_odd ? asfloat(0xFF800000u) : asfloat(0x7F800000u);
+        return b_is_odd ? -0.0f : 0.0f;
+    }
+    if (a < 0.0f) {
+        if (!b_is_int) return asfloat(0x7FC00000u);
+        float mag = pow(-a, b);
+        return b_is_odd ? -mag : mag;
+    }
+    return pow(a, b);
+}
+
 int i_floor_div(int a, int b) {
     if (b == 0) return 0;
     if (a == (-2147483647 - 1) && b == -1) return (-2147483647 - 1);
@@ -195,7 +226,7 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         else if (pc.op == 1u) r = a - b;
         else if (pc.op == 2u) r = a * b;
         else if (pc.op == 3u) r = a / b;
-        else if (pc.op == 4u) r = pow(a, b);
+        else if (pc.op == 4u) r = f_pow(a, b);
         else if (pc.op == 5u) r = (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b);
         else if (pc.op == 6u) r = (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b);
         else if (pc.op == 13u) r = floor(a / b);

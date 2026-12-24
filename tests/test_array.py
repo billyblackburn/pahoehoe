@@ -66,6 +66,38 @@ def test_unary_ops_parity(dev):
     np.testing.assert_allclose(pahoe.gelu(s).to_numpy(), gelu_ref, rtol=1e-5, atol=1e-5)
 
 
+def test_pow_negative_base_integer_exponents(dev):
+    # HLSL pow() is undefined for negative bases; pahoe matches IEEE powf/pow.
+    a_np = np.array([-4.0, -2.0, -1.0, -0.5, 0.0, 2.0], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    for exp in (2, 3, 4, -2, -3, 0, 2.0, 3.0):
+        got = pahoe.pow(a, exp)
+        assert isinstance(got, pahoe.Array)
+        np.testing.assert_allclose(got.to_numpy(), np.power(a_np, exp), rtol=1e-5, atol=1e-6)
+
+    # Negative base with non-integer exponent stays NaN; positive base is finite.
+    exp_np = np.array([0.5, 1.5, 2.5, 3.5, 2.0, 0.5], dtype=np.float32)
+    exp = pahoe.asarray(exp_np, device=dev)
+    got = np.power(a, exp)
+    assert isinstance(got, pahoe.Array)
+    np.testing.assert_allclose(got.to_numpy(), np.power(a_np, exp_np), equal_nan=True, rtol=1e-5, atol=1e-6)
+
+    # Broadcast path exercises typed_binary.slang (2D base, 1D exponents).
+    grid_np = np.arange(-3.0, 3.0, dtype=np.float32).reshape(2, 3)
+    grid = pahoe.asarray(grid_np, device=dev)
+    for exps in (np.array([2, 3, 4], dtype=np.float32), np.array([3, 2, 5], dtype=np.float32)):
+        got_b = np.power(grid, pahoe.asarray(exps, device=dev))
+        assert isinstance(got_b, pahoe.Array)
+        np.testing.assert_allclose(got_b.to_numpy(), np.power(grid_np, exps), rtol=1e-5, atol=1e-6)
+
+    # float64 path already handles negative bases; keep parity covered.
+    a64_np = a_np.astype(np.float64)
+    a64 = pahoe.asarray(a64_np, device=dev, dtype=pahoe.float64)
+    got64 = pahoe.pow(a64, 3)
+    assert got64.dtype == np.float64
+    np.testing.assert_allclose(got64.to_numpy(), np.power(a64_np, 3), rtol=1e-12, atol=1e-12)
+
+
 def test_binary_broadcast_and_scalars(dev):
     rng = np.random.default_rng(1)
     a_np = rng.normal(size=(2, 3, 1, 5)).astype(np.float32)

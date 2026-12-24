@@ -3535,8 +3535,19 @@ def can_cast(from_: object, to: object) -> builtins.bool:
 
 
 def result_type(*arrays_and_dtypes: object) -> np.dtype:
-    """Array API 2023.12 `result_type(*arrays_and_dtypes)`."""
-    dts = [x.dtype if isinstance(x, Array) else _normalize_dtype(x) for x in arrays_and_dtypes]
+    """Array API 2023.12 `result_type(*arrays_and_dtypes)`.
+
+    Also accepts Python/NumPy scalar values, which SciPy 2.0's Array API promotion
+    helpers pass alongside arrays/dtypes when forcing floating-point results.
+    """
+    def _dtype_of(x: object) -> np.dtype:
+        if isinstance(x, Array):
+            return x.dtype
+        if isinstance(x, (builtins.bool, builtins.int, builtins.float, builtins.complex, np.generic)):
+            return _scalar_dtype(x)
+        return _normalize_dtype(x)
+
+    dts = [_dtype_of(x) for x in arrays_and_dtypes]
     return _promote(*dts)
 
 
