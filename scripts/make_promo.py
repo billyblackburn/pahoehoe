@@ -27,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -210,14 +211,28 @@ def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(path, size)
 
 
-def _init_galaxies(n: int, g_val: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
-    rng = np.random.default_rng(42)
+def _init_galaxies(
+    n: int,
+    *,
+    seed: int = 42,
+    g_val: float = 1.0,
+    offset_x: float = 2.2,
+    offset_y: float = 0.6,
+    approach_x: float = 0.44,
+    approach_y: float = 0.24,
+    tilt_a: float = 0.38,
+    tilt_b: float = -0.48,
+    spin: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
     pos = np.zeros((n, 4), dtype=np.float32)
     vel = np.zeros((n, 4), dtype=np.float32)
     half = n // 2
-    for g_idx, (cx, cy, cz, vx0, vy0, tilt) in enumerate(
-        [(-2.2, -0.6, 0.0, 0.44, 0.24, 0.38), (2.2, 0.6, 0.0, -0.44, -0.24, -0.48)]
-    ):
+    pair = [
+        (-offset_x, -offset_y, 0.0, approach_x, approach_y, tilt_a),
+        (offset_x, offset_y, 0.0, -approach_x, -approach_y, tilt_b),
+    ]
+    for g_idx, (cx, cy, cz, vx0, vy0, tilt) in enumerate(pair):
         s = g_idx * half
         e = n if g_idx == 1 else half
         m = e - s
@@ -226,7 +241,7 @@ def _init_galaxies(n: int, g_val: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
         x_loc = r * np.cos(ang)
         y_loc = r * np.sin(ang)
         z_loc = rng.normal(0.0, 0.08, size=m).astype(np.float32)
-        v_orb = np.sqrt(g_val * 22.0 / np.sqrt(r * r + 0.35)).astype(np.float32)
+        v_orb = np.sqrt(g_val * 22.0 * spin / np.sqrt(r * r + 0.35)).astype(np.float32)
         vx_loc = -v_orb * np.sin(ang)
         vy_loc = v_orb * np.cos(ang)
         ct, st = float(np.cos(tilt)), float(np.sin(tilt))
@@ -241,6 +256,79 @@ def _init_galaxies(n: int, g_val: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
         vel[s:e, 2] = vy0 * 0.0 + vy_loc * st
         vel[s, 0:3] = [vx0, vy0, 0.0]
     return pos, vel
+
+
+def _clamp01(x: float) -> float:
+    return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
+
+
+def _smoothstep(a: float, b: float, t: float) -> float:
+    if b == a:
+        return 1.0 if t >= b else 0.0
+    u = _clamp01((t - a) / (b - a))
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _lerp(a: float, b: float, u: float) -> float:
+    return a + (b - a) * u
+
+
+@dataclass(frozen=True)
+class _SceneParams:
+    tilt: float
+    zoom: float
+    exposure: float
+    yaw_rate: float
+    gravity: float
+    eps: float
+    steps_per_frame: float
+
+
+def _scene_params(t: float, total: float, base_substeps: float, base_gravity: float, base_eps: float) -> _SceneParams:
+    """Time-varying camera + physics schedule across intro, scene 01, scene 02, outro."""
+    if t < 4.0:
+        u = _smoothstep(0.0, 4.0, t)
+        return _SceneParams(
+            tilt=_lerp(0.42, 0.50, u),
+            zoom=_lerp(1.04, 0.98, u),
+            exposure=_lerp(1.15, 1.24, u),
+            yaw_rate=0.18 + 0.04 * math.sin(0.9 * t),
+            gravity=base_gravity * 0.95,
+            eps=base_eps,
+            steps_per_frame=0.0,
+        )
+    if t < 14.0:
+        u = _smoothstep(4.0, 14.0, t)
+        return _SceneParams(
+            tilt=_lerp(0.36, 0.64, u) + 0.07 * math.sin(0.8 * t),
+            zoom=_lerp(0.96, 1.10, u) + 0.035 * math.sin(1.1 * t),
+            exposure=_lerp(1.18, 1.34, u),
+            yaw_rate=_lerp(0.36, 0.58, u),
+            gravity=base_gravity * _lerp(0.92, 1.10, u),
+            eps=base_eps,
+            steps_per_frame=base_substeps * _lerp(0.68, 1.20, u),
+        )
+    if t < 24.0:
+        u = _smoothstep(14.0, 24.0, t)
+        return _SceneParams(
+            tilt=_lerp(0.74, 0.34, u) + 0.06 * math.sin(1.2 * t),
+            zoom=_lerp(1.12, 0.97, u) + 0.03 * math.sin(1.4 * t),
+            exposure=_lerp(1.24, 1.40, u),
+            yaw_rate=_lerp(0.64, 0.44, u),
+            gravity=base_gravity * _lerp(1.02, 1.16, u),
+            eps=base_eps * 0.90,
+            steps_per_frame=base_substeps * _lerp(0.45, 1.25, u),
+        )
+    u = _smoothstep(24.0, min(total, 30.0), t)
+    return _SceneParams(
+        tilt=_lerp(0.48, 0.68, u) + 0.03 * math.sin(0.6 * t),
+        zoom=_lerp(1.04, 0.86, u),
+        exposure=_lerp(1.34, 1.22, u),
+        yaw_rate=_lerp(0.36, 0.14, u),
+        gravity=base_gravity * _lerp(1.12, 0.92, u),
+        eps=base_eps * _lerp(0.90, 1.0, u),
+        steps_per_frame=base_substeps * _lerp(0.55, 0.30, u),
+    )
 
 
 def _base_canvas() -> Image.Image:
@@ -413,13 +501,11 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=30.0, help="Total duration (default 30)")
     ap.add_argument("--fps", type=int, default=30, help="Frames per second (default 30)")
     ap.add_argument("--stars", type=int, default=4096, help="N-body star count (default 4096)")
-    ap.add_argument("--substeps", type=int, default=2, help="N-body steps per rendered frame (default 2)")
+    ap.add_argument("--substeps", type=int, default=2, help="Base N-body steps per rendered frame (default 2)")
     ap.add_argument("--dt", type=float, default=0.010, help="N-body timestep (default 0.010)")
-    ap.add_argument("--warmup", type=int, default=0, help="Warmup N-body steps before the first scene")
-    ap.add_argument("--gravity", type=float, default=1.0, help="N-body gravitational constant")
-    ap.add_argument("--eps", type=float, default=0.16, help="N-body softening length")
-    ap.add_argument("--yaw-rate", type=float, default=0.45, help="Extra camera yaw radians/second in the N-body scenes")
-    ap.add_argument("--zoom-pulse", type=float, default=0.12, help="Camera zoom pulse amplitude")
+    ap.add_argument("--warmup", type=int, default=0, help="Warmup N-body steps before each simulation scene")
+    ap.add_argument("--gravity", type=float, default=1.0, help="Base N-body gravitational constant (schedule scales it)")
+    ap.add_argument("--eps", type=float, default=0.16, help="Base N-body softening length (schedule scales it)")
     ap.add_argument("--gif-start", type=float, default=4.5, help="GIF start time in seconds")
     ap.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "assets")
     ap.add_argument("--no-gif", action="store_true", help="Skip README loop GIF")
@@ -444,12 +530,28 @@ def main() -> None:
 
     n = int(args.stars)
     width = GALAXY_SIZE
-    pos_np, vel_np = _init_galaxies(n)
-    pos_flat = np.ascontiguousarray(pos_np.reshape(-1), dtype=np.float32)
-    vel_flat = np.ascontiguousarray(vel_np.reshape(-1), dtype=np.float32)
-    pos_a = dev.from_numpy(pos_flat)
+    # Scene 01: classic blue/gold spiral pair. Scene 02: a closer, tilted,
+    # faster head-on encounter with tighter cores and a different seed.
+    pos_a_np, vel_a_np = _init_galaxies(n)
+    pos_b_np, vel_b_np = _init_galaxies(
+        n,
+        seed=7,
+        g_val=1.05,
+        offset_x=2.0,
+        offset_y=-0.35,
+        approach_x=0.56,
+        approach_y=0.05,
+        tilt_a=0.95,
+        tilt_b=-0.70,
+        spin=1.08,
+    )
+    pos_scene1 = np.ascontiguousarray(pos_a_np.reshape(-1), dtype=np.float32)
+    vel_scene1 = np.ascontiguousarray(vel_a_np.reshape(-1), dtype=np.float32)
+    pos_scene2 = np.ascontiguousarray(pos_b_np.reshape(-1), dtype=np.float32)
+    vel_scene2 = np.ascontiguousarray(vel_b_np.reshape(-1), dtype=np.float32)
+    pos_a = dev.from_numpy(pos_scene1)
     pos_b = dev.buffer((n * 4,), np.float32)
-    vel_a = dev.from_numpy(vel_flat)
+    vel_a = dev.from_numpy(vel_scene1)
     vel_b = dev.buffer((n * 4,), np.float32)
     fb_r = dev.buffer((width * width,), "uint32")
     fb_g = dev.buffer((width * width,), "uint32")
@@ -458,19 +560,19 @@ def main() -> None:
 
     grid_n = ((n + 255) // 256, 1, 1)
     grid_px = ((width * width + 255) // 256, 1, 1)
-    step_pc = struct.pack("<Ifff", n, args.dt, args.eps * args.eps, args.gravity)
-
-    def reset_sim() -> None:
-        """Rewind the N-body to the initial twin-galaxy state (+ optional warmup)."""
+    def reset_sim(pos_init: np.ndarray, vel_init: np.ndarray, gravity: float, eps: float) -> None:
+        """Load a twin-galaxy initial state (+ optional warmup steps)."""
         nonlocal pos_a, pos_b, vel_a, vel_b
-        pos_a.upload(pos_flat)
-        vel_a.upload(vel_flat)
+        pos_a.upload(pos_init)
+        vel_a.upload(vel_init)
+        pc = struct.pack("<Ifff", n, args.dt, eps * eps, gravity)
         for _ in range(max(0, args.warmup)):
-            nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=step_pc)
+            nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=pc)
             pos_a, pos_b = pos_b, pos_a
             vel_a, vel_b = vel_b, vel_a
 
-    reset_sim()
+    intro_p = _scene_params(0.0, args.seconds, args.substeps, args.gravity, args.eps)
+    reset_sim(pos_scene1, vel_scene1, intro_p.gravity, intro_p.eps)
 
     base = _base_canvas()
     panels = _build_panels()
@@ -515,24 +617,32 @@ def main() -> None:
 
     t_start = time.perf_counter()
     reset_scene2 = False
+    sim_acc = 0.0
+    yaw = 0.0
+    dt_frame = 1.0 / float(args.fps)
     for frame_idx in range(total_frames):
         t = frame_idx / float(args.fps)
+        p = _scene_params(t, args.seconds, args.substeps, args.gravity, args.eps)
         # Hold the twin galaxies at the starting pose during the intro, then
-        # launch the collision when scene 01 begins at t=4 s. Scene 02 rewinds
-        # for a fresh collision under a different camera angle.
+        # launch the collision when scene 01 begins at t=4 s. Scene 02 switches
+        # to a new initial pair/physics/camera setup for a fresh, closer pass.
         if t >= 14.0 and not reset_scene2:
-            reset_sim()
+            reset_sim(pos_scene2, vel_scene2, p.gravity, p.eps)
+            sim_acc = 0.0
             reset_scene2 = True
-        if t >= 4.0:
-            for _sub in range(max(1, args.substeps)):
-                nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=step_pc)
+        if frame_idx > 0:
+            yaw += p.yaw_rate * dt_frame
+        if t >= 4.0 and p.steps_per_frame > 0.0:
+            sim_acc += p.steps_per_frame
+            pc = struct.pack("<Ifff", n, args.dt, p.eps * p.eps, p.gravity)
+            while sim_acc >= 1.0:
+                nbody_kern.dispatch([pos_a, vel_a, pos_b, vel_b], grid_n, push=pc)
                 pos_a, pos_b = pos_b, pos_a
                 vel_a, vel_b = vel_b, vel_a
+                sim_acc -= 1.0
 
-        scene_t = max(0.0, t - 4.0)
-        yaw = 0.15 * t + args.yaw_rate * scene_t
-        tilt = 0.45 + 0.12 * math.sin(0.55 * t)
-        zoom = 1.0 + args.zoom_pulse * math.sin((2.0 * math.pi / 5.0) * scene_t + 0.4)
+        tilt = p.tilt
+        zoom = p.zoom
         rkw = dict(
             pos=pos_a,
             vel=vel_a,
@@ -547,7 +657,7 @@ def main() -> None:
             sin_t=math.sin(tilt),
             cos_y=math.cos(yaw),
             sin_y=math.sin(yaw),
-            exposure=1.28,
+            exposure=p.exposure,
         )
         clear_kern(**rkw, grid=grid_px)
         splat_kern(**rkw, grid=grid_n)

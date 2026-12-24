@@ -6,7 +6,9 @@
 
 ▶ **[Watch the 30-second demo (MP4)](assets/promo.mp4)** — 1280×720, 30 fps, silent.
 The right side is a real pahoehoe Vulkan/Slang run (4,096-star N-body + GPU splat/tonemap);
-the left side shows the two shortest ways to use the library.
+the left side shows the two shortest ways to use the library. Across the 30 seconds the
+camera tilt/zoom/exposure and N-body gravity, softening, and simulation speed all evolve,
+with two contrasting galaxy collisions and a slow-motion wide outro.
 
 > The README embeds `assets/promo_loop.gif` (a short silent loop). To use YouTube or a
 > GitHub Release asset instead, replace the video link and poster URL in `README.md` — keep
@@ -77,11 +79,13 @@ Outputs:
 |---|---|
 | [`docs/assets/promo.mp4`](assets/promo.mp4) | 30 s, 1280×720, 30 fps silent H.264 (~10 MB) |
 | [`docs/assets/promo_poster.png`](assets/promo_poster.png) | 1280×720 poster / YouTube or Release thumbnail |
-| [`docs/assets/promo_loop.gif`](assets/promo_loop.gif) | 4.5 s, 480 px, 12 fps README-safe autoplay loop (~1.2 MB) |
+| [`docs/assets/promo_loop.gif`](assets/promo_loop.gif) | 4.5 s, 480 px, 12 fps README-safe autoplay loop (~0.9 MB) |
 
 `scripts/make_promo.py` is deterministic: it renders a live N-body + GPU splat/tonemap pass
 through pahoehoe and composites the code panels with Pillow before piping raw frames to
 `ffmpeg`. The N-body holds its starting pose during the intro, then launches the twin-galaxy
 collision as scene 01 begins; scene 02 rewinds the simulation for a fresh collision under a
-new camera angle. Use flags such as `--substeps`, `--yaw-rate`, `--zoom-pulse`, and
-`--gif-start` to tune the pacing.
+new camera angle. Camera tilt, zoom, exposure, yaw rate, substep speed, gravity, and softening evolve
+across the 30 seconds (wide/push-in for scene 01, overhead-to-side sweep for the closer
+scene 02, slow pull-back for the outro). Use `--substeps`, `--dt`, `--gravity`, `--eps`,
+and `--gif-start` to tune the pacing.
