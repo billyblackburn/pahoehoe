@@ -41,11 +41,11 @@
 
 | Package you already use | Bridge in `pahoehoe` |
 | --- | --- |
-| **NumPy** | `__array_ufunc__` / `__array_function__` (`np.exp`, `np.fft.*`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted` including `sorter=`, `np.select`, `np.isin`, …), Array API 2023.12, DLPack |
+| **NumPy** | `__array_ufunc__` / `__array_function__` (`np.exp`, `np.fft.*`, `np.linalg.*`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted` including `sorter=`, `np.select`, `np.isin`, …), Array API 2023.12, `float64` math & calculus, DLPack |
 | **SciPy** | `pahoe.scipy_objective` → `scipy.optimize.minimize` (`L-BFGS-B`), `pahoe.scipy_residuals` → `least_squares`, `pahoe.linear_operator` → `scipy.sparse.linalg` (`cg`, `gmres`, `eigsh`), `pahoe.ode_rhs` → `solve_ivp`, `pahoe.fft.scipy_backend()` → `scipy.fft` (plus `pahoe.minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts) |
 | **PyTorch** | `torch_slang_op` (`autograd.Function` via `bwd_diff`), drop-in `RMSNorm`/`LayerNorm`/`FusedAttention` modules & functional layers |
 | **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply`, GeoArrow/GeoParquet; EDA stays in Polars/DuckDB over Parquet |
-| **scikit-learn** | Leakage-safe `FeaturePipeline` + standalone `fit`/`transform`/`get_params`/`set_params` (`pyarrow`/`polars`/`pandas`/`numpy`) |
+| **scikit-learn** | `pahoe.sklearn` GPU estimators (`StandardScaler`, `PCA`, `TruncatedSVD`, `LinearRegression`, `Ridge`, `LogisticRegression`, `GaussianMixture`, `DBSCAN`, `KMeans`, `NearestNeighbors`) + leakage-safe `FeaturePipeline` (`pyarrow`/`polars`/`pandas`/`numpy`) |
 | **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
 | **Checkpoint formats** | Zero-dep `.safetensors` (F32/F16/BF16) and GGUF v2/v3 reader/writer + Slang quantized dequant/matmul kernels; full model runtimes stay upstream (PyTorch/Transformers, llama.cpp, ExecuTorch) |
@@ -128,12 +128,12 @@ CI-tested headless scripts live in [`examples/`](examples/):
 ```text
 pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so) + C++17 Slang bridge (libpahoe_slang.so)
-├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, nn/, domains/
-├── python/pahoe/ # Runtime, Array API + DLPack, nn, arrow/, features/, safetensors, gguf, scipy_bridge, torch_bridge
+├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, linalg/, sparse/, spatial/, random/, nn/, domains/
+├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge, torch_bridge
 ├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
-├── tests/        # 159 pytest VVL tests (RADV, Blackwell, Lavapipe)
+├── tests/        # 211 pytest VVL tests (RADV, Blackwell, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 

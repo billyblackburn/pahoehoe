@@ -111,6 +111,11 @@ dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> fl
 - `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`, `isdtype`, `astype`, `result_type`, `finfo`, `iinfo`) + DLPack (`__dlpack__`, `pahoe.from_dlpack`), `float32`/`int32`/`bool`
 - `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention` (tiled online-softmax, zero NxM VRAM)
 - `pahoe.arrow` — Zero-copy Arrow C Data Interface GPU `Column`, Kleene 3-valued logic, `register_duckdb_udf`, `polars_expr`, `polars_batch_fn`, `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`
+- `pahoe.linalg` — GPU batched dense linear algebra (`solve_triangular`, `cholesky`/`cho_factor`/`cho_solve`, `lu_factor`/`lu_solve`, `solve`, `inv`, `slogdet`/`det`, `qr`, `eigh`/`eigvalsh`, `svd`/`svdvals`, `pinv`, `lstsq`, `matrix_rank`, `cond`, `norm`, `multi_dot`, NEP-18 `np.linalg.*`)
+- `pahoe.sparse` — GPU `CSRMatrix` (`from_coo`/`from_dense`/`from_scipy`, `SpMV`/`SpMM`, `transpose`, `as_linear_operator`) and Krylov solvers (`cg`, `bicgstab`, `gmres`, `eigsh`)
+- `pahoe.spatial` — GPU tiled `cdist`/`pdist`/`squareform`, `vq`, chunked exact `knn`, `NearestNeighbors`, `KMeans`, `pairwise_distances(_argmin_min)`
+- `pahoe.random` — Counter-based Philox4x32-10 GPU RNG (`pahoe.default_rng`), distributions, `dropout`, `bootstrap`, `permutation_test`
+- `pahoe.sklearn` — Zero-dep GPU estimators (`StandardScaler`, `PCA`, `TruncatedSVD`, `LinearRegression`, `Ridge`, `LogisticRegression`, `GaussianMixture`, `DBSCAN` + `KMeans`/`NearestNeighbors` re-exports)
 - `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
 - `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
 - `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0) — format I/O only; use PyTorch/Transformers/llama.cpp/ExecuTorch for full LLM runtimes
