@@ -182,6 +182,168 @@ void tonemap_alpha(uint3 tid : SV_DispatchThreadID) {
 }
 """
 
+_BLOOM_DOWN_SLANG = """
+[[vk::binding(0, 0)]] ByteAddressBuffer FB_R;
+[[vk::binding(1, 0)]] ByteAddressBuffer FB_G;
+[[vk::binding(2, 0)]] ByteAddressBuffer FB_B;
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> OUT_R;
+[[vk::binding(4, 0)]] RWStructuredBuffer<float> OUT_G;
+[[vk::binding(5, 0)]] RWStructuredBuffer<float> OUT_B;
+
+struct BloomPC {
+    uint W;
+    uint BW;
+    float exposure;
+    float threshold;
+    float strength;
+    float pad0;
+    float pad1;
+    float pad2;
+};
+[[vk::push_constant]] ConstantBuffer<BloomPC> pc;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void bloom_downsample(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.BW * pc.BW) return;
+    uint bx = i % pc.BW;
+    uint by = i / pc.BW;
+    float3 acc = float3(0.0f);
+    // 2x2 box downsample to half resolution: preserves star sparkle while staying cheap.
+    for (uint dy = 0u; dy < 2u; ++dy) {
+        for (uint dx = 0u; dx < 2u; ++dx) {
+            uint x = bx * 2u + dx;
+            uint y = by * 2u + dy;
+            uint idx = y * pc.W + x;
+            float3 hdr = float3(
+                float(FB_R.Load(idx * 4u)),
+                float(FB_G.Load(idx * 4u)),
+                float(FB_B.Load(idx * 4u))
+            ) * (pc.exposure / 255.0f);
+            acc += max(hdr - pc.threshold, float3(0.0f));
+        }
+    }
+    acc *= 0.25f;
+    OUT_R[i] = acc.x;
+    OUT_G[i] = acc.y;
+    OUT_B[i] = acc.z;
+}
+"""
+
+_BLOOM_BLUR_SLANG = """
+[[vk::binding(0, 0)]] StructuredBuffer<float> IN_R;
+[[vk::binding(1, 0)]] StructuredBuffer<float> IN_G;
+[[vk::binding(2, 0)]] StructuredBuffer<float> IN_B;
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> OUT_R;
+[[vk::binding(4, 0)]] RWStructuredBuffer<float> OUT_G;
+[[vk::binding(5, 0)]] RWStructuredBuffer<float> OUT_B;
+
+struct BlurPC {
+    uint BW;
+    uint dir;
+    uint pad0;
+    uint pad1;
+};
+[[vk::push_constant]] ConstantBuffer<BlurPC> pc;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void bloom_blur(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.BW * pc.BW) return;
+    int bx = int(i % pc.BW);
+    int by = int(i / pc.BW);
+    int lim = int(pc.BW) - 1;
+    const float SIGMA = 5.0f;
+    const float INV2S2 = 1.0f / (2.0f * SIGMA * SIGMA);
+    float3 acc = float3(0.0f);
+    float wsum = 0.0f;
+    for (int k = -6; k <= 6; ++k) {
+        int sx = bx;
+        int sy = by;
+        if (pc.dir == 0u) sx = clamp(bx + k, 0, lim);
+        else sy = clamp(by + k, 0, lim);
+        float w = exp(-float(k * k) * INV2S2);
+        uint j = uint(sy * int(pc.BW) + sx);
+        acc += float3(IN_R[j], IN_G[j], IN_B[j]) * w;
+        wsum += w;
+    }
+    acc *= (1.0f / wsum);
+    OUT_R[i] = acc.x;
+    OUT_G[i] = acc.y;
+    OUT_B[i] = acc.z;
+}
+"""
+
+_BLOOM_COMP_SLANG = """
+[[vk::binding(0, 0)]] ByteAddressBuffer FB_R;
+[[vk::binding(1, 0)]] ByteAddressBuffer FB_G;
+[[vk::binding(2, 0)]] ByteAddressBuffer FB_B;
+[[vk::binding(3, 0)]] StructuredBuffer<float> BL_R;
+[[vk::binding(4, 0)]] StructuredBuffer<float> BL_G;
+[[vk::binding(5, 0)]] StructuredBuffer<float> BL_B;
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint> RGBA_OUT;
+
+struct CompPC {
+    uint W;
+    uint BW;
+    float exposure;
+    float strength;
+};
+[[vk::push_constant]] ConstantBuffer<CompPC> pc;
+
+float3 aces_tonemap_bloom(float3 x) {
+    return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
+}
+
+float bloom_bilerp(StructuredBuffer<float> t, uint bw, float fx, float fy) {
+    float maxc = float(bw - 1u);
+    fx = clamp(fx, 0.0f, maxc);
+    fy = clamp(fy, 0.0f, maxc);
+    uint x0 = uint(floor(fx));
+    uint y0 = uint(floor(fy));
+    uint x1 = min(x0 + 1u, bw - 1u);
+    uint y1 = min(y0 + 1u, bw - 1u);
+    float tx = fx - float(x0);
+    float ty = fy - float(y0);
+    float a = lerp(t[y0 * bw + x0], t[y0 * bw + x1], tx);
+    float b = lerp(t[y1 * bw + x0], t[y1 * bw + x1], tx);
+    return lerp(a, b, ty);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void bloom_tonemap_alpha(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.W * pc.W) return;
+    uint x = i % pc.W;
+    uint y = i / pc.W;
+    float fx = (float(x) + 0.5f) * 0.5f - 0.5f;
+    float fy = (float(y) + 0.5f) * 0.5f - 0.5f;
+    float3 hdr = float3(
+        float(FB_R.Load(i * 4u)),
+        float(FB_G.Load(i * 4u)),
+        float(FB_B.Load(i * 4u))
+    ) * (pc.exposure / 255.0f);
+    float3 bloom = float3(
+        bloom_bilerp(BL_R, pc.BW, fx, fy),
+        bloom_bilerp(BL_G, pc.BW, fx, fy),
+        bloom_bilerp(BL_B, pc.BW, fx, fy)
+    ) * pc.strength;
+    hdr += bloom;
+    float peak = max(hdr.x, max(hdr.y, hdr.z));
+    float3 mapped = aces_tonemap_bloom(hdr);
+    float3 srgb = pow(max(mapped, float3(0.0f)), float3(1.0f / 2.2f));
+    float alpha = saturate(pow(saturate(peak * 1.6f), 0.65f));
+    uint r8 = uint(saturate(srgb.x) * 255.0f + 0.5f);
+    uint g8 = uint(saturate(srgb.y) * 255.0f + 0.5f);
+    uint b8 = uint(saturate(srgb.z) * 255.0f + 0.5f);
+    uint a8 = uint(alpha * 255.0f + 0.5f);
+    RGBA_OUT[i] = r8 | (g8 << 8u) | (uint(b8) << 16u) | (a8 << 24u);
+}
+"""
+
 CODE_NUMPY = [
     ("import numpy as np, pahoe", CYAN),
     ("x = pahoe.asarray(x_np)", TEXT),
@@ -511,6 +673,9 @@ def main() -> None:
     ap.add_argument("--gravity", type=float, default=1.0, help="Base N-body gravitational constant (schedule scales it)")
     ap.add_argument("--eps", type=float, default=0.16, help="Base N-body softening length (schedule scales it)")
     ap.add_argument("--gif-start", type=float, default=4.5, help="GIF start time in seconds")
+    ap.add_argument("--no-bloom", action="store_true", help="Disable the GPU bloom pass")
+    ap.add_argument("--bloom-strength", type=float, default=0.85, help="Bloom composite strength (default 0.85)")
+    ap.add_argument("--bloom-threshold", type=float, default=0.22, help="HDR threshold for bloom (default 0.22)")
     ap.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "assets")
     ap.add_argument("--no-gif", action="store_true", help="Skip README loop GIF")
     args = ap.parse_args()
@@ -531,6 +696,9 @@ def main() -> None:
     clear_kern = pahoe.compile_kernel(_RENDER_ALPHA_SLANG, entry="clear_fb", device=dev)
     splat_kern = pahoe.compile_kernel(_RENDER_ALPHA_SLANG, entry="splat_stars", device=dev)
     tonemap_kern = pahoe.compile_kernel(_RENDER_ALPHA_SLANG, entry="tonemap_alpha", device=dev)
+    bloom_down_kern = pahoe.compile_kernel(_BLOOM_DOWN_SLANG, entry="bloom_downsample", device=dev)
+    bloom_blur_kern = pahoe.compile_kernel(_BLOOM_BLUR_SLANG, entry="bloom_blur", device=dev)
+    bloom_comp_kern = pahoe.compile_kernel(_BLOOM_COMP_SLANG, entry="bloom_tonemap_alpha", device=dev)
 
     n = int(args.stars)
     width = GALAXY_SIZE
@@ -561,9 +729,13 @@ def main() -> None:
     fb_g = dev.buffer((width * width,), "uint32")
     fb_b = dev.buffer((width * width,), "uint32")
     rgba_buf = dev.buffer((width * width,), "uint32")
+    bw = width // 2
+    bloom_a = [dev.buffer((bw * bw,), np.float32) for _ in range(3)]
+    bloom_b = [dev.buffer((bw * bw,), np.float32) for _ in range(3)]
 
     grid_n = ((n + 255) // 256, 1, 1)
     grid_px = ((width * width + 255) // 256, 1, 1)
+    grid_bw = ((bw * bw + 255) // 256, 1, 1)
     def reset_sim(pos_init: np.ndarray, vel_init: np.ndarray, gravity: float, eps: float) -> None:
         """Load a twin-galaxy initial state (+ optional warmup steps)."""
         nonlocal pos_a, pos_b, vel_a, vel_b
@@ -665,7 +837,27 @@ def main() -> None:
         )
         clear_kern(**rkw, grid=grid_px)
         splat_kern(**rkw, grid=grid_n)
-        tonemap_kern(**rkw, grid=grid_px)
+        if args.no_bloom:
+            tonemap_kern(**rkw, grid=grid_px)
+        else:
+            bloom_pc = struct.pack(
+                "<2I6f", width, bw, p.exposure, args.bloom_threshold, args.bloom_strength, 0.0, 0.0, 0.0
+            )
+            bloom_down_kern.dispatch(
+                [fb_r, fb_g, fb_b, bloom_a[0], bloom_a[1], bloom_a[2]], grid_bw, push=bloom_pc
+            )
+            blur_pc = struct.pack("<4I", bw, 0, 0, 0)
+            bloom_blur_kern.dispatch(
+                [bloom_a[0], bloom_a[1], bloom_a[2], bloom_b[0], bloom_b[1], bloom_b[2]], grid_bw, push=blur_pc
+            )
+            blur_pc = struct.pack("<4I", bw, 1, 0, 0)
+            bloom_blur_kern.dispatch(
+                [bloom_b[0], bloom_b[1], bloom_b[2], bloom_a[0], bloom_a[1], bloom_a[2]], grid_bw, push=blur_pc
+            )
+            comp_pc = struct.pack("<2I2f", width, bw, p.exposure, args.bloom_strength)
+            bloom_comp_kern.dispatch(
+                [fb_r, fb_g, fb_b, bloom_a[0], bloom_a[1], bloom_a[2], rgba_buf], grid_px, push=comp_pc
+            )
         raw = rgba_buf.to_numpy()
         rgba = raw.view(np.uint8).reshape(width, width, 4)
         galaxy = Image.fromarray(rgba, mode="RGBA")
