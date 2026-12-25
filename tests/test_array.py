@@ -954,3 +954,36 @@ def test_slice_ellipsis_safe_with_non_slice_keys(dev):
         _ = arr[1, bad_idx]
     with pytest.raises(TypeError, match="Unsupported index type"):
         _ = arr[..., bad_idx]
+
+
+def test_complex_predicates_shape_and_concat(dev):
+    for np_dtype, pa_dtype in ((np.complex64, pahoe.complex64), (np.complex128, pahoe.complex128)):
+        if np_dtype == np.complex128 and not dev.info().has_float64:
+            continue
+        x_np = np.array([1 + 2j, np.nan + 1j, 1 + np.inf * 1j, -3 - 4j], dtype=np_dtype)
+        x = pahoe.asarray(x_np, dtype=pa_dtype, device=dev)
+        for name in ("isnan", "isinf", "isfinite"):
+            np.testing.assert_array_equal(getattr(pahoe, name)(x).to_numpy(), getattr(np, name)(x_np))
+        mag = np.abs(pahoe.asarray([3 + 4j], dtype=pa_dtype, device=dev)).to_numpy()
+        np.testing.assert_allclose(mag, [5.0], rtol=1e-5, atol=1e-6)
+
+        eye = pahoe.eye(3, 4, k=1, dtype=pa_dtype, device=dev)
+        np.testing.assert_array_equal(eye.to_numpy(), np.eye(3, 4, k=1, dtype=np_dtype))
+
+        m_np = np.array([[1 + 2j, 3 + 4j, 5 + 6j], [7 + 8j, 9 + 10j, 11 + 12j]], dtype=np_dtype)
+        m = pahoe.asarray(m_np, dtype=pa_dtype, device=dev)
+        np.testing.assert_array_equal(pahoe.tril(m).to_numpy(), np.tril(m_np))
+        np.testing.assert_array_equal(pahoe.triu(m).to_numpy(), np.triu(m_np))
+        np.testing.assert_array_equal(pahoe.tile(m, (2, 3)).to_numpy(), np.tile(m_np, (2, 3)))
+        np.testing.assert_array_equal(pahoe.repeat(m, 2, axis=1).to_numpy(), np.repeat(m_np, 2, axis=1))
+        np.testing.assert_array_equal(m[1:, ::-1].to_numpy(), m_np[1:, ::-1])
+
+        other_np = m_np + np_dtype(1)
+        other = pahoe.asarray(other_np, dtype=pa_dtype, device=dev)
+        np.testing.assert_array_equal(pahoe.concat([m, other], axis=0).to_numpy(), np.concatenate([m_np, other_np], axis=0))
+        np.testing.assert_array_equal(
+            pahoe.concat([m, other], axis=None).to_numpy(),
+            np.concatenate([m_np.ravel(), other_np.ravel()]),
+        )
+        np.testing.assert_array_equal(pahoe.equal(m, m).to_numpy(), m_np == m_np)
+        np.testing.assert_array_equal(pahoe.not_equal(m, other).to_numpy(), m_np != other_np)

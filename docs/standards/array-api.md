@@ -32,13 +32,13 @@ runtime dependency changes to `pahoehoe`.
 | Initial (before namespace patch) | `test_array_object.py`, `test_signatures.py`, `test_data_type_functions.py` | **173 passed, 18 failed, 48 skipped** |
 | After namespace + method patch | `test_has_names.py`, `test_array_object.py`, `test_signatures.py`, `test_data_type_functions.py` | **425 passed, 9 failed, 11 skipped** |
 | After patch | `test_has_names.py` | **206 passed, 0 failed** |
-| Batch 2 (post-fix) | `test_creation_functions.py`, `test_manipulation_functions.py`, `test_inspection_functions.py`, `test_utility_functions.py`, `test_constants.py` | **29 passed, 10 failed, 3 skipped** |
+| Batch 2 (initial) | `test_creation_functions.py`, `test_manipulation_functions.py`, `test_inspection_functions.py`, `test_utility_functions.py`, `test_constants.py` | **29 passed, 10 failed, 3 skipped** |
+| Batch 2 (after complex64/128 fixes) | same modules | **37 passed, 2 failed, 3 skipped** |
 
 The full `array_api_tests/` suite (operators and elementwise, searching/sorting, set ops,
 statistics, linalg, fft, special cases, dlpack, …) has **not** been run yet; only the
-modules above are recorded. Batch 2 failures are in the dtype/capability bucket below
-(complex/unimplemented dtype paths such as `complex64` `isnan`/`tile`/`moveaxis`, and
-missing integer dtypes triggering hypothesis generation errors).
+modules above are recorded. Remaining batch 2 failures: `meshgrid` with >4D shapes
+(`_pad4` limit) and `repeat` with vector `repeats` (`NotImplementedError`).
 
 ## Gap buckets
 
@@ -62,6 +62,9 @@ missing integer dtypes triggering hypothesis generation errors).
 - [x] `__array_namespace_info__().devices()` returns a `list` for 2023.12.
 - [x] `arange()` defaults to `int32` when all arguments are integers (otherwise
       `float32`), matching the standard's default dtype rule.
+- [x] Complex64/128: `isnan`/`isinf`/`isfinite` (component predicates), `eye` (real
+      identity cast), `tril`/`triu` masks, `tile`, `repeat`, slicing/getitem,
+      `concat` (including `axis=None` flatten), and `equal`/`not_equal`.
 - [x] Scalar `result_type()` accepts Python/NumPy scalars (needed by SciPy 2.0's
       Array API promotion helpers).
 
@@ -86,9 +89,8 @@ These are the remaining failures in the smoke modules; keep them out of the
       `--max-examples=2`) and record per-module pass/fail/skip counts.
 - [ ] Group failures into **API/signature** vs **dtype/capability** (update this doc).
 - [ ] Decide integer-dtype strategy; implement or document capability limits.
-- [ ] Fix `complex128` indexing/slicing and any remaining complex64/128 gaps
-      (`isnan`, `tile`, `eye`/`triu` paths).
-- [ ] Fix `repeat` vector repeats, remaining manipulation/creation dtype failures.
+- [ ] Fix `repeat` vector `repeats`, 5D+ shape ops (`_pad4` limit: meshgrid/squeeze/
+      broadcast), and remaining `array_object` getitem/setitem gaps.
 - [ ] Add an opt-in CI job / scheduled report for `array-api-tests` against `2023.12`.
 - [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
 - [ ] Keep branding/packaging lightweight: same repo/runtime; optional extra or thin

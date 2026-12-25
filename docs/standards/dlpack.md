@@ -45,8 +45,11 @@ Do not advertise `kDLVulkan` until the native path is real and tested.
      ownership protocol; document who signals/waits.
    - Add `pahoe_buf_export_vulkan_dlpack` / `pahoe_buf_import_vulkan_dlpack` (or an
      equivalent descriptor API) and expose capability bits per device/driver.
-   - `vkshare` already prototypes the external-memory/semaphore pieces and stays a
-     separate repo/library; pahoehoe keeps ownership of its own `VkDevice`/queues.
+   - **First consumer for `vkshare`:** reuse the standalone `vkshare` bridge for the
+     external-memory/semaphore plumbing instead of writing a second path inside
+     pahoehoe. vkshare attaches to caller-owned Vulkan handles and never creates a
+     `VkDevice`/queue, so pahoehoe keeps device ownership while vkshare handles
+     external memory export/import and semaphore FDs.
 2. **Python capsule layer (`pahoe/dlpack.py`)**
    - Export a `DLManagedTensorVersioned` capsule reporting `kDLVulkan = 7`, with exact
      shape/strides/dtype, buffer size/offset, lifetime deleter, and stream semantics.

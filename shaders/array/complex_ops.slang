@@ -246,6 +246,51 @@ void c64_concat_copy(uint3 tid : SV_DispatchThreadID) {
     store_c64(dst_i, load_c64(A, i));
 }
 
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_tri(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    uint mn = pc.p1 * pc.p2;
+    uint rem = i % mn;
+    uint r = rem / pc.p2;
+    uint c = rem % pc.p2;
+    bool keep = (pc.p3 == 0u) ? (int(c) <= int(r) + pc.k0) : (int(c) >= int(r) + pc.k0);
+    store_c64(i, keep ? load_c64(A, i) : float2(0.0f, 0.0f));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_tile_4d(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    uint rem = i;
+    uint c3 = rem % pc.v0.w; rem /= pc.v0.w;
+    uint c2 = rem % pc.v0.z; rem /= pc.v0.z;
+    uint c1 = rem % pc.v0.y; rem /= pc.v0.y;
+    uint c0 = rem;
+    uint s0 = c0 % pc.v1.x;
+    uint s1 = c1 % pc.v1.y;
+    uint s2 = c2 % pc.v1.z;
+    uint s3 = c3 % pc.v1.w;
+    uint ia = s0 * uint(pc.v2.x) + s1 * uint(pc.v2.y) + s2 * uint(pc.v2.z) + s3 * uint(pc.v2.w);
+    store_c64(i, load_c64(A, ia));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_repeat_axis(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    uint src_axis = pc.p1;
+    uint reps = pc.p2;
+    uint inner = pc.p3;
+    uint dst_axis = src_axis * reps;
+    uint in_idx = i % inner;
+    uint tmp = i / inner;
+    uint dst_ax = tmp % dst_axis;
+    uint out_idx = tmp / dst_axis;
+    uint src_ax = dst_ax / reps;
+    store_c64(i, load_c64(A, (out_idx * src_axis + src_ax) * inner + in_idx));
+}
+
 static const uint WG = 256u;
 groupshared float2 smem_c64[WG];
 
