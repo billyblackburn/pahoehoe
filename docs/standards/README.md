@@ -1,11 +1,49 @@
-# Standards & interoperability
+# Standards, Architecture Status & Roadmap
 
-`pahoehoe` keeps one `pahoe.Array` and one Vulkan/Slang runtime, with conformance-tested
-surfaces for the Python data ecosystem:
+`pahoehoe` has **one horizontal core, four conformance surfaces, and lazy vertical adapters** — not separate repos. Every bridge shares one `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime with `numpy` as the only required dependency.
+
+![pahoehoe architecture](../assets/architecture.svg)
+
+## Per-surface docs
 
 - [`array-api.md`](array-api.md) — Python Array API 2023.12 namespace, baseline, gap checklist.
 - [`dlpack.md`](dlpack.md) — DLPack protocol (CPU-staged today; Vulkan `kDLVulkan` scaffold + roadmap).
 - [`arrow-c-data.md`](arrow-c-data.md) — Arrow C Data Interface / `pahoe.arrow` notes.
 - [`numpy-protocol.md`](numpy-protocol.md) — NEP-13 / NEP-18 NumPy compatibility layer.
 
-Conformance tests live under `tests/conformance/`; see `tests/conformance/README.md`.
+Conformance tests live under `tests/conformance/`; see [`tests/conformance/README.md`](../../tests/conformance/README.md).
+
+## Where each vertical currently sits
+
+| Vertical | Where it lives | Status |
+| --- | --- | --- |
+| **Array API 2023.12** | `pahoe.array_api`, `docs/standards/array-api.md`, `tests/conformance/array_api/` | Full suite 1169 passed / 4 failed / 58 skipped; only `int64` signature-cascade failures. Complex math + >4D/slice assignment are host-staged fallbacks. |
+| **DLPack** | `pahoe.dlpack`, `docs/standards/dlpack.md`, `tests/conformance/dlpack/` | CPU-staged protocol working and tested; `kDLVulkan` scaffold only, hidden behind honest capability flags. Next: wire `vkshare` into native hooks. |
+| **Arrow C Data** | `pahoe.arrow`, `docs/standards/arrow-c-data.md` | Implemented (PyArrow/Polars/DuckDB/pandas/Geo), tests in `test_arrow*.py` / `test_interop.py`; dedicated conformance dir is scaffolded. |
+| **NumPy NEP-13/18** | `pahoe.Array` ufunc/function tables, `docs/standards/numpy-protocol.md` | Working compatibility layer; focused conformance tests still to be moved into `tests/conformance/numpy_protocol/`. |
+| **SciPy 2.0** | `scipy_bridge.py` + direct Array API dispatch | Ready for SciPy 2.0rc1 Array API path; solver/FFT bridges remain. Requires Python 3.12+/NumPy 2.0+ on the SciPy 2.0 side. |
+| **PyTorch / sklearn / features** | `torch_bridge.py`, `sklearn.py`, `features/` | Optional bridges on top of the same `Array`; PyTorch path is host-staged DLPack. |
+| **Dataframe / Arrow engines** | `arrow/interop.py`, `arrow/table.py` | Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis examples; already in the wider bridge lane, not conformance-critical. |
+| **Scientific I/O & geo** | `examples/plugins/*`, `arrow/geo.py` | Xarray/Zarr/HDF5/Dask/Rasterio/Pillow/scikit-image/soundfile/laspy/trimesh/py-pde/PyVista/GeoStack. Mostly example/CI-tested bridge scripts, not new runtime promises. |
+| **Domain/reference apps** | `apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py` | Reference workloads/demos — intentionally not competing domain runtimes. `gguf`/`safetensors` are I/O + kernels only. |
+| **Native `pahoe` extensions** | `linalg`, `sparse`, `spatial`, `random`, `fft`, `ndimage` | Core library features beyond the Array API baseline; `linalg`/`fft` also surfaced through the namespace. |
+
+## Roadmap TODOs
+
+### P0 — Conformance Surfaces
+- [ ] **Array API 2023.12:** Fix the 4 remaining `int64` signature-cascade failures (`tests/conformance/array_api/`).
+- [ ] **Array API 2023.12:** Audit host-staged fallbacks (complex math, >4D / slice assignment) and keep honest docs (`docs/standards/array-api.md`).
+- [ ] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`).
+- [ ] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`).
+- [ ] **Arrow C Data:** Populate dedicated Arrow conformance suite from `test_arrow*.py` / `test_interop.py` (`tests/conformance/arrow/`).
+- [ ] **NumPy NEP-13/18:** Move focused ufunc/function conformance tests into `tests/conformance/numpy_protocol/`.
+
+### P1 — Verticals & Bridges
+- [ ] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`).
+- [ ] **PyTorch / sklearn / features:** Upgrade `torch_bridge.py` from host-staged DLPack to native `kDLVulkan` after `vkshare` lands.
+- [ ] **Dataframe / Arrow engines:** Maintain lazy-import smoke tests across Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis (`arrow/interop.py`, `arrow/table.py`).
+- [ ] **Scientific I/O & geo:** Keep scientific I/O & geo plugin scripts CI-tested without adding core runtime promises (`examples/plugins/*`, `arrow/geo.py`).
+
+### P2 — Core & Reference Apps
+- [ ] **Native `pahoe` extensions:** Keep `linalg` / `fft` namespace exports synced with Array API 2023.12 updates (`sparse`/`spatial`/`random`/`ndimage` native).
+- [ ] **Domain / reference apps:** Keep reference workloads lean — no competing domain runtimes; `gguf`/`safetensors` stay I/O + kernels only (`apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py`).

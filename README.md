@@ -33,10 +33,10 @@
 
 ## Where `pahoehoe` sits — the 1-dep bridge
 
-`pahoehoe` isn't a framework replacement — you don't need to keep your whole app on the GPU. Keep calling the Python libraries you already know and plug in a pure-Slang Vulkan kernel only where GPU speed or `bwd_diff()` autodiff pays off:
+One horizontal Vulkan/Slang core, four conformance surfaces, and optional lazy verticals — not separate repos. `pahoehoe` isn't a framework replacement: stay in the Python libraries you already know and offload only the hot kernels where GPU speed or `bwd_diff()` autodiff pays off:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg" alt="pahoehoe architecture" width="540" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=2" alt="pahoehoe architecture" width="720" />
 </p>
 
 | Package you already use | Bridge in `pahoehoe` |
@@ -50,7 +50,7 @@
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
 | **Checkpoint formats** | Zero-dep `.safetensors` (F32/F16/BF16) and GGUF v2/v3 reader/writer + Slang quantized dequant/matmul kernels; full model runtimes stay upstream (PyTorch/Transformers, llama.cpp, ExecuTorch) |
 
-Conformance status & standards surfaces: [`docs/standards/array-api.md`](docs/standards/array-api.md), [`docs/standards/dlpack.md`](docs/standards/dlpack.md), [`docs/standards/arrow-c-data.md`](docs/standards/arrow-c-data.md), [`docs/standards/numpy-protocol.md`](docs/standards/numpy-protocol.md).
+Architecture status, vertical matrix & roadmap TODOs: [`docs/standards/README.md`](docs/standards/README.md) · Per-surface docs: [`array-api.md`](docs/standards/array-api.md), [`dlpack.md`](docs/standards/dlpack.md), [`arrow-c-data.md`](docs/standards/arrow-c-data.md), [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
 
 ## Quickstart
 
