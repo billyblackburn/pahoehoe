@@ -8,6 +8,10 @@ live here:
   dispatch (`sum`, `clip`, `sort`, `cumsum`, `argsort`, `quantile`, `fft.rfft`, `linalg.norm`),
   and zero-transfer residency via `Device.stats()`.
 
-Run directly with `pytest tests/conformance/numpy_protocol/`. Broader parity coverage remains
-in `tests/test_array.py`, `tests/test_ops.py`, `tests/test_sort_scan.py`, and
-`tests/test_fft.py`; see `docs/standards/numpy-protocol.md`.
+Run directly with `pytest -v tests/conformance/numpy_protocol/`. Broader parity coverage remains
+in [`tests/test_array.py`](../../test_array.py), [`tests/test_ops.py`](../../test_ops.py),
+[`tests/test_sort_scan.py`](../../test_sort_scan.py), and
+[`tests/test_fft.py`](../../test_fft.py).
+
+See [`docs/standards/numpy-protocol.md`](../../../docs/standards/numpy-protocol.md) for the full
+contract and host-staged fallbacks.

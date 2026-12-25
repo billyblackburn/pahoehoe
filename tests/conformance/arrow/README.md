@@ -7,6 +7,10 @@ Focused Arrow C Data / Stream protocol conformance tests live here:
   extension metadata preservation, Kleene three-valued null semantics, capsule lifetime after
   source deletion, and `requested_schema` handling.
 
-Run directly with `pytest tests/conformance/arrow/`. Wider differential integration tests
-against Polars and DuckDB remain in `tests/test_arrow.py`, `tests/test_arrow_table.py`, and
-`tests/test_interop.py`; see `docs/standards/arrow-c-data.md`.
+Run directly with `pytest -v tests/conformance/arrow/`. Wider differential integration tests
+against Polars and DuckDB remain in [`tests/test_arrow.py`](../../test_arrow.py),
+[`tests/test_arrow_table.py`](../../test_arrow_table.py), and
+[`tests/test_interop.py`](../../test_interop.py).
+
+See [`docs/standards/arrow-c-data.md`](../../../docs/standards/arrow-c-data.md) for the full
+contract and limitations.

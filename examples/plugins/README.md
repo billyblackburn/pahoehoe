@@ -1,9 +1,14 @@
-# pahoehoe plugin guide — 33 tools, 4 conformance surfaces
+# pahoehoe plugin guide — 34 tools & guides, 4 conformance surfaces
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
 [`docs/standards/README.md`](../../docs/standards/README.md) — pick your tool by name, or see
-which standard carries it:
+which standard carries it. Each entry links to a complete runnable script or guide.
+
+> **Snippet convention:** code blocks in this guide are compact wiring sketches. They assume
+> `dev = pahoe.default_device()` (or a device passed by your app) and application-provided
+> fixtures such as `x0`, `bounds`, `raw_signals`, or `loss_and_grad_gpu`; the linked runnable
+> example in each section shows the full imports, setup, and assertions.
 
 ### Array API 2023.12 (`pahoe.array_api`)
 - [`scipy_example.py`](scipy_example.py) — SciPy 2.0 Array API dispatch + `scipy.optimize.minimize` over a GPU objective
@@ -56,6 +61,9 @@ original library (planner, optimizer, SQL engine, renderer, etc.).
 Run any script directly, e.g. `python examples/plugins/polars_example.py`. The combined
 CI-tested demo for installed packages is [`../python_tooling.py`](../python_tooling.py).
 
+<details>
+<summary>Optional package install commands</summary>
+
 Install only the packages you actually use:
 
 ```bash
@@ -82,6 +90,8 @@ pip install trimesh                  # optional mesh geometry / I/O
 pip install py-pde                   # optional PDE solver
 pip install pyvista                  # optional headless 3-D rendering
 ```
+
+</details>
 
 `import pahoe` only loads the core (`array`, `runtime`, `cache`, `slang_rt`). Optional packages
 are imported only when the matching bridge function is called.
@@ -128,7 +138,10 @@ and `scipy.integrate.solve_ivp`, plus a `scipy.fft` backend through `scipy.fft.s
 SciPy still owns every solver loop.
 
 Requires `pip install scipy`. SciPy owns the solver loop; `pahoehoe` adapts GPU callables to
-SciPy's protocols.
+SciPy's protocols. The adapter sketches below use placeholder callables/data (`loss_and_grad_gpu`,
+`x0`, `bounds`, etc.); complete runnable scripts are
+[`../scipy_quickstart.py`](../scipy_quickstart.py) and
+[`scipy_example.py`](scipy_example.py).
 
 ### `scipy.optimize.minimize`
 

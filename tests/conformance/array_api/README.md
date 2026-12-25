@@ -1,21 +1,31 @@
 # Array API 2023.12 conformance
 
-Tests and the runner live here / alongside the standards docs:
+Focused repo-level tests for the Python Array API 2023.12 namespace:
 
-- `tests/conformance/array_api/test_array_api_namespace.py` — namespace extensions,
-  info introspection, complex/linalg/fft helpers.
-- `tests/conformance/array_api/test_integer_dtypes.py` — native integer dtype surface
+- [`test_array_api_namespace.py`](test_array_api_namespace.py) — namespace identity and
+  introspection, `finfo`/`iinfo`, linalg/fft extensions, and complex helpers.
+- [`test_integer_dtypes.py`](test_integer_dtypes.py) — all standard integer dtypes
   (`int8/16/32/64`, `uint8/16/32/64`): creation, casts, promotion, scalar ops,
   reductions/scans, sorting/searching/set, indexing/shape, and linalg helpers.
-- `tests/conformance/array_api/test_scipy2_array_api.py` — SciPy 2.0 Array API direct
-  dispatch parity (skips unless SciPy >= 2.0 is installed).
-- Official suite runner: `scripts/run_array_api_tests.sh` (clones
-  `data-apis/array-api-tests`, pulls its `array-api` spec submodule, installs Hypothesis
-  deps into a temp target, runs against `pahoe.array_api`).
-- Status, baseline counts, and gap checklist: `docs/standards/array-api.md`.
+- [`test_scipy2_array_api.py`](test_scipy2_array_api.py) — SciPy 2.0 Array API direct-dispatch
+  parity; skips unless SciPy >= 2.0 and NumPy >= 2.0 are installed.
 
-Run repo-level conformance tests:
+## Run
 
 ```bash
-pytest tests/conformance
+# Focused repo tests (add PAHOE_REQUIRE_VULKAN=1 to fail instead of skip)
+pytest -v tests/conformance/array_api/
+
+# Official full suite (clones data-apis/array-api-tests + spec into a temp target)
+PYTHON=.pixi/envs/default/bin/python ../../../scripts/run_array_api_tests.sh
+
+# Focused official modules
+PYTHON=.pixi/envs/default/bin/python ../../../scripts/run_array_api_tests.sh \
+  array_api_tests/test_has_names.py array_api_tests/test_signatures.py
 ```
+
+---
+
+- Status, baseline counts, and gap checklist: [`docs/standards/array-api.md`](../../../docs/standards/array-api.md)
+- All conformance surfaces: [`tests/conformance/README.md`](../README.md) ·
+  [`docs/standards/README.md`](../../../docs/standards/README.md)

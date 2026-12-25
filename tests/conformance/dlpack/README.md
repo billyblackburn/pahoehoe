@@ -1,0 +1,19 @@
+# DLPack conformance
+
+Focused DLPack protocol tests live here:
+
+- [`test_dlpack_protocol.py`](test_dlpack_protocol.py) — CPU-staged default `(1, 0)` capsules,
+  zero-copy `kDLVulkan = 7` export/import when supported, v1.0 + legacy capsule lifetimes,
+  cross-`Device` round-trips, external buffer/semaphore helpers, and honest capability/negative
+  gating (`bool_` rejection, non-contiguous strides, unsupported device types).
+
+## Run
+
+```bash
+pytest -v tests/conformance/dlpack/
+```
+
+Native GPU paths are capability-gated per device/driver (for example, Lavapipe skips external
+semaphore ping-pong when `sem_opaque=0`). See
+[`docs/standards/dlpack.md`](../../../docs/standards/dlpack.md) for the full contract, current
+limitations, and verification matrix.

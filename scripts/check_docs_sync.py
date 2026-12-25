@@ -16,7 +16,13 @@ SVGS = (
 )
 MD_FILES = (
     ROOT / "README.md",
-    *sorted((ROOT / "docs/standards").glob("*.md")),
+    ROOT / "AGENTS.md",
+    ROOT / "CONTRIBUTING.md",
+    ROOT / "CHANGELOG.md",
+    *sorted((ROOT / "docs").rglob("*.md")),
+    *sorted((ROOT / "examples").rglob("*.md")),
+    *sorted((ROOT / "tests/conformance").rglob("*.md")),
+    ROOT / "repros/README.md",
 )
 
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
