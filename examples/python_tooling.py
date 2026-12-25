@@ -13,7 +13,7 @@ a Vulkan-backed ``pahoe.Array``. PyArrow/Polars/DuckDB are optional and imported
 never by top-level ``import pahoe``.
 
 SciPy, pandas, DLPack, ArviZ, GeoPandas, Lonboard, and IPython recipes live in
-``examples/plugins/`` (their packages are optional and lazy-imported).
+``examples/integrations/`` (their packages are optional and lazy-imported).
 
 Run:
     python examples/python_tooling.py

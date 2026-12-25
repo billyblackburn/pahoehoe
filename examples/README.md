@@ -1,6 +1,6 @@
 # pahoehoe examples
 
-[Back to README](../README.md) · [Plugin guide](plugins/README.md) ·
+[Back to README](../README.md) · [Integration guide](integrations/README.md) ·
 [Standards & architecture](../docs/standards/README.md) · [Showcase](../docs/showcase.md)
 
 ## Drop-in existing Python libraries
@@ -12,8 +12,8 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
 - [`chunked_budget.py`](chunked_budget.py) — VRAM-budgeted streaming reduction: sizes chunks from `Device.memory_info()` and profiles the block with `pahoe.advised()` (CI-tested).
 
-Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) — see the
-[`plugin guide`](plugins/README.md) for 34 tools grouped by conformance surface: NumPy, SciPy,
+Full recipes and runnable per-package scripts live in [`integrations/`](integrations/) — see the
+[`integration guide`](integrations/README.md) for 34 tools grouped by conformance surface: NumPy, SciPy,
 Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance,
 PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow, Krita plugin,
 scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn

@@ -105,7 +105,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ## Examples & reference demos
 
-Runnable integration scripts grouped by conformance surface live in [`examples/plugins/README.md`](examples/plugins/README.md). Interactive marimo reference apps (Gray-Scott, N-body, WRI power map, Bayesian HMC, Live Slang Studio) live in [`apps/`](apps/) and [`docs/showcase.md`](docs/showcase.md).
+Runnable integration scripts grouped by conformance surface live in [`examples/integrations/README.md`](examples/integrations/README.md). Interactive marimo reference apps (Gray-Scott, N-body, WRI power map, Bayesian HMC, Live Slang Studio) live in [`apps/`](apps/) and [`docs/showcase.md`](docs/showcase.md).
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, model training/inference runtimes, and dataframe engines stay upstream.*
 

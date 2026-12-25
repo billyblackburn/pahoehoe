@@ -48,7 +48,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - **Dataframe / Arrow engines** — `arrow/interop.py`, `arrow/table.py`.
   Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis examples; already in the wider
   bridge lane, not conformance-critical.
-- **Scientific I/O & geo** — `examples/plugins/*`, `arrow/geo.py`.
+- **Scientific I/O & geo** — `examples/integrations/*`, `arrow/geo.py`.
   Xarray/Zarr/HDF5/Dask/Rasterio/Pillow/scikit-image/soundfile/laspy/trimesh/py-pde/PyVista/GeoStack.
   Mostly example/CI-tested bridge scripts, not new runtime promises.
 - **Domain/reference apps** — `apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py`.
@@ -71,7 +71,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 ### P1 — Verticals & Bridges
 - [x] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`, `test_scipy2_array_api.py` — RADV + VVL and Lavapipe + VVL, 65 passed / 0 skipped).
 - [ ] **Dataframe / Arrow engines:** Maintain lazy-import smoke tests across Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis (`arrow/interop.py`, `arrow/table.py`).
-- [ ] **Scientific I/O & geo:** Keep scientific I/O & geo plugin scripts CI-tested without adding core runtime promises (`examples/plugins/*`, `arrow/geo.py`).
+- [ ] **Scientific I/O & geo:** Keep scientific I/O & geo plugin scripts CI-tested without adding core runtime promises (`examples/integrations/*`, `arrow/geo.py`).
 
 ### P2 — Core & Reference Apps
 - [ ] **Native `pahoe` extensions:** Keep `linalg` / `fft` namespace exports synced with Array API 2025.12 updates (`sparse`/`spatial`/`random`/`ndimage` native).
