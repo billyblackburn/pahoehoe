@@ -105,7 +105,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ## Examples & reference demos
 
-Runnable integration scripts grouped by conformance surface live in [`examples/integrations/README.md`](examples/integrations/README.md). Interactive marimo reference apps (Gray-Scott, N-body, WRI power map, Bayesian HMC, Live Slang Studio) live in [`apps/`](apps/) and [`docs/showcase.md`](docs/showcase.md).
+Runnable integration scripts for the **four conformance surfaces** live in [`examples/integrations/README.md`](examples/integrations/README.md). Interactive marimo apps built directly on the **core custom-kernel Slang ABI** (`compile_kernel`, reflection, `bwd_diff()`) — Gray-Scott, N-body, WRI power map, Bayesian HMC, and Live Slang Studio — live in [`apps/`](apps/) and [`docs/showcase.md`](docs/showcase.md).
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, model training/inference runtimes, and dataframe engines stay upstream.*
 
@@ -117,7 +117,7 @@ pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so + vendored vkshare) + C++17 Slang bridge
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, linalg/, sparse/, spatial/, random/, nn/, domains/
 ├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge
-├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
+├── apps/         # 5 reactive marimo apps built on the core custom-kernel Slang ABI
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/        # Full pytest VVL suite (RADV, Blackwell, Lavapipe)
