@@ -36,7 +36,7 @@
 One Vulkan/Slang core, four conformance surfaces, optional lazy bridges — keep your Python stack and offload only the hot kernels.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=3" alt="pahoehoe architecture" width="720" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=4" alt="pahoehoe architecture" width="480" />
 </p>
 
 | Package | Bridge in `pahoehoe` |
@@ -49,7 +49,7 @@ One Vulkan/Slang core, four conformance surfaces, optional lazy bridges — keep
 | **ArviZ / Geo / Checkpoints** | Parallel-chain HMC → `.to_arviz()`, GeoArrow/GeoParquet/Lonboard, `.safetensors` & GGUF I/O + kernels |
 
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=1" alt="pahoehoe roadmap and conformance status" width="720" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=2" alt="pahoehoe roadmap and conformance status" width="480" /></a>
 </p>
 
 Details & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · [`array-api.md`](docs/standards/array-api.md) · [`dlpack.md`](docs/standards/dlpack.md) · [`arrow-c-data.md`](docs/standards/arrow-c-data.md) · [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
