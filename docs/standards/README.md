@@ -4,8 +4,9 @@
 
 ![Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack) and one shared Vulkan + Slang core](../assets/architecture.svg)
 
-## Per-surface docs
+## Core contract & per-surface docs
 
+- [`pahoe-programming-model.md`](pahoe-programming-model.md) — Normative programming-model & runtime-contract spec (dispatch, residency, device ownership, custom-kernel ABI, conformance).
 - [`array-api.md`](array-api.md) — Python Array API 2025.12 namespace, baseline, gap checklist.
 - [`dlpack.md`](dlpack.md) — DLPack protocol (CPU-staged default + zero-copy `kDLVulkan` via vendored `vkshare`).
 - [`arrow-c-data.md`](arrow-c-data.md) — Arrow C Data Interface / `pahoe.arrow` notes.
