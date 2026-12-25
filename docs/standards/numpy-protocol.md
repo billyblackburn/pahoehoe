@@ -14,5 +14,6 @@ API namespace.
 Tests live primarily in `tests/test_array.py`, `tests/test_ops.py`,
 `tests/test_sort_scan.py`, and `tests/test_fft.py`.
 
-Planned conformance directory: `tests/conformance/numpy_protocol/` for focused NEP-13/18
-dispatch and signature-behavior coverage.
+Conformance tests: `tests/conformance/numpy_protocol/test_numpy_protocols.py`
+(non-subclass guarantee, NEP-13 GPU dispatch + `accumulate`, `NotImplemented` fallbacks,
+core NEP-18 dispatch, and zero-transfer residency via `Device.stats()`).

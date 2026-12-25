@@ -19,8 +19,8 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 | --- | --- | --- |
 | **Array API 2023.12** | `pahoe.array_api`, `docs/standards/array-api.md`, `tests/conformance/array_api/` | **1278 passed / 0 failed / 58 skipped** (at `max-examples=2` and `10`; `2475e2d` added all 8 integer dtypes). Non-`int32` integer widths, complex transcendentals/`pow`, and >4D/slice assignment use host-staged fallbacks. |
 | **DLPack** | `pahoe.dlpack`, `docs/standards/dlpack.md`, `tests/conformance/dlpack/` | CPU-staged protocol working and tested; `kDLVulkan` scaffold only, hidden behind honest capability flags. Next: wire `vkshare` into native hooks. |
-| **Arrow C Data** | `pahoe.arrow`, `docs/standards/arrow-c-data.md` | Implemented (PyArrow/Polars/DuckDB/pandas/Geo), tests in `test_arrow*.py` / `test_interop.py`; dedicated conformance dir is scaffolded. |
-| **NumPy NEP-13/18** | `pahoe.Array` ufunc/function tables, `docs/standards/numpy-protocol.md` | Working compatibility layer; focused conformance tests still to be moved into `tests/conformance/numpy_protocol/`. |
+| **Arrow C Data** | `pahoe.arrow`, `docs/standards/arrow-c-data.md`, `tests/conformance/arrow/` | Implemented and tested (PyArrow/Polars/DuckDB/pandas/Geo) with focused capsule/Kleene/lifetime conformance tests in `tests/conformance/arrow/`. |
+| **NumPy NEP-13/18** | `pahoe.Array` ufunc/function tables, `docs/standards/numpy-protocol.md`, `tests/conformance/numpy_protocol/` | Working and tested compatibility layer with focused NEP-13/18 dispatch and residency conformance tests in `tests/conformance/numpy_protocol/`. |
 | **SciPy 2.0** | `scipy_bridge.py` + direct Array API dispatch | Ready for SciPy 2.0rc1 Array API path; solver/FFT bridges remain. Requires Python 3.12+/NumPy 2.0+ on the SciPy 2.0 side. |
 | **PyTorch / sklearn / features** | `torch_bridge.py`, `sklearn.py`, `features/` | Optional bridges on top of the same `Array`; PyTorch path is host-staged DLPack. |
 | **Dataframe / Arrow engines** | `arrow/interop.py`, `arrow/table.py` | Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis examples; already in the wider bridge lane, not conformance-critical. |
@@ -35,8 +35,8 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - [ ] **Array API 2023.12:** Audit host-staged fallbacks (complex math, >4D / slice assignment) and keep honest docs (`docs/standards/array-api.md`).
 - [ ] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`).
 - [ ] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`).
-- [ ] **Arrow C Data:** Populate dedicated Arrow conformance suite from `test_arrow*.py` / `test_interop.py` (`tests/conformance/arrow/`).
-- [ ] **NumPy NEP-13/18:** Move focused ufunc/function conformance tests into `tests/conformance/numpy_protocol/`.
+- [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`).
+- [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`).
 
 ### P1 — Verticals & Bridges
 - [ ] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`).

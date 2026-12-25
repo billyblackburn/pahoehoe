@@ -16,5 +16,6 @@ Conformance and integration tests live in:
 - `tests/test_arrow_table.py`
 - `tests/test_interop.py` (DuckDB/Polars/pandas/GeoArrow/PyArrow round-trips)
 
-Planned conformance directory: `tests/conformance/arrow/` (PyArrow capsule round-trips,
-null/validity semantics, schema/extension metadata, error paths for malformed buffers).
+Conformance tests: `tests/conformance/arrow/test_arrow_cdata_protocol.py` (capsule
+contracts, primitive round-trips, non-byte-aligned slices, extension metadata, Kleene nulls,
+capsule lifetime after source deletion, and explicit `requested_schema` rejection).
