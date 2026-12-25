@@ -980,6 +980,17 @@ def test_complex_predicates_shape_and_concat(dev):
 
         other_np = m_np + np_dtype(1)
         other = pahoe.asarray(other_np, dtype=pa_dtype, device=dev)
+        np.testing.assert_allclose((m + other).to_numpy(), m_np + other_np, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose((m - other).to_numpy(), m_np - other_np, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose((m * other).to_numpy(), m_np * other_np, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose((m / other).to_numpy(), m_np / other_np, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose((np_dtype(2) * m).to_numpy(), np_dtype(2) * m_np, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose((np_dtype(2) - m).to_numpy(), np_dtype(2) - m_np, rtol=1e-5, atol=1e-5)
+        np.testing.assert_array_equal(pahoe.roll(m, 1, axis=1).to_numpy(), np.roll(m_np, 1, axis=1))
+        np.testing.assert_array_equal(
+            pahoe.repeat(m, pahoe.asarray([1, 2, 3], dtype=pahoe.int32, device=dev), axis=1).to_numpy(),
+            np.repeat(m_np, [1, 2, 3], axis=1),
+        )
         np.testing.assert_array_equal(pahoe.concat([m, other], axis=0).to_numpy(), np.concatenate([m_np, other_np], axis=0))
         np.testing.assert_array_equal(
             pahoe.concat([m, other], axis=None).to_numpy(),
@@ -987,3 +998,6 @@ def test_complex_predicates_shape_and_concat(dev):
         )
         np.testing.assert_array_equal(pahoe.equal(m, m).to_numpy(), m_np == m_np)
         np.testing.assert_array_equal(pahoe.not_equal(m, other).to_numpy(), m_np != other_np)
+
+    with pytest.raises(ValueError, match="at least one dimension"):
+        pahoe.nonzero(pahoe.asarray(1, dtype=pahoe.int32, device=dev))

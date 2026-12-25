@@ -56,6 +56,16 @@ def test_array_api_linalg_extensions(dev):
     assert isinstance(cross, pahoe.Array)
     np.testing.assert_allclose(cross.to_numpy(), np.cross(v1_np, v2_np), rtol=1e-6, atol=1e-6)
 
+    # Broadcasting cross and complex vecdot conjugation match the Array API standard.
+    b1_np = np.arange(12, dtype=np.float32).reshape(4, 3)
+    b2_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    cross_b = xp.linalg.cross(pahoe.asarray(b1_np, device=dev), pahoe.asarray(b2_np, device=dev))
+    np.testing.assert_allclose(cross_b.to_numpy(), np.cross(b1_np, b2_np), rtol=1e-5, atol=1e-5)
+    c1 = xp.asarray([1j, 2j, 3j], dtype=xp.complex64)
+    c2 = xp.asarray([1, 2j, 3], dtype=xp.complex64)
+    got_dot = complex(xp.linalg.vecdot(c1, c2).to_numpy())
+    assert abs(got_dot - complex(4, -10)) < 1e-5
+
     m_np = np.array([[2.0, 0.0], [0.0, 3.0]], dtype=np.float32)
     m = pahoe.asarray(m_np, device=dev)
     for exponent in (0, 2, 3, -2):

@@ -22,9 +22,11 @@ from .array import (
     Array,
     _alloc_out,
     _as_gpu,
+    _broadcast_shapes,
     _normalize_axis,
     _peer_device,
     _prod,
+    _promote,
     _require_float64,
     arange,
     argsort,
@@ -906,32 +908,40 @@ def tensordot(x1: Any, x2: Any, /, *, axes: Any = 2) -> Array:
             )
     free_a = [i for i in range(a.ndim) if i not in axes_a]
     free_b = [i for i in range(b.ndim) if i not in axes_b]
+    out_shape = tuple(a.shape[i] for i in free_a) + tuple(b.shape[i] for i in free_b)
+    result_dtype = _promote(a.dtype, b.dtype)
     if not axes_a:
         aa = reshape(a, a.shape + (1,) * b.ndim)
         bb = reshape(b, (1,) * a.ndim + b.shape)
         return multiply(aa, bb)
+    k = _prod(tuple(a.shape[i] for i in axes_a))
+    if k == 0 or _prod(out_shape) == 0:
+        return zeros(out_shape, dtype=result_dtype, device=a.device)
     ap = permute_dims(a, tuple(free_a + axes_a))
     bp = permute_dims(b, tuple(axes_b + free_b))
     m = _prod(tuple(a.shape[i] for i in free_a))
-    k = _prod(tuple(a.shape[i] for i in axes_a))
     n_out = _prod(tuple(b.shape[i] for i in free_b))
-    out = matmul(reshape(ap, (m, k)), reshape(bp, (k, n_out)))
-    return reshape(out, tuple(a.shape[i] for i in free_a) + tuple(b.shape[i] for i in free_b))
+    a2 = reshape(ap, (m, k))
+    b2 = reshape(bp, (k, n_out))
+    if result_dtype in (int32, np.dtype(np.bool_)):
+        out = matmul(a2.astype(float32), b2.astype(float32)).astype(result_dtype)
+    else:
+        out = matmul(a2, b2)
+    return reshape(out, out_shape)
 
 
 def cross(x1: Any, x2: Any, /, *, axis: int = -1) -> Array:
     """Array API ``linalg.cross(x1, x2, *, axis=-1)`` for 3-component vectors on GPU."""
     a = _as_gpu(x1)
     b = _as_gpu(x2, device=a.device)
-    if a.shape != b.shape:
-        raise ValueError(f"cross requires equal shapes, got {a.shape} and {b.shape}")
-    if a.ndim == 0:
+    if a.ndim == 0 or b.ndim == 0:
         raise ValueError("cross requires at least one dimension")
-    ax = _normalize_axis(axis, a.ndim)
-    if a.shape[ax] != 3:
-        raise ValueError(f"cross requires size 3 along axis {ax}, got {a.shape[ax]}")
-    ap = moveaxis(a, ax, -1)
-    bp = moveaxis(b, ax, -1)
+    shape = _broadcast_shapes(a.shape, b.shape)
+    ax = _normalize_axis(axis, len(shape))
+    if shape[ax] != 3:
+        raise ValueError(f"cross requires size 3 along axis {ax}, got {shape[ax]}")
+    ap = moveaxis(broadcast_to(a, shape), ax, -1)
+    bp = moveaxis(broadcast_to(b, shape), ax, -1)
     a0, a1, a2 = ap[..., 0], ap[..., 1], ap[..., 2]
     b0, b1, b2 = bp[..., 0], bp[..., 1], bp[..., 2]
     out = stack((a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0), axis=-1)

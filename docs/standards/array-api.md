@@ -34,11 +34,19 @@ runtime dependency changes to `pahoehoe`.
 | After patch | `test_has_names.py` | **206 passed, 0 failed** |
 | Batch 2 (initial) | `test_creation_functions.py`, `test_manipulation_functions.py`, `test_inspection_functions.py`, `test_utility_functions.py`, `test_constants.py` | **29 passed, 10 failed, 3 skipped** |
 | Batch 2 (after complex64/128 fixes) | same modules | **37 passed, 2 failed, 3 skipped** |
+| Batch 2 (after repeat/nonzero fixes) | same modules | **38 passed, 1 failed, 3 skipped** |
+| Batch 3 | `test_dlpack.py`, `test_sorting_functions.py`, `test_searching_functions.py`, `test_set_functions.py`, `test_statistical_functions.py`, `test_utility_functions.py` | **25 passed, 0 failed, 7 skipped** |
+| Batch 4 | `test_linalg.py`, `test_fft.py`, `test_operators_and_elementwise_functions.py` (max-examples=1) | **200 passed, 4 failed, 38 skipped** |
 
-The full `array_api_tests/` suite (operators and elementwise, searching/sorting, set ops,
-statistics, linalg, fft, special cases, dlpack, …) has **not** been run yet; only the
-modules above are recorded. Remaining batch 2 failures: `meshgrid` with >4D shapes
-(`_pad4` limit) and `repeat` with vector `repeats` (`NotImplementedError`).
+Remaining failures in the modules above:
+- Batch 2: `meshgrid` with >4D shapes (`_pad4` 4D limit).
+- Batch 4: `floor_divide` with 5D arrays (same 4D limit) and `__rpow__` for
+  complex64/128 (complex `pow` not implemented).
+
+The full `array_api_tests/` suite (special cases, array object edge cases, …) has **not**
+been run to completion yet. `test_special_cases.py` has many complex64/128 transcendental
+special-case failures (`exp`/`log`/`sin`/`cos`/`sinh`/`sqrt`/`tanh` masks and complex
+`pow`); those are tracked as a separate complex-math tranche.
 
 ## Gap buckets
 
@@ -62,9 +70,15 @@ modules above are recorded. Remaining batch 2 failures: `meshgrid` with >4D shap
 - [x] `__array_namespace_info__().devices()` returns a `list` for 2023.12.
 - [x] `arange()` defaults to `int32` when all arguments are integers (otherwise
       `float32`), matching the standard's default dtype rule.
-- [x] Complex64/128: `isnan`/`isinf`/`isfinite` (component predicates), `eye` (real
-      identity cast), `tril`/`triu` masks, `tile`, `repeat`, slicing/getitem,
-      `concat` (including `axis=None` flatten), and `equal`/`not_equal`.
+- [x] Complex64/128: `isnan`/`isinf`/`isfinite` (component predicates), `abs` (complex128),
+      `eye` (real identity cast), `tril`/`triu` masks, `tile`, `repeat` (scalar and
+      vector repeats), slicing/getitem, `roll`/`fftshift`/`ifftshift`,
+      `concat` (including `axis=None` flatten), `equal`/`not_equal`, and
+      complex128 `add`/`subtract`/`multiply`/`divide` arithmetic.
+- [x] Linalg namespace recursion fix (`diagonal`/`matmul`/`matrix_transpose`/`outer`/
+      `trace`/`vecdot`), `cross` broadcasting, `vecdot` complex-first-arg conjugation,
+      `tensordot` empty/int32 handling.
+- [x] `repeat` supports vector `repeats`; `nonzero` raises on 0-D input.
 - [x] Scalar `result_type()` accepts Python/NumPy scalars (needed by SciPy 2.0's
       Array API promotion helpers).
 
@@ -89,8 +103,10 @@ These are the remaining failures in the smoke modules; keep them out of the
       `--max-examples=2`) and record per-module pass/fail/skip counts.
 - [ ] Group failures into **API/signature** vs **dtype/capability** (update this doc).
 - [ ] Decide integer-dtype strategy; implement or document capability limits.
-- [ ] Fix `repeat` vector `repeats`, 5D+ shape ops (`_pad4` limit: meshgrid/squeeze/
-      broadcast), and remaining `array_object` getitem/setitem gaps.
+- [ ] Fix 5D+ shape ops (`_pad4` limit: meshgrid/squeeze/broadcast/floor_divide) and
+      remaining `array_object` getitem/setitem gaps.
+- [ ] Add complex64/128 transcendental functions and `pow`/`__rpow__` (clears the
+      remaining `test_special_cases` cluster).
 - [ ] Add an opt-in CI job / scheduled report for `array-api-tests` against `2023.12`.
 - [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
 - [ ] Keep branding/packaging lightweight: same repo/runtime; optional extra or thin

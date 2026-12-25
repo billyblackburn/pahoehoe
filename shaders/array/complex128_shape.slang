@@ -68,6 +68,23 @@ void c128_repeat_axis(uint3 tid : SV_DispatchThreadID) {
 }
 
 [shader("compute")] [numthreads(256, 1, 1)]
+void c128_roll_4d(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    uint rem = i;
+    uint c3 = rem % pc.v0.w; rem /= pc.v0.w;
+    uint c2 = rem % pc.v0.z; rem /= pc.v0.z;
+    uint c1 = rem % pc.v0.y; rem /= pc.v0.y;
+    uint c0 = rem;
+    uint s0 = (c0 + uint(pc.v2.x)) % pc.v0.x;
+    uint s1 = (c1 + uint(pc.v2.y)) % pc.v0.y;
+    uint s2 = (c2 + uint(pc.v2.z)) % pc.v0.z;
+    uint s3 = (c3 + uint(pc.v2.w)) % pc.v0.w;
+    uint ia = s0 * pc.v1.x + s1 * pc.v1.y + s2 * pc.v1.z + s3 * pc.v1.w;
+    Out[i] = In[ia];
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
 void c128_concat_copy(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
     uint total = pc.p0 * pc.p1 * pc.p3;

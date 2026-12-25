@@ -1512,9 +1512,9 @@ def _binary(a, b, op_name: str) -> Array:
         return Array(out_buf, out_shape, dtype=out_sem)
 
     if common == complex128:
+        dev = _peer_device(a, b)
+        _require_float64(dev, f"complex128 binary {op_name!r}")
         if op_name in ("equal", "not_equal"):
-            dev = _peer_device(a, b)
-            _require_float64(dev, f"complex128 binary {op_name!r}")
             if a_scalar:
                 aa = _cast(asarray(a, device=dev), complex128)
             else:
@@ -1525,7 +1525,38 @@ def _binary(a, b, op_name: str) -> Array:
                 bb = _cast(b, complex128)
             eq = logical_and(equal(real(aa), real(bb)), equal(imag(aa), imag(bb)))
             return eq if op_name == "equal" else logical_not(eq)
-        raise NotImplementedError(f"Binary op {op_name!r} is not implemented for dtype complex128")
+        c128_ops = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3}
+        if op_name not in c128_ops:
+            raise NotImplementedError(f"Binary op {op_name!r} is not implemented for dtype complex128")
+        c_op = c128_ops[op_name]
+        if a_scalar or b_scalar:
+            arr = b if a_scalar else a
+            arr = _cast(arr, complex128) if arr.dtype != complex128 else arr
+            sv = builtins.complex(a if a_scalar else b)
+            mode = 2 if a_scalar else 1
+            out_buf = _alloc_out(dev, arr.shape, complex128)
+            n = arr.size
+            if n > 0:
+                kern = dev.cached_kernel("array/complex128_ops.slang", entry="c128_binary", num_buffers=3, push_bytes=80)
+                push = struct.pack("<4I2d4I4I4I", n, c_op, mode, 0, sv.real, sv.imag, *([0] * 12))
+                kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+            return Array(out_buf, arr.shape, dtype=complex128)
+        aa = _cast(a, complex128) if a.dtype != complex128 else a
+        bb = _cast(b, complex128) if b.dtype != complex128 else b
+        out_shape = _broadcast_shapes(aa.shape, bb.shape)
+        out_buf = _alloc_out(dev, out_shape, complex128)
+        n = _prod(out_shape)
+        if n > 0:
+            kern = dev.cached_kernel("array/complex128_ops.slang", entry="c128_binary", num_buffers=3, push_bytes=80)
+            if aa.shape == bb.shape:
+                push = struct.pack("<4I2d4I4I4I", n, c_op, 0, 0, 0.0, 0.0, *([0] * 12))
+            else:
+                oshp = _pad4(out_shape, pad=1)
+                astr = _broadcast_strides(aa.shape, out_shape)
+                bstr = _broadcast_strides(bb.shape, out_shape)
+                push = struct.pack("<4I2d4I4I4I", n, c_op, 0, 1, 0.0, 0.0, *oshp, *astr, *bstr)
+            kern.dispatch([aa.buffer, bb.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        return Array(out_buf, out_shape, dtype=complex128)
     if common == float64:
         if op_name in _F64_BINARY_UNSUPPORTED:
             raise NotImplementedError(f"Binary op {op_name!r} is not implemented for float64")
@@ -1890,6 +1921,10 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
         bk4 = _pad4(back, pad=0)
         if x.dtype == complex64:
             _c64_dispatch(dev, "c64_roll_4d", x.buffer, x.buffer, out_buf, n, v0=shp4, v1=str4, v2=bk4)
+        elif x.dtype == complex128:
+            kern = _c128_shape_kernel(dev, "c128_roll_4d")
+            push = _c128_shape_push(n, v0=shp4, v1=str4, v2=bk4)
+            kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         elif x.dtype == float64:
             _require_float64(dev, "float64 roll")
             kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_roll_4d", num_buffers=2, push_bytes=80)
@@ -1941,11 +1976,44 @@ def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
     return Array(out_buf, out_shape, dtype=x.dtype)
 
 
-def repeat(x: Array, repeats: int, axis: Optional[int] = None) -> Array:
+def repeat(x: Array, repeats: Union[int, Array], /, *, axis: Optional[int] = None) -> Array:
     """Repeat each element of ``x`` ``repeats`` times along ``axis`` on GPU."""
     x = _as_gpu(x)
-    if not isinstance(repeats, (int, np.integer)):
-        raise NotImplementedError("pahoe.repeat currently supports scalar integer `repeats`")
+    dev = x.device
+    if not isinstance(repeats, (int, np.integer)) or isinstance(repeats, (bool, np.bool_)):
+        if isinstance(repeats, Array):
+            if repeats.dtype == bool_ or not np.issubdtype(repeats.dtype, np.integer):
+                raise TypeError(f"repeats must have an integer dtype, got {repeats.dtype}")
+            rep_np = repeats.to_numpy().astype(np.int64, copy=False)
+        else:
+            rep_np = np.asarray(repeats)
+            if rep_np.dtype == np.bool_ or not np.issubdtype(rep_np.dtype, np.integer):
+                raise TypeError(f"repeats must have an integer dtype, got {rep_np.dtype}")
+            rep_np = rep_np.astype(np.int64, copy=False)
+        if axis is None:
+            x_work = ravel(x)
+            target_axis = 0
+        else:
+            x_work = x
+            target_axis = _normalize_axis(axis, x.ndim)
+        size = x_work.shape[target_axis]
+        if rep_np.ndim != 1 or rep_np.size not in (1, size):
+            raise ValueError(
+                f"repeats must have shape (1,) or ({size},) for axis {axis}, got {rep_np.shape}"
+            )
+        if bool(np.any(rep_np < 0)):
+            raise ValueError("repeats must be non-negative")
+        if rep_np.size == 1:
+            rep_np = np.full((size,), int(rep_np[0]), dtype=np.int64)
+        idx_np = np.repeat(np.arange(size, dtype=np.int32), rep_np)
+        if x_work.dtype == complex128:
+            # Complex128 gather is not wired to the index kernel yet; repeats is already
+            # host-synchronized for its data-dependent shape, so stage this dtype on host.
+            _require_float64(dev, "complex128 repeat")
+            out_np = np.repeat(x_work.to_numpy(), rep_np, axis=target_axis)
+            return asarray(out_np, dtype=complex128, device=dev)
+        idx = asarray(idx_np, dtype=int32, device=dev)
+        return take(x_work, idx, axis=target_axis)
     rep = int(repeats)
     if rep < 0:
         raise ValueError(f"repeats must be non-negative (got {rep})")
@@ -2233,15 +2301,15 @@ def vecdot(x1: Array, x2: Array, *, axis: int = -1) -> Array:
     b = _as_gpu(x2, device=dev)
     if a.ndim == 0 or b.ndim == 0:
         raise ValueError("vecdot requires >= 1D arrays")
-    nd = builtins.max(a.ndim, b.ndim)
+    # Array API vecdot conjugates the first argument for complex dtypes.
+    a_orig = conj(a) if _is_complex_dtype(a.dtype) else a
+    nd = builtins.max(a_orig.ndim, b.ndim)
     ax = _normalize_axis(axis, nd)
-    a = moveaxis(a, _normalize_axis(axis, a.ndim), -1) if a.ndim == nd else a
+    a = moveaxis(a_orig, _normalize_axis(axis, a_orig.ndim), -1) if a_orig.ndim == nd else a_orig
     b = moveaxis(b, _normalize_axis(axis, b.ndim), -1) if b.ndim == nd else b
     if ax != nd - 1:
         # Handle mismatched ndims by broadcasting first along canonical axis order
-        a_full = _as_gpu(x1, device=dev)
-        b_full = _as_gpu(x2, device=dev)
-        return sum(a_full * b_full, axis=ax)
+        return sum(a_orig * _as_gpu(x2, device=dev), axis=ax)
     return sum(a * b, axis=-1)
 
 
@@ -3204,9 +3272,7 @@ def nonzero(a: Any) -> Tuple[Array, ...]:
     arr = _as_gpu(a)
     dev = arr.device
     if arr.ndim == 0:
-        if bool(arr.to_numpy()):
-            return (zeros((1,), dtype=int32, device=dev),)
-        return (Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32),)
+        raise ValueError("nonzero requires an array with at least one dimension")
     if arr.ndim == 1:
         return (flatnonzero(arr),)
     if arr.ndim > 4:
@@ -6490,6 +6556,13 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
 
         return mod
 
+    _base_diagonal = globals()["diagonal"]
+    _base_matmul = globals()["matmul"]
+    _base_matrix_transpose = globals()["matrix_transpose"]
+    _base_outer = globals()["outer"]
+    _base_trace = globals()["trace"]
+    _base_vecdot = globals()["vecdot"]
+
     def cholesky(x, /, *, upper=False):
         return _la().cholesky(x, upper=upper)
 
@@ -6500,7 +6573,7 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
         return _la().det(x)
 
     def diagonal(x, /, *, offset=0):
-        return diagonal_fn(x, offset=offset)
+        return _base_diagonal(x, offset=offset)
 
     def eigh(x, /):
         return _la().eigh(x)
@@ -6512,7 +6585,7 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
         return _la().inv(x)
 
     def matmul(x1, x2, /):
-        return matmul_fn(x1, x2)
+        return _base_matmul(x1, x2)
 
     def matrix_norm(x, /, *, keepdims=False, ord="fro"):
         return _la().matrix_norm(x, keepdims=keepdims, ord=ord)
@@ -6524,10 +6597,10 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
         return _la().matrix_rank(x, rtol=rtol)
 
     def matrix_transpose(x, /):
-        return matrix_transpose_fn(x)
+        return _base_matrix_transpose(x)
 
     def outer(x1, x2, /):
-        return outer_fn(x1, x2)
+        return _base_outer(x1, x2)
 
     def pinv(x, /, *, rtol=None):
         return _la().pinv(x, rtol=rtol)
@@ -6551,16 +6624,14 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
         return _la().tensordot(x1, x2, axes=axes)
 
     def trace(x, /, *, offset=0, dtype=None):
-        return trace_fn(x, offset=offset, dtype=dtype)
+        return _base_trace(x, offset=offset, dtype=dtype)
 
     def vecdot(x1, x2, /, *, axis=-1):
-        return vecdot_fn(x1, x2, axis=axis)
+        return _base_vecdot(x1, x2, axis=axis)
 
     def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):
         return _la().vector_norm(x, axis=axis, keepdims=keepdims, ord=ord)
 
-    diagonal_fn, matmul_fn, matrix_transpose_fn, outer_fn = diagonal, matmul, matrix_transpose, outer
-    trace_fn, vecdot_fn = trace, vecdot
     return _ArrayNamespace(
         "pahoe.linalg",
         cholesky=cholesky,
