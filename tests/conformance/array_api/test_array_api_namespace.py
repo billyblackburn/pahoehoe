@@ -1,4 +1,4 @@
-"""Array API 2023.12 namespace extensions and conformance helpers."""
+"""Array API 2025.12 namespace extensions and conformance helpers."""
 
 from __future__ import annotations
 
@@ -18,16 +18,29 @@ def dev():
 def test_array_api_namespace_info_and_extensions(dev):
     xp = pahoe.array_api
     assert xp.__name__ == "pahoe"
-    assert xp.__array_api_version__ == "2023.12"
-    assert xp is pahoe.asarray([1.0], device=dev).__array_namespace__("2023.12")
+    assert xp.__array_api_version__ == "2025.12"
+    assert xp is pahoe.asarray([1.0], device=dev).__array_namespace__("2025.12")
 
     assert hasattr(xp, "linalg") and hasattr(xp, "fft")
     assert hasattr(xp, "tensordot")
+    assert hasattr(xp, "broadcast_shapes")
+    assert xp.broadcast_shapes((2, 1), (3,)) == (2, 3)
+    assert xp.broadcast_shapes() == ()
+    with pytest.raises(ValueError):
+        xp.broadcast_shapes((2,), (3,))
+
+    a = pahoe.asarray([1.0, 2.0], device=dev)
+    assert isinstance(xp.broadcast_arrays(a, a), tuple)
+    assert isinstance(xp.meshgrid(a, a), tuple)
 
     info = xp.__array_namespace_info__()
-    assert info.capabilities() == {"boolean indexing": True, "data-dependent shapes": True}
+    assert info.capabilities() == {
+        "boolean indexing": True,
+        "data-dependent shapes": True,
+        "max dimensions": None,
+    }
     assert isinstance(info.default_device(), pahoe.Device)
-    assert isinstance(info.devices(), list) and info.default_device() in info.devices()
+    assert isinstance(info.devices(), tuple) and info.default_device() in info.devices()
     assert info.default_dtypes()["indexing"] == np.int32
     assert "float32" in info.dtypes()
     assert "bool" in info.dtypes(kind="bool")
@@ -91,6 +104,12 @@ def test_array_api_linalg_extensions(dev):
     np.testing.assert_allclose(cholesky.to_numpy(), np.eye(3, dtype=np.float32) * 2, rtol=1e-5, atol=1e-6)
     vec = pahoe.asarray([3.0, 4.0], dtype=np.float32, device=dev)
     assert float(xp.linalg.vector_norm(vec).to_numpy()) == pytest.approx(5.0)
+
+    eig = xp.linalg.eig(pahoe.asarray(np.array([[1.0, 2.0], [3.0, 4.0]], np.float32), device=dev))
+    assert eig.eigenvalues.dtype == xp.complex64 and eig.eigenvalues.shape == (2,)
+    assert eig.eigenvectors.dtype == xp.complex64 and eig.eigenvectors.shape == (2, 2)
+    ev = xp.linalg.eigvals(pahoe.asarray(np.array([[1.0, 2.0], [3.0, 4.0]], np.float32), device=dev))
+    assert ev.dtype == xp.complex64 and ev.shape == (2,)
 
 
 def test_array_api_fft_extension(dev):

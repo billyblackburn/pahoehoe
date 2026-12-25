@@ -4,7 +4,7 @@ Two interoperable layers sit on the same Vulkan runtime (``csrc/pahoe_runtime.c`
 with vendored ``vkshare``):
 
 1. **CPU-staged default (``__dlpack_device__`` → ``(kDLCPU, 0)``):**
-   Preserves seamless compatibility with NumPy, SciPy, and Array API 2023.12 consumers
+   Preserves seamless compatibility with NumPy, SciPy, and Array API 2025.12 consumers
    that expect CPU memory pointers.
 2. **Zero-copy Vulkan GPU sharing (``kDLVulkan = 7`` + ``vkshare`` FD/semaphore):**
    - ``export_vulkan_dlpack(arr)`` / ``import_vulkan_dlpack(cap)`` and

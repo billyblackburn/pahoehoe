@@ -1,9 +1,10 @@
-# Array API 2023.12 conformance
+# Array API 2025.12 conformance
 
-Focused repo-level tests for the Python Array API 2023.12 namespace:
+Focused repo-level tests for the Python Array API 2025.12 namespace:
 
 - [`test_array_api_namespace.py`](test_array_api_namespace.py) — namespace identity and
-  introspection, `finfo`/`iinfo`, linalg/fft extensions, and complex helpers.
+  introspection, `finfo`/`iinfo`, `broadcast_shapes`/tuple returns, `linalg.eig`/`eigvals`,
+  linalg/fft extensions, and complex helpers.
 - [`test_integer_dtypes.py`](test_integer_dtypes.py) — all standard integer dtypes
   (`int8/16/32/64`, `uint8/16/32/64`): creation, casts, promotion, scalar ops,
   reductions/scans, sorting/searching/set, indexing/shape, and linalg helpers.

@@ -57,12 +57,12 @@
   <text x="96" y="446" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14.5" fill="#fed7aa">Single GPU buffer · SPIR-V cache · vkshare</text>
 
   <!-- Right column: 2x2 Conformance Surface Cards -->
-  <!-- Top-Left: Array API 2023.12 -->
+  <!-- Top-Left: Array API 2025.12 -->
   <rect x="616" y="106" width="286" height="178" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
-  <text x="642" y="152" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">Array API 2023.12</text>
+  <text x="642" y="152" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">Array API 2025.12</text>
   <text x="642" y="188" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" fill="#94a3b8">x.__array_namespace__()</text>
   <rect x="642" y="216" width="154" height="34" rx="17" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
-  <text x="719" y="238" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" font-weight="700" text-anchor="middle" fill="#4ade80">1278 / 0 pass</text>
+  <text x="719" y="238" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" font-weight="700" text-anchor="middle" fill="#4ade80">1496 / 0 pass</text>
 
   <!-- Top-Right: NumPy NEP-13/18 -->
   <rect x="926" y="106" width="286" height="178" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>

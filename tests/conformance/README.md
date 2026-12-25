@@ -3,7 +3,7 @@
 Focused conformance tests for the four interoperability surfaces live here, sharing one
 Vulkan/Slang runtime and one `pahoe.Array`.
 
-- **Array API 2023.12** — [`array_api/`](array_api/) tests + official
+- **Array API 2025.12** — [`array_api/`](array_api/) tests + official
   [`array-api-tests`](https://github.com/data-apis/array-api-tests) runner
   [`scripts/run_array_api_tests.sh`](../../scripts/run_array_api_tests.sh). Docs:
   [`docs/standards/array-api.md`](../../docs/standards/array-api.md).
@@ -26,7 +26,7 @@ Vulkan/Slang runtime and one `pahoe.Array`.
 # Repo-level focused conformance tests (use PAHOE_REQUIRE_VULKAN=1 to fail instead of skip)
 pytest -v tests/conformance/
 
-# Official Python Array API 2023.12 full suite
+# Official Python Array API 2025.12 full suite
 PYTHON=.pixi/envs/default/bin/python scripts/run_array_api_tests.sh
 ```
 

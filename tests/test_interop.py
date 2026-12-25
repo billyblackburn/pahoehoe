@@ -185,7 +185,7 @@ def test_interop_rejects_non_column_return(device):
 
 
 def test_dlpack_roundtrip_and_array_api_compat(device):
-    """Verify DLPack protocol (np.from_dlpack <-> pahoe.from_dlpack) and Array API 2023.12 helpers."""
+    """Verify DLPack protocol (np.from_dlpack <-> pahoe.from_dlpack) and Array API 2025.12 helpers."""
     for src in (
         np.array([[1.5, -2.25], [3.0, 4.75]], dtype=np.float32),
         np.array([10, -20, 30, 40], dtype=np.int32),
@@ -205,8 +205,8 @@ def test_dlpack_roundtrip_and_array_api_compat(device):
     with pytest.raises(BufferError):
         gpu_f.__dlpack__(dl_device=(2, 0))
 
-    # Array API 2023.12 namespace helpers used by scikit-learn / scipy array_api_dispatch
-    xp = gpu_f.__array_namespace__("2023.12")
+    # Array API 2025.12 namespace helpers used by scikit-learn / scipy array_api_dispatch
+    xp = gpu_f.__array_namespace__("2025.12")
     assert xp.isdtype(xp.float32, "real floating")
     assert xp.isdtype(xp.int32, "integral")
     assert xp.isdtype(xp.bool, "bool")

@@ -251,7 +251,7 @@ def test_numpy_fft_nep18_and_array_api(dev):
     np.testing.assert_allclose(np.fft.irfft2(rf).to_numpy(), x_np, rtol=1e-4, atol=1e-4)
     assert isinstance(np.fft.hfft(np.fft.ihfft(x)), pahoe.Array)
 
-    xp = x.__array_namespace__("2023.12")
+    xp = x.__array_namespace__("2025.12")
     assert hasattr(xp, "fft")
     np.testing.assert_allclose(xp.fft.rfft(x).to_numpy(), np.fft.rfft(x_np), rtol=1e-4, atol=1e-4)
 

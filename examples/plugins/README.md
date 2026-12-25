@@ -10,7 +10,7 @@ which standard carries it. Each entry links to a complete runnable script or gui
 > fixtures such as `x0`, `bounds`, `raw_signals`, or `loss_and_grad_gpu`; the linked runnable
 > example in each section shows the full imports, setup, and assertions.
 
-### Array API 2023.12 (`pahoe.array_api`)
+### Array API 2025.12 (`pahoe.array_api`)
 - [`scipy_example.py`](scipy_example.py) — SciPy 2.0 Array API dispatch + `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`dask_example.py`](dask_example.py) — `map_blocks` chunk-by-chunk Vulkan compute for out-of-core arrays
@@ -126,7 +126,7 @@ np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 Also available: `np.sort`, `np.argsort`, `np.unique`, `np.searchsorted`, `np.diff`,
 `np.gradient`, `np.trapezoid`, `np.percentile`, `np.median`, `np.nanmedian`, `np.bincount`,
 `np.digitize`, `np.where`, `np.clip`, linear algebra ops, reductions, and the Python Array API
-2023.12 namespace (`x.__array_namespace__()`).
+2025.12 namespace (`x.__array_namespace__()`).
 
 ---
 
@@ -1025,9 +1025,9 @@ Runnable: [`sklearn_style_example.py`](sklearn_style_example.py).
 
 ### Native Array API dispatch — deferred
 
-Our Array API 2023.12 namespace now provides the small conformance layer
+Our Array API 2025.12 namespace now provides the small conformance layer
 (`__array_namespace__`, hashable module-like `__name__`, `__array_namespace_info__`,
-`asarray(copy=...)`, and safe Ellipsis slicing), so `sklearn.config_context(array_api_dispatch=True)`
+`broadcast_shapes`, `linalg.eig`/`eigvals`, `asarray(copy=...)`, and safe Ellipsis slicing), so `sklearn.config_context(array_api_dispatch=True)`
 can discover the namespace. Full native dispatch is still deferred: only 22/182 sklearn
 estimators are tagged, and common paths need in-place mutation/boolean indexing, complete
 float64/int64 arithmetic, and `xp.linalg` (`svd`, `solve`, `diagonal`) for PCA/Ridge/covariance.

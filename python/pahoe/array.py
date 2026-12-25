@@ -1,4 +1,4 @@
-"""Thin GPU Array + Python Array API (2023.12) + NEP-13/NEP-18 bridge backed by Slang shaders."""
+"""Thin GPU Array + Python Array API (2025.12) + NEP-13/NEP-18 bridge backed by Slang shaders."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import numpy as np
 
 from .runtime import Buffer, Device
 
-__array_api_version__ = "2023.12"
+__array_api_version__ = "2025.12"
 float32 = np.dtype(np.float32)
 float64 = np.dtype(np.float64)
 int8 = np.dtype(np.int8)
@@ -37,7 +37,7 @@ _ALL_DTYPES = (bool_,) + _SIGNED_INT_DTYPES + _UNSIGNED_INT_DTYPES + (float32, f
 # Integer dtypes that use host-staged fallbacks (native GPU kernels cover int32 today).
 _HOST_INT_DTYPES = frozenset(dt for dt in _ALL_INT_DTYPES if dt != int32)
 
-# Array API 2023.12 constants
+# Array API 2025.12 constants
 pi = math.pi
 e = math.e
 inf = math.inf
@@ -97,7 +97,7 @@ def _array_from_numpy(value: Any, dtype: np.dtype, device: Device) -> "Array":
 
 
 def _accum_dtype(x_dtype: np.dtype, dtype_kwarg: Optional[object]) -> np.dtype:
-    """Array API 2023.12 accumulation result dtype for sum/prod/scans."""
+    """Array API 2025.12 accumulation result dtype for sum/prod/scans."""
     if dtype_kwarg is not None:
         return _normalize_dtype(dtype_kwarg)
     if x_dtype in _UNSIGNED_INT_DTYPES:
@@ -441,7 +441,7 @@ def _cast(x: "Array", dtype: object) -> "Array":
 
 
 class Array:
-    """Thin GPU array wrapping a Vulkan ``pahoe.Buffer`` with Array API 2023.12 semantics."""
+    """Thin GPU array wrapping a Vulkan ``pahoe.Buffer`` with Array API 2025.12 semantics."""
 
     def __init__(self, buffer: Buffer, shape: Optional[Tuple[int, ...]] = None, dtype: Optional[object] = None):
         self._buffer = buffer
@@ -529,7 +529,7 @@ class Array:
         return arr.astype(dtype) if dtype is not None else arr
 
     def __array_namespace__(self, api_version: Optional[str] = None):
-        if api_version is not None and api_version not in ("2022.12", "2023.12"):
+        if api_version is not None and api_version not in ("2022.12", "2023.12", "2024.12", "2025.12"):
             raise ValueError(f"Unsupported Array API version: {api_version!r}")
         return array_api
 
@@ -641,7 +641,7 @@ class Array:
         return int(self.to_numpy().reshape(()))
 
     def to_device(self, device: Device, /, *, stream: Optional[Any] = None):
-        """Return an array on ``device`` (Array API 2023.12 ``to_device``)."""
+        """Return an array on ``device`` (Array API 2025.12 ``to_device``)."""
         if stream is not None:
             raise NotImplementedError("pahoe.Array.to_device does not support stream yet")
         if not isinstance(device, Device):
@@ -785,7 +785,7 @@ def asarray(
     device: Optional[Device] = None,
     copy: Optional[builtins.bool] = None,
 ) -> Array:
-    """Convert ``obj`` to a Vulkan-backed ``Array`` (Array API 2023.12).
+    """Convert ``obj`` to a Vulkan-backed ``Array`` (Array API 2025.12).
 
     ``copy`` follows Array API semantics: ``None`` reuses an existing Array when
     possible, ``False`` raises ``ValueError`` rather than copying, and ``True``
@@ -938,7 +938,7 @@ def eye(
     dtype: Optional[object] = None,
     device: Optional[Device] = None,
 ) -> Array:
-    """Array API 2023.12 ``eye(n_rows, n_cols=None, k=0)`` identity / offset-diagonal matrix."""
+    """Array API 2025.12 ``eye(n_rows, n_cols=None, k=0)`` identity / offset-diagonal matrix."""
     rows = int(n_rows)
     cols = rows if n_cols is None else int(n_cols)
     if rows < 0 or cols < 0:
@@ -1681,7 +1681,7 @@ def _binary(a, b, op_name: str) -> Array:
     dt_a = _scalar_dtype(a) if a_scalar else a.dtype
     dt_b = _scalar_dtype(b) if b_scalar else b.dtype
     # Integer/boolean Python scalars are weakly promoted to the array operand's
-    # dtype (Array API 2023.12). Floating/complex Python scalars still promote a
+    # dtype (Array API 2025.12). Floating/complex Python scalars still promote a
     # lower-precision integer/bool array to the scalar's kind (e.g. int32 + 0.5
     # -> float32), preserving pahoehoe's historical Python-float behavior.
     float_complex_dtypes = (float32, float64, complex64, complex128)
@@ -2136,15 +2136,28 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
     return Array(out_buf, target, dtype=x.dtype)
 
 
-def broadcast_arrays(*arrays: Array) -> list[Array]:
+def broadcast_shapes(*shapes: Tuple[int, ...]) -> Tuple[int, ...]:
+    """Broadcast compatible shapes to a single shape (Array API 2025.12)."""
+    result: Tuple[int, ...] = ()
+    for shape in shapes:
+        if isinstance(shape, (int, np.integer)):
+            raise TypeError("broadcast_shapes expects shape tuples")
+        shp = tuple(int(d) for d in shape)
+        if builtins.any(d < 0 for d in shp):
+            raise ValueError(f"negative dimensions are not allowed: {shp}")
+        result = _broadcast_shapes(result, shp)
+    return result
+
+
+def broadcast_arrays(*arrays: Array) -> Tuple[Array, ...]:
     if not arrays:
-        return []
+        return ()
     dev = _peer_device(*arrays)
     arrs = [_as_gpu(a, device=dev) for a in arrays]
     shp = arrs[0].shape
     for a in arrs[1:]:
         shp = _broadcast_shapes(shp, a.shape)
-    return [broadcast_to(a, shp) for a in arrs]
+    return tuple(broadcast_to(a, shp) for a in arrs)
 
 
 def flip(x: Array, axis: AxisArg = None) -> Array:
@@ -2506,11 +2519,11 @@ def hstack(arrays: Sequence[Array]) -> Array:
     return concat(arrs, axis=1)
 
 
-def meshgrid(*arrays: Array, indexing: str = "xy") -> list[Array]:
+def meshgrid(*arrays: Array, indexing: str = "xy") -> Tuple[Array, ...]:
     if indexing not in ("xy", "ij"):
         raise ValueError(f"Valid values for `indexing` are 'xy' and 'ij' (got {indexing!r})")
     if not arrays:
-        return []
+        return ()
     dev = _peer_device(*arrays)
     arrs = [ravel(_as_gpu(a, device=dev)) for a in arrays]
     ndim = len(arrs)
@@ -2525,7 +2538,7 @@ def meshgrid(*arrays: Array, indexing: str = "xy") -> list[Array]:
         target_ax = order[idx]
         view_shape = tuple(a.size if i == target_ax else 1 for i in range(ndim))
         out.append(broadcast_to(a.reshape(view_shape), shape))
-    return out
+    return tuple(out)
 
 
 def matmul(a: Array, b: Array) -> Array:
@@ -2553,7 +2566,7 @@ def matmul(a: Array, b: Array) -> Array:
     if a.ndim == 0 or b.ndim == 0:
         raise ValueError("matmul does not support 0D scalar inputs")
 
-    # 1D promotion matching NumPy / Array API 2023.12
+    # 1D promotion matching NumPy / Array API 2025.12
     squeeze_a = a.ndim == 1
     squeeze_b = b.ndim == 1
     if squeeze_a:
@@ -3818,6 +3831,14 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
         x.buffer.upload(uploaded)
         return
+    if isinstance(key, tuple) and _contains_advanced_index(key):
+        _validate_advanced_index(key)
+        arr_np = x.to_numpy().copy()
+        val_np = value.to_numpy() if isinstance(value, Array) else value
+        arr_np[_to_numpy_index_key(key)] = val_np
+        uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
+        x.buffer.upload(uploaded)
+        return
     # Boolean mask write (in-place)
     is_bool_key = False
     mask: Optional[Array] = None
@@ -3909,11 +3930,44 @@ def _to_numpy_index_key(key: Any) -> Any:
         return key.to_numpy()
     if isinstance(key, tuple):
         return tuple(_to_numpy_index_key(k) for k in key)
+    if isinstance(key, list):
+        return [_to_numpy_index_key(k) for k in key]
     return key
+
+
+def _contains_advanced_index(key: Any) -> builtins.bool:
+    if isinstance(key, (Array, np.ndarray, list)):
+        return True
+    if isinstance(key, tuple):
+        return builtins.any(_contains_advanced_index(k) for k in key)
+    return False
+
+
+def _validate_advanced_index(key: Any) -> None:
+    if isinstance(key, Array):
+        if key.dtype != bool_ and not np.issubdtype(key.dtype, np.integer):
+            raise TypeError(f"Unsupported index type: {type(key).__name__}")
+        return
+    if isinstance(key, np.ndarray):
+        if key.dtype != np.bool_ and not np.issubdtype(key.dtype, np.integer):
+            raise TypeError(f"Unsupported index type: {type(key).__name__}")
+        return
+    if isinstance(key, list):
+        k_np = np.asarray(_to_numpy_index_key(key))
+        if k_np.dtype != np.bool_ and not np.issubdtype(k_np.dtype, np.integer):
+            raise TypeError(f"Unsupported index type: {type(key).__name__}")
+        return
+    if isinstance(key, tuple):
+        for item in key:
+            _validate_advanced_index(item)
 
 
 def _slice_array(x: Array, key) -> Array:
     if _is_host_int_dtype(x.dtype):
+        res_np = np.asarray(x.to_numpy()[_to_numpy_index_key(key)])
+        return asarray(res_np, dtype=x.dtype, device=x.device)
+    if isinstance(key, tuple) and _contains_advanced_index(key):
+        _validate_advanced_index(key)
         res_np = np.asarray(x.to_numpy()[_to_numpy_index_key(key)])
         return asarray(res_np, dtype=x.dtype, device=x.device)
     if isinstance(key, Array):
@@ -4182,7 +4236,7 @@ def array_equal(a: Array, b: Array, equal_nan: builtins.bool = False) -> builtin
 
 
 # ---------------------------------------------------------------------------
-# DLPack & Array API 2023.12 helpers
+# DLPack & Array API 2025.12 helpers
 # ---------------------------------------------------------------------------
 
 def from_dlpack(x: Any, /, *, device: Optional[Device] = None, copy: Optional[builtins.bool] = None) -> Array:
@@ -4200,7 +4254,7 @@ def astype(
     copy: builtins.bool = True,
     device: Optional[Device] = None,
 ) -> Array:
-    """Array API 2023.12 free-function `astype(x, dtype, *, copy=True, device=None)`."""
+    """Array API 2025.12 free-function `astype(x, dtype, *, copy=True, device=None)`."""
     out = _as_gpu(x).astype(dtype, copy=copy)
     if device is not None and out.device is not device:
         out = out.to_device(device)
@@ -4208,7 +4262,7 @@ def astype(
 
 
 def isdtype(dtype: object, kind: Any) -> builtins.bool:
-    """Array API 2023.12 `isdtype(dtype, kind)` used by scikit-learn & scipy array_api_dispatch."""
+    """Array API 2025.12 `isdtype(dtype, kind)` used by scikit-learn & scipy array_api_dispatch."""
     dt = dtype.dtype if isinstance(dtype, Array) else _normalize_dtype(dtype)
     if isinstance(kind, tuple):
         return builtins.any(isdtype(dt, k) for k in kind)
@@ -4232,7 +4286,7 @@ def isdtype(dtype: object, kind: Any) -> builtins.bool:
 
 
 def can_cast(from_: object, to: object) -> builtins.bool:
-    """Array API 2023.12 ``can_cast(from_, to)`` over supported dtypes."""
+    """Array API 2025.12 ``can_cast(from_, to)`` over supported dtypes."""
     src = from_.dtype if isinstance(from_, Array) else _normalize_dtype(from_)
     dst = _normalize_dtype(to)
     if src == dst:
@@ -4253,20 +4307,35 @@ def can_cast(from_: object, to: object) -> builtins.bool:
 
 
 def result_type(*arrays_and_dtypes: object) -> np.dtype:
-    """Array API 2023.12 `result_type(*arrays_and_dtypes)`.
+    """Array API `result_type(*arrays_and_dtypes)` with Python/NumPy scalars.
 
-    Also accepts Python/NumPy scalar values, which SciPy 2.0's Array API promotion
-    helpers pass alongside arrays/dtypes when forcing floating-point results.
+    Scalar arguments are weakly promoted against array/dtype arguments: integer
+    scalars keep an integer/float/complex result dtype, float scalars promote
+    integer/bool results to float, and complex scalars promote real results to the
+    matching precision complex dtype.
     """
-    def _dtype_of(x: object) -> np.dtype:
+    explicit: list[np.dtype] = []
+    scalars: list[object] = []
+    for x in arrays_and_dtypes:
         if isinstance(x, Array):
-            return x.dtype
-        if isinstance(x, (builtins.bool, builtins.int, builtins.float, builtins.complex, np.generic)):
-            return _scalar_dtype(x)
-        return _normalize_dtype(x)
-
-    dts = [_dtype_of(x) for x in arrays_and_dtypes]
-    return _promote(*dts)
+            explicit.append(x.dtype)
+        elif isinstance(x, (builtins.bool, builtins.int, builtins.float, builtins.complex, np.generic)):
+            scalars.append(x)
+        else:
+            explicit.append(_normalize_dtype(x))
+    if not explicit:
+        return _promote(*(_scalar_dtype(x) for x in scalars))
+    out = _promote(*explicit)
+    for scalar in scalars:
+        sdt = _scalar_dtype(scalar)
+        if sdt in (float32, float64):
+            if out not in (float32, float64, complex64, complex128):
+                out = _promote(out, sdt)
+        elif sdt in (complex64, complex128):
+            if out not in (complex64, complex128):
+                out = _promote(out, sdt)
+        # bool/int scalars are weak and keep the explicit result dtype.
+    return out
 
 
 class _Finfo:
@@ -6836,6 +6905,11 @@ def _np_broadcast_arrays(*args, subok=False):
     return list(broadcast_arrays(*args))
 
 
+@_implements(getattr(np, "broadcast_shapes", None))
+def _np_broadcast_shapes(*args):
+    return broadcast_shapes(*args)
+
+
 @_implements(np.flip)
 def _np_flip(m, axis=None):
     return flip(m, axis=axis)
@@ -6887,7 +6961,7 @@ def _np_trace(a, offset=0, axis1=0, axis2=1, dtype=None, out=None):
 def _np_meshgrid(*xi, copy=True, sparse=False, indexing="xy"):
     if sparse:
         return NotImplemented
-    return meshgrid(*xi, indexing=indexing)
+    return list(meshgrid(*xi, indexing=indexing))
 
 
 @_implements(np.copy)
@@ -7284,7 +7358,7 @@ _register_linalg_nep18()
 
 
 # ---------------------------------------------------------------------------
-# Python Array API 2023.12 namespace object
+# Python Array API 2025.12 namespace object
 # ---------------------------------------------------------------------------
 
 class _ArrayNamespace(types.ModuleType):
@@ -7306,11 +7380,11 @@ def _namespace_device(device: Optional[Device]) -> Device:
 
 
 class _ArrayNamespaceInfo:
-    """Array API 2023.12 namespace introspection (``__array_namespace_info__``)."""
+    """Array API 2025.12 namespace introspection (``__array_namespace_info__``)."""
 
-    def capabilities(self) -> Dict[str, builtins.bool]:
+    def capabilities(self) -> Dict[str, Any]:
         # ``unique_*`` and boolean-array indexing return data-sized outputs.
-        return {"boolean indexing": True, "data-dependent shapes": True}
+        return {"boolean indexing": True, "data-dependent shapes": True, "max dimensions": None}
 
     def default_dtypes(self, *, device: Optional[Device] = None) -> Dict[str, np.dtype]:
         _namespace_device(device)
@@ -7345,10 +7419,10 @@ class _ArrayNamespaceInfo:
             return dict(entries)
         return {name: dt for name, dt in entries if isdtype(dt, kind)}
 
-    def devices(self) -> list[Device]:
+    def devices(self) -> Tuple[Device, ...]:
         # Arrays carry explicit Device handles; enumerate the process-wide default.
-        # Array API 2023.12 specifies a list here (2025.12 changes this to a tuple).
-        return [default_device()]
+        # Array API 2025.12 specifies a tuple here.
+        return (default_device(),)
 
     def default_device(self) -> Device:
         return default_device()
@@ -7358,7 +7432,7 @@ _ARRAY_NAMESPACE_INFO = _ArrayNamespaceInfo()
 
 
 def __array_namespace_info__() -> _ArrayNamespaceInfo:
-    """Return Array API 2023.12 namespace info (capabilities, dtypes, devices)."""
+    """Return Array API 2025.12 namespace info (capabilities, dtypes, devices)."""
     return _ARRAY_NAMESPACE_INFO
 
 
@@ -7387,8 +7461,14 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
     def diagonal(x, /, *, offset=0):
         return _base_diagonal(x, offset=offset)
 
+    def eig(x, /):
+        return _la().eig(x)
+
     def eigh(x, /):
         return _la().eigh(x)
+
+    def eigvals(x, /):
+        return _la().eigvals(x)
 
     def eigvalsh(x, /):
         return _la().eigvalsh(x)
@@ -7450,7 +7530,9 @@ def _array_api_linalg_namespace() -> _ArrayNamespace:
         cross=cross,
         det=det,
         diagonal=diagonal,
+        eig=eig,
         eigh=eigh,
+        eigvals=eigvals,
         eigvalsh=eigvalsh,
         inv=inv,
         matmul=matmul,
@@ -7600,6 +7682,7 @@ array_api = _ArrayNamespace(
     matrix_transpose=matrix_transpose,
     swapaxes=swapaxes,
     moveaxis=moveaxis,
+    broadcast_shapes=broadcast_shapes,
     broadcast_to=broadcast_to,
     broadcast_arrays=broadcast_arrays,
     flip=flip,

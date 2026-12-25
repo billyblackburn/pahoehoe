@@ -13,6 +13,7 @@ SVGS = (
     ROOT / "docs/assets/hero.svg",
     ROOT / "docs/assets/architecture.svg",
     ROOT / "docs/assets/roadmap.svg",
+    ROOT / "docs/assets/social-preview.svg",
 )
 MD_FILES = (
     ROOT / "README.md",
@@ -70,13 +71,14 @@ def check_roadmap_counts(svg_texts: dict[Path, str], errors: list[str]) -> None:
 
 
 def check_array_api_baseline(svg_texts: dict[Path, str], errors: list[str]) -> None:
-    baseline = "1278"
+    baseline = "1496"
     targets = (
         ROOT / "README.md",
         ROOT / "docs/standards/README.md",
         ROOT / "docs/assets/hero.svg",
         ROOT / "docs/assets/architecture.svg",
         ROOT / "docs/assets/roadmap.svg",
+        ROOT / "docs/assets/social-preview.svg",
     )
     for path in targets:
         text = svg_texts[path] if path in svg_texts else path.read_text(encoding="utf-8")

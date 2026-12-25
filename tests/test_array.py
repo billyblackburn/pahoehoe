@@ -1,4 +1,4 @@
-"""Numerical parity tests for pahoe.Array, Array API 2023.12, and subgroup ML primitives."""
+"""Numerical parity tests for pahoe.Array, Array API 2025.12, and subgroup ML primitives."""
 
 from __future__ import annotations
 
@@ -293,7 +293,7 @@ def test_int32_bool_dtypes_creation_and_casts(dev):
     assert ar.to_numpy().tolist() == [0, 1, 2, 3, 4]
 
     # Namespace exposes typed dtypes
-    xp = ai.__array_namespace__("2023.12")
+    xp = ai.__array_namespace__("2025.12")
     assert xp.int32 == np.dtype(np.int32) and xp.bool == np.dtype(np.bool_)
     assert xp.float32 == np.dtype(np.float32)
 
@@ -446,8 +446,8 @@ def test_cross_entropy_style_int_labels_and_bool_mask(dev):
 
 def test_array_api_namespace_and_custom_kernel_interop(dev):
     x = pahoe.asarray([1.0, 2.0, 3.0, 4.0], device=dev)
-    xp = x.__array_namespace__("2023.12")
-    assert xp.__array_api_version__ == "2023.12"
+    xp = x.__array_namespace__("2025.12")
+    assert xp.__array_api_version__ == "2025.12"
     y = xp.sqrt(xp.square(x) + 5.0)
     np.testing.assert_allclose(y.to_numpy(), np.sqrt(np.array([1, 2, 3, 4], np.float32) ** 2 + 5.0), rtol=1e-5)
 
@@ -841,9 +841,9 @@ def test_numpy_array_function_dispatch(dev):
         np.sum(m1, out=np.empty((), dtype=np.float32))
 
 
-def test_array_api_2023_12_completeness(dev):
+def test_array_api_2025_12_completeness(dev):
     x = pahoe.asarray([[1.0, 2.0], [3.0, 4.0]], device=dev)
-    xp = x.__array_namespace__("2023.12")
+    xp = x.__array_namespace__("2025.12")
     assert math.isclose(xp.pi, math.pi)
     assert math.isclose(xp.e, math.e)
     assert math.isinf(xp.inf) and math.isnan(xp.nan) and xp.newaxis is None
@@ -863,11 +863,17 @@ def test_array_api_2023_12_completeness(dev):
     np.testing.assert_allclose(xp.vecdot(x, x).to_numpy(), np.sum(x.to_numpy() ** 2, axis=-1))
     assert int(xp.argmin(x).to_numpy()) == 0
     assert int(xp.count_nonzero(x > 2.0).to_numpy()) == 2
+    assert xp.broadcast_shapes((2, 1), (3,)) == (2, 3)
+    assert isinstance(xp.broadcast_arrays(x, x), tuple)
+    assert isinstance(xp.meshgrid(x[0], x[1]), tuple)
+    eig = xp.linalg.eig(x)
+    assert eig.eigenvalues.dtype == xp.complex64 and eig.eigenvectors.shape == (2, 2)
+    assert xp.linalg.eigvals(x).shape == (2,)
 
 
 def test_array_api_namespace_info(dev):
     x = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
-    xp = x.__array_namespace__("2023.12")
+    xp = x.__array_namespace__("2025.12")
 
     # Module-like, hashable namespace with a stable name for ecosystem dispatch.
     assert isinstance(xp, types.ModuleType)
@@ -875,7 +881,11 @@ def test_array_api_namespace_info(dev):
     assert isinstance(hash(xp), int)
 
     info = xp.__array_namespace_info__()
-    assert info.capabilities() == {"boolean indexing": True, "data-dependent shapes": True}
+    assert info.capabilities() == {
+        "boolean indexing": True,
+        "data-dependent shapes": True,
+        "max dimensions": None,
+    }
     assert isinstance(info.default_device(), pahoe.Device)
     assert info.default_dtypes(device=dev) == {
         "real floating": xp.float32,
@@ -907,7 +917,7 @@ def test_array_api_namespace_info(dev):
     assert info.dtypes()["float32"] == xp.float32
 
     devices = info.devices()
-    assert isinstance(devices, list) and len(devices) >= 1
+    assert isinstance(devices, tuple) and len(devices) >= 1
     assert all(hasattr(d, "info") for d in devices)
     with pytest.raises(ValueError, match="Device handles"):
         info.dtypes(device="cpu")
@@ -915,7 +925,7 @@ def test_array_api_namespace_info(dev):
 
 def test_array_api_asarray_copy_semantics(dev):
     x = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
-    xp = x.__array_namespace__("2023.12")
+    xp = x.__array_namespace__("2025.12")
 
     assert xp.asarray(x) is x
     assert xp.asarray(x, copy=None) is x

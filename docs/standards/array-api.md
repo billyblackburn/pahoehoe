@@ -1,17 +1,21 @@
-# Array API 2023.12 conformance
+# Array API 2025.12 conformance
 
 **Status: green baseline.** `pahoe.array_api` passes the official
 [`data-apis/array-api-tests`](https://github.com/data-apis/array-api-tests) suite for the
-Python Array API 2023.12 standard:
+Python Array API 2025.12 standard:
 
-- **Full suite:** `1278 passed, 0 failed, 58 skipped` at `max-examples=2` and `max-examples=10`.
-- **Target version:** `2023.12` (matches `pahoe.array_api.__array_api_version__`).
-- **Namespace:** `xp = x.__array_namespace__("2023.12")` (module-like, hashable, stable `__name__`).
+- **Full suite:** `1496 passed, 0 failed, 5 skipped` at `max-examples=2` and `max-examples=10`.
+- **Target version:** `2025.12` (matches `pahoe.array_api.__array_api_version__`).
+- **Namespace:** `xp = x.__array_namespace__("2025.12")` (module-like, hashable, stable `__name__`).
+  Older API version strings (`2022.12`–`2024.12`) are still accepted for callers, while the
+  namespace exposes 2025.12 return-type semantics (for example, tuples from `meshgrid`,
+  `broadcast_arrays`, and `devices()`).
 - **Backend:** the same `pahoe.Array`, Vulkan/Slang runtime, and C11 buffer model used by the
   NumPy NEP-13/NEP-18 bridge.
 
-Keep 2023.12 as the green baseline before considering `2024.12` / `2025.12`; mixing new-spec
-features with existing gaps makes triage noisy.
+The 2023.12 baseline was extended through the exact 2024.12 and 2025.12 deltas in this same
+namespace and runtime rather than a fork. Mixing new-spec behavior with old-spec test expectations
+makes triage noisy, so the advertised version and the suite version move together.
 
 ## Reproduce
 
@@ -34,33 +38,39 @@ The runner needs no runtime dependency changes to `pahoehoe`; `hypothesis`, `ndi
 ### CI
 
 The opt-in [`.github/workflows/array-api.yml`](../../.github/workflows/array-api.yml) workflow
-runs the official 2023.12 suite on Mesa Lavapipe + VVL for both `x86_64` and `aarch64`. It runs
+runs the official 2025.12 suite on Mesa Lavapipe + VVL for both `x86_64` and `aarch64`. It runs
 weekly (Monday) and can be dispatched manually from **Actions → Array API Conformance → Run
 workflow**, with an optional `max_examples` input (default `2`).
 
 ## Coverage summary
 
-- **Namespace and introspection:** full 2023.12 function set, `__array_namespace_info__()`
-  capabilities/defaults/dtypes/devices, `linalg` and `fft` extension namespaces,
-  `finfo`/`iinfo`, `isdtype`, `can_cast`, `result_type` (including Python/NumPy scalars).
+- **Namespace and introspection:** full 2025.12 function set, `__array_namespace_info__()`
+  capabilities (`boolean indexing`, `data-dependent shapes`, `max dimensions: None`),
+  defaults/dtypes/devices, `linalg` and `fft` extension namespaces (including `eig`/`eigvals`),
+  `broadcast_shapes`, tuple returns for `meshgrid`/`broadcast_arrays`/`devices()`,
+  `finfo`/`iinfo`, `isdtype`, `can_cast`, `result_type` (weak Python/NumPy scalar promotion).
 - **Dtypes:** `bool`, all eight standard integer dtypes (`int8`, `int16`, `int32`, `int64`,
   `uint8`, `uint16`, `uint32`, `uint64`), `float32`, `float64`, `complex64`, `complex128`.
   Namespace `dtypes()` reports all eight integers; `int32` remains the default integer/indexing
   dtype. NumPy integer arrays and scalars preserve their native integer dtype through
   `asarray`/`_cast`.
-- **Operators and elementwise functions:** Array API 2023.12 promotion rules (including
+- **Operators and elementwise functions:** Array API 2025.12 promotion rules (including
   signed/unsigned widening and mixed-sign rules), Python-scalar weak promotion with
   float/complex scalar kind upgrades, comparisons, bitwise/shift ops, unary/binary functions,
-  complex arithmetic/conjugation/predicates, and IEEE float64 `sqrt`/division edge fixes.
+  complex arithmetic/conjugation/predicates, and IEEE `floor_divide`/`remainder` signed-zero
+  and infinity edge fixes for float32/float64 plus float64 `sqrt`/division edge fixes.
 - **Reductions, scans, and ordering:** reductions, cumulative ops (including `include_initial`
   and accumulation dtypes), sorting/argsort (stable descending tie order preserved via an
   order-reversing key), searching, unique/set functions, quantiles, `where`/`select`, and
   indexing/scatter helpers.
-- **Shape/manipulation/linalg:** slicing, fancy/boolean getitem and basic setitem, >4D
-  broadcast/shape ops, `meshgrid`, `tile`/`repeat`/`roll`/`concat`, `matmul`, `vecdot`
-  (including complex-first-argument conjugation), `trace`, `outer`, and linalg helpers, plus
-  array-valued `rtol` broadcasts in `pinv`/`matrix_rank`.
-- **DLPack/FFT:** 2023.12 DLPack protocol tests and `xp.fft` extension tests pass; DLPack keeps
+- **Shape/manipulation/linalg:** slicing, fancy/boolean getitem and basic setitem (including
+  host-staged mixed advanced indexing with tuples of `Array`/NumPy/list indices), >4D
+  broadcast/shape ops, `broadcast_shapes`, tuple-returning `meshgrid`/`broadcast_arrays`,
+  `tile`/`repeat`/`roll`/`concat`, `matmul`, `vecdot` (including complex-first-argument
+  conjugation), `trace`, `outer`, `eig`/`eigvals` (complex64 for float32/complex64 inputs and
+  complex128 for float64/complex128 inputs), and linalg helpers, plus array-valued `rtol`
+  broadcasts in `pinv`/`matrix_rank`.
+- **DLPack/FFT:** 2025.12 DLPack protocol tests and `xp.fft` extension tests pass; DLPack keeps
   CPU-staged default behavior and advertises Vulkan GPU sharing only when native support is
   present.
 - **SciPy 2.0 default dispatch (`scipy==2.0.0rc1`, NumPy `2.5.5`, Python `3.12.16`, `SCIPY_ARRAY_API` unset):**
@@ -81,13 +91,16 @@ These paths keep conformance green today and are candidates for native GPU kerne
 - **Complex transcendentals and `pow`:** complex64/128 transcendental unary functions and power
   use NumPy's IEEE complex paths.
 - **>4D shape ops and basic slice assignment:** host-staged for conformance.
+- **General eigensolver (`linalg.eig` / `linalg.eigvals`):** host-staged through NumPy per
+  matrix (batched), then copied back to the input device as complex64/complex128.
 
 ## Remaining work
 
-- Consider native GPU kernels for non-`int32` integer widths, complex transcendentals, >4D
-  host fallback paths, and basic slice assignment (performance work after conformance).
-- Once 2023.12 stays green across deeper example counts, evaluate moving to `2024.12` /
-  `2025.12`.
+- Consider native GPU kernels for non-`int32` integer widths, complex transcendentals,
+  `eig`/`eigvals`, >4D host fallback paths, and basic slice assignment (performance work after
+  conformance).
+- Keep 2025.12 green at deeper example counts and in the opt-in Lavapipe + VVL CI workflow;
+  future Array API revisions can follow the same delta approach.
 
 <details>
 <summary>Baseline history &amp; completed fix checklist (archived)</summary>
@@ -109,6 +122,8 @@ These paths keep conformance green today and are candidates for native GPU kerne
 | Batch 5 | `test_array_object.py`, `test_data_type_functions.py`, `test_signatures.py` (max-examples=2) | **224 passed, 4 failed, 11 skipped** |
 | Special cases | `test_special_cases.py` (max-examples=1) | **472 passed, 0 failed** |
 | After native integer dtypes (host-staged) | all `array_api_tests/` modules (max-examples=2 and 10) | **1278 passed, 0 failed, 58 skipped** |
+| After Array API 2024.12 delta | all `array_api_tests/` modules (max-examples=2) | **1483 passed, 0 failed, 14 skipped** |
+| After Array API 2025.12 delta | all `array_api_tests/` modules (max-examples=2 and 10) | **1496 passed, 0 failed, 5 skipped** |
 
 ### Completed conformance fixes
 
@@ -116,17 +131,22 @@ These paths keep conformance green today and are candidates for native GPU kerne
   `matmul`, `matrix_norm`, `matrix_power`, `matrix_rank`, `matrix_transpose`, `outer`, `pinv`,
   `qr`, `slogdet`, `solve`, `svd`, `svdvals`, `tensordot`, `trace`, `vecdot`, `vector_norm`) and
   `xp.fft` extensions; added `tensordot` and `Array.to_device` / `__complex__` / `__index__`.
-- Added namespace info (`default_device`, list-valued `devices()`, boolean indexing capability)
-  and signature fixes (`reshape(copy=)`, `astype(device=)`, `from_dlpack(copy=)`,
+- Added namespace info (`default_device`, `devices()`, boolean indexing capability; 2025.12
+  now returns a tuple) and signature fixes (`reshape(copy=)`, `astype(device=)`, `from_dlpack(copy=)`,
   `linspace(endpoint=)`); `finfo()` returns Python float scalar fields.
-- `arange()` defaults to `int32` for all-integer arguments; `broadcast_arrays` returns a list;
-  `nonzero` rejects 0-D input; basic slice/tuple/Ellipsis `__setitem__` is supported.
+- `arange()` defaults to `int32` for all-integer arguments; `broadcast_arrays` returned a list
+  in 2023.12 (tuple in 2025.12); `nonzero` rejects 0-D input; basic slice/tuple/Ellipsis
+  `__setitem__` is supported.
 - Complex64/128: component predicates, `abs`, `eye`, `tril`/`triu`, `tile`, `repeat`, slicing,
   `roll`/FFT shifts, `concat` (including `axis=None`), equality/arithmetic, transcendentals,
   special-value masks, complex `pow`, `sum`, `pinv`, and `fftfreq`/`rfftfreq` dtype kwargs.
 - Linalg fixes: namespace recursion, `cross` broadcasting, `vecdot` conjugation and invalid-shape
   checks, `tensordot` empty/int32 handling, stable descending `argsort` tie order, `pinv` /
   `matrix_rank` array `rtol` broadcasts.
+- Array API 2024.12/2025.12 deltas: float32/float64 `floor_divide`/`remainder` signed-zero and
+  infinity edge fixes, host-staged mixed advanced indexing, `broadcast_shapes`, `eig`/`eigvals`,
+  `meshgrid`/`broadcast_arrays`/`devices()` tuple returns, `max dimensions` capability, and weak
+  Python-scalar `result_type` promotion.
 - Integer dtype surface: all eight standard integer dtypes exposed and stored natively,
   promotion/scalar rules, `iinfo`, scalar conversions, and host-staged fallbacks for
   non-`int32` widths across elementwise ops, reductions/scans, cumulative ops, sorting/searching/

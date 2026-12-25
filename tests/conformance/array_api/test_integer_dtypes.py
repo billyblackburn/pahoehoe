@@ -1,4 +1,4 @@
-"""Array API 2023.12 coverage for all standard integer dtypes."""
+"""Array API 2025.12 coverage for all standard integer dtypes."""
 
 from __future__ import annotations
 

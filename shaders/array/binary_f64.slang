@@ -48,10 +48,38 @@ void store_f64(RWByteAddressBuffer b, uint idx, double v) {
     b.Store2(idx * 8u, uint2(uint(bits), uint(bits >> 32u)));
 }
 
+static double _signed_zero64(bool neg) {
+    return bit_cast<double>(neg ? 0x8000000000000000ULL : 0ULL);
+}
+
+static double f64_floor_div(double a, double b) {
+    if (isnan(a) || isnan(b) || (isinf(a) && isinf(b)) || (a == 0.0lf && b == 0.0lf)) {
+        return _qnan64();
+    }
+    uint64_t au = bit_cast<uint64_t>(a);
+    uint64_t bu = bit_cast<uint64_t>(b);
+    bool neg = ((au ^ bu) & 0x8000000000000000ULL) != 0ULL;
+    if (isinf(b)) return _signed_zero64(neg);
+    if (isinf(a) || b == 0.0lf) {
+        return bit_cast<double>((neg ? 0x8000000000000000ULL : 0ULL) | 0x7FF0000000000000ULL);
+    }
+    if (a == 0.0lf) return _signed_zero64(neg);
+    double q = floor(a / b);
+    if (q == 0.0lf) return _signed_zero64(neg);
+    return q;
+}
+
 double f64_remainder(double a, double b) {
     if (isnan(a) || isnan(b) || b == 0.0lf || isinf(a)) return _qnan64();
+    if (isinf(b)) {
+        if (a == 0.0lf) return _signed_zero64((bit_cast<uint64_t>(b) & 0x8000000000000000ULL) != 0ULL);
+        bool opposite = ((bit_cast<uint64_t>(a) ^ bit_cast<uint64_t>(b)) & 0x8000000000000000ULL) != 0ULL;
+        return opposite ? b : a;
+    }
+    if (a == 0.0lf) return _signed_zero64((bit_cast<uint64_t>(b) & 0x8000000000000000ULL) != 0ULL);
     double r = fmod(a, b);
-    if (r != 0.0lf && ((r < 0.0lf) != (b < 0.0lf))) r += b;
+    if (r == 0.0lf) return _signed_zero64((bit_cast<uint64_t>(b) & 0x8000000000000000ULL) != 0ULL);
+    if ((r < 0.0lf) != (b < 0.0lf)) r += b;
     return r;
 }
 
@@ -396,7 +424,7 @@ void binary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 4u) r = f64_pow(a, b);
     else if (op == 5u) r = (isnan(a) || isnan(b)) ? _qnan64() : max(a, b);
     else if (op == 6u) r = (isnan(a) || isnan(b)) ? _qnan64() : min(a, b);
-    else if (op == 13u) r = floor(a / b);
+    else if (op == 13u) r = f64_floor_div(a, b);
     else if (op == 14u) r = f64_remainder(a, b);
     else if (op == 15u) r = f64_fmod(a, b);
     else if (op == 16u) r = f64_atan2(a, b);

@@ -45,10 +45,34 @@ float f_logaddexp(float a, float b) {
     return hi + ((u == 1.0f) ? e : log(u) * (e / (u - 1.0f)));
 }
 
+float f_signed_zero_f32(float x) {
+    return asfloat(asuint(x) & 0x80000000u);
+}
+
+float f_floor_div(float a, float b) {
+    if (isnan(a) || isnan(b) || (isinf(a) && isinf(b)) || (a == 0.0f && b == 0.0f)) {
+        return asfloat(0x7FC00000u);
+    }
+    bool neg = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+    if (isinf(b)) return asfloat(neg ? 0x80000000u : 0x00000000u);
+    if (isinf(a) || b == 0.0f) return asfloat((neg ? 0x80000000u : 0x00000000u) | 0x7F800000u);
+    if (a == 0.0f) return asfloat(neg ? 0x80000000u : 0x00000000u);
+    float q = floor(a / b);
+    if (q == 0.0f) return asfloat(neg ? 0x80000000u : 0x00000000u);
+    return q;
+}
+
 float f_remainder(float a, float b) {
     if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
+    if (isinf(b)) {
+        if (a == 0.0f) return f_signed_zero_f32(b);
+        bool opposite = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+        return opposite ? b : a;
+    }
+    if (a == 0.0f) return f_signed_zero_f32(b);
     float r = fmod(a, b);
-    if (r != 0.0f && ((r < 0.0f) != (b < 0.0f))) r += b;
+    if (r == 0.0f) return f_signed_zero_f32(b);
+    if ((r < 0.0f) != (b < 0.0f)) r += b;
     return r;
 }
 
@@ -114,7 +138,7 @@ struct Copysign : IBinaryOp  { static float apply(float a, float b) { return f_c
 struct Fmax : IBinaryOp      { static float apply(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); } }
 struct Fmin : IBinaryOp      { static float apply(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : min(a, b)); } }
 struct LogAddExp : IBinaryOp { static float apply(float a, float b) { return f_logaddexp(a, b); } }
-struct FloorDiv : IBinaryOp  { static float apply(float a, float b) { return floor(a / b); } }
+struct FloorDiv : IBinaryOp  { static float apply(float a, float b) { return f_floor_div(a, b); } }
 struct Remainder : IBinaryOp { static float apply(float a, float b) { return f_remainder(a, b); } }
 struct Fmod : IBinaryOp      { static float apply(float a, float b) { return f_fmod(a, b); } }
 struct NextAfter : IBinaryOp { static float apply(float a, float b) { return f_nextafter(a, b); } }

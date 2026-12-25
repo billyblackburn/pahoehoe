@@ -1,4 +1,4 @@
-"""pahoehoe (import pahoe) — Slang-first Vulkan compute runtime, Array API 2023.12 & live editor."""
+"""pahoehoe (import pahoe) — Slang-first Vulkan compute runtime, Array API 2025.12 & live editor."""
 
 from __future__ import annotations
 

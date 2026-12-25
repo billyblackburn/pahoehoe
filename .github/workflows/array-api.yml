@@ -9,15 +9,15 @@ on:
         default: "2"
         type: string
   schedule:
-    # Weekly Monday run so the 2023.12 baseline cannot silently drift.
+    # Weekly Monday run so the 2025.12 baseline cannot silently drift.
     - cron: "17 6 * * 1"
 
 permissions:
   contents: read
 
 jobs:
-  array-api-2023-12-lavapipe:
-    name: Array API 2023.12 (Lavapipe + VVL, ${{ matrix.arch }})
+  array-api-2025-12-lavapipe:
+    name: Array API 2025.12 (Lavapipe + VVL, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +46,7 @@ jobs:
           pixi run build
           pixi run install-editable
 
-      - name: Run official Array API 2023.12 suite
+      - name: Run official Array API 2025.12 suite
         env:
           ARRAY_API_MAX_EXAMPLES: ${{ github.event.inputs.max_examples || '2' }}
         run: |
@@ -63,7 +63,7 @@ jobs:
             export PAHOE_REQUIRE_VULKAN=1
             export VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
             export PYTHON="$(command -v python)"
-            export ARRAY_API_TESTS_VERSION=2023.12
+            export ARRAY_API_TESTS_VERSION=2025.12
             bash scripts/run_array_api_tests.sh array_api_tests \
               --max-examples="$ARRAY_API_MAX_EXAMPLES" --disable-deadline -q
           '

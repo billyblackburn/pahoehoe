@@ -6,7 +6,7 @@
 
 ## Per-surface docs
 
-- [`array-api.md`](array-api.md) — Python Array API 2023.12 namespace, baseline, gap checklist.
+- [`array-api.md`](array-api.md) — Python Array API 2025.12 namespace, baseline, gap checklist.
 - [`dlpack.md`](dlpack.md) — DLPack protocol (CPU-staged default + zero-copy `kDLVulkan` via vendored `vkshare`).
 - [`arrow-c-data.md`](arrow-c-data.md) — Arrow C Data Interface / `pahoe.arrow` notes.
 - [`numpy-protocol.md`](numpy-protocol.md) — NEP-13 / NEP-18 NumPy compatibility layer.
@@ -15,11 +15,13 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 ## Conformance surfaces (4)
 
-- **Array API 2023.12** — [`pahoe.array_api`](../../python/pahoe/array.py),
+- **Array API 2025.12** — [`pahoe.array_api`](../../python/pahoe/array.py),
   [`docs/standards/array-api.md`](array-api.md), [`tests/conformance/array_api/`](../../tests/conformance/array_api/).
-  **1278 passed / 0 failed / 58 skipped** (at `max-examples=2` and `10`; `2475e2d` added all 8
-  integer dtypes). Non-`int32` integer widths, complex transcendentals/`pow`, and >4D/slice
-  assignment use host-staged fallbacks.
+  **1496 passed / 0 failed / 5 skipped** (at `max-examples=2` and `10`; 2024.12 added mixed
+  advanced indexing and IEEE `floor_divide`/`remainder` edge fixes; 2025.12 added
+  `broadcast_shapes`, `eig`/`eigvals`, tuple returns, and the `max dimensions` capability).
+  Non-`int32` integer widths, complex transcendentals/`pow`, general `eig`/`eigvals`, and
+  >4D/slice assignment use host-staged fallbacks.
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
   zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,
@@ -58,8 +60,8 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 ## Roadmap TODOs
 
 ### P0 — Conformance Surfaces
-- [x] **Array API 2023.12:** Fix the 4 remaining `int64` signature-cascade failures (`2475e2d` — full suite now 1278 passed / 0 failed / 58 skipped; `tests/conformance/array_api/`).
-- [ ] **Array API 2023.12:** Audit host-staged fallbacks (complex math, >4D / slice assignment) and keep honest docs (`docs/standards/array-api.md`).
+- [x] **Array API 2025.12:** Pass full official suite (`1496 passed / 0 failed / 5 skipped` at `max-examples=2` and `10`; `tests/conformance/array_api/`).
+- [ ] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment) and keep honest docs (`docs/standards/array-api.md`).
 - [x] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkshare` commit `ea65d43`).
 - [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, 62 passed / 1 skipped).
 - [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`).
@@ -71,5 +73,5 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - [ ] **Scientific I/O & geo:** Keep scientific I/O & geo plugin scripts CI-tested without adding core runtime promises (`examples/plugins/*`, `arrow/geo.py`).
 
 ### P2 — Core & Reference Apps
-- [ ] **Native `pahoe` extensions:** Keep `linalg` / `fft` namespace exports synced with Array API 2023.12 updates (`sparse`/`spatial`/`random`/`ndimage` native).
+- [ ] **Native `pahoe` extensions:** Keep `linalg` / `fft` namespace exports synced with Array API 2025.12 updates (`sparse`/`spatial`/`random`/`ndimage` native).
 - [ ] **Domain / reference apps:** Keep reference workloads lean — no competing domain runtimes; `gguf`/`safetensors` stay I/O + kernels only (`apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py`).

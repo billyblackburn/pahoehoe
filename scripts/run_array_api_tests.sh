@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Run the official Python Array API conformance suite against pahoe.array_api.
 # Usage: scripts/run_array_api_tests.sh [pytest args...]
-# Env: PYTHON=python, ARRAY_API_TESTS_VERSION=2023.12, ARRAY_API_TESTS_DIR=..., ARRAY_API_TESTS_DEPS=...
+# Env: PYTHON=python, ARRAY_API_TESTS_VERSION=2025.12, ARRAY_API_TESTS_DIR=..., ARRAY_API_TESTS_DEPS=...
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${PYTHON:-python}"
 TESTS_DIR="${ARRAY_API_TESTS_DIR:-/tmp/pahoe-array-api-tests}"
 DEPS_DIR="${ARRAY_API_TESTS_DEPS:-/tmp/pahoe-array-api-deps}"
-VERSION="${ARRAY_API_TESTS_VERSION:-2023.12}"
+VERSION="${ARRAY_API_TESTS_VERSION:-2025.12}"
 
 if [ ! -d "$TESTS_DIR/.git" ]; then
   git clone --depth 1 https://github.com/data-apis/array-api-tests.git "$TESTS_DIR"

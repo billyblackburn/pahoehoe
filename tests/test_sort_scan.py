@@ -1,5 +1,5 @@
 """Parity tests for GPU prefix scans, sort/select, searchsorted, unique, quantiles,
-bincount/histogram/rankdata, NEP-18 dispatch, and Array API 2023.12 additions."""
+bincount/histogram/rankdata, NEP-18 dispatch, and Array API 2025.12 additions."""
 
 from __future__ import annotations
 
@@ -1132,7 +1132,7 @@ def test_array_api_namespace_sort_scan(dev):
     rng = np.random.default_rng(312)
     x_np = rng.normal(size=(3, 5)).astype(np.float32)
     x = pahoe.asarray(x_np, device=dev)
-    xp = x.__array_namespace__("2023.12")
+    xp = x.__array_namespace__("2025.12")
     np.testing.assert_allclose(xp.cumulative_sum(x, axis=1).to_numpy(), np.cumulative_sum(x_np, axis=1))
     np.testing.assert_allclose(xp.cumulative_prod(x[:, :3], axis=1).to_numpy(), np.cumprod(x_np[:, :3], axis=1, dtype=np.float32), rtol=2e-3, atol=2e-3)
     np.testing.assert_allclose(xp.sort(x, axis=1).to_numpy(), np.sort(x_np, axis=1))

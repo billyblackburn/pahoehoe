@@ -1,6 +1,6 @@
 # NumPy protocol compatibility surface (NEP-13 / NEP-18)
 
-**Status:** implemented on `pahoe.Array` as a compatibility layer over the same Vulkan + Slang kernel runtime (`__array_ufunc__` / `__array_function__`), kept separate from the strict Array API 2023.12 namespace.
+**Status:** implemented on `pahoe.Array` as a compatibility layer over the same Vulkan + Slang kernel runtime (`__array_ufunc__` / `__array_function__`), kept separate from the strict Array API 2025.12 namespace.
 
 ## Entry points & contract
 

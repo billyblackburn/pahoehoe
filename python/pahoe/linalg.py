@@ -2,7 +2,7 @@
 
 Provides NumPy/SciPy-compatible ``solve_triangular``, ``cholesky`` / ``cho_factor`` /
 ``cho_solve``, ``lu_factor`` / ``lu_solve``, ``solve``, ``inv``, ``det``, ``slogdet``,
-``qr``, ``eigh`` / ``eigvalsh``, ``svd`` / ``svdvals``, ``pinv``, ``lstsq``,
+``qr``, ``eig`` / ``eigvals``, ``eigh`` / ``eigvalsh``, ``svd`` / ``svdvals``, ``pinv``, ``lstsq``,
 ``matrix_rank``, ``cond``, ``norm`` / ``vector_norm`` / ``matrix_norm``, and ``multi_dot``.
 
 Zero required dependencies beyond NumPy.
@@ -70,6 +70,7 @@ from .runtime import Device
 SlogdetResult = collections.namedtuple("SlogdetResult", ["sign", "logabsdet"])
 QRResult = collections.namedtuple("QRResult", ["Q", "R"])
 EighResult = collections.namedtuple("EighResult", ["eigenvalues", "eigenvectors"])
+EigResult = collections.namedtuple("EigResult", ["eigenvalues", "eigenvectors"])
 SVDResult = collections.namedtuple("SVDResult", ["U", "S", "Vh"])
 
 
@@ -654,6 +655,50 @@ def eigvalsh(a: Any, UPLO: str = "L", *, device: Optional[Device] = None) -> Arr
     return w.reshape(batch_shape + (N,))
 
 
+def _eig_input(a: Any, device: Optional[Device], op: str) -> Tuple[Array, np.dtype, Device]:
+    dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
+    arr = _as_gpu(a, device=dev)
+    if arr.dtype in (np.dtype(np.float64), np.dtype(np.complex128)):
+        _require_float64(dev, f"{op} complex128")
+        out_dt = np.dtype(np.complex128)
+    elif arr.dtype in (np.dtype(np.float32), np.dtype(np.complex64)):
+        out_dt = np.dtype(np.complex64)
+    elif arr.dtype in (np.dtype(np.int32), np.dtype(np.bool_)) or _is_host_int_dtype(arr.dtype):
+        arr = arr.astype(np.float32)
+        out_dt = np.dtype(np.complex64)
+    else:
+        raise NotImplementedError(f"{op} is not implemented for dtype {arr.dtype}")
+    if arr.ndim < 2:
+        raise ValueError(f"{op} requires at least 2D input (got shape {arr.shape})")
+    if arr.shape[-1] != arr.shape[-2]:
+        raise ValueError(f"{op} requires square (..., N, N) input (got {arr.shape})")
+    return arr, out_dt, dev
+
+
+def eig(a: Any, *, device: Optional[Device] = None) -> EigResult:
+    """Compute eigenvalues and right eigenvectors of a real/complex matrix stack."""
+    arr, out_dt, dev = _eig_input(a, device, "eig")
+    x_np = arr.to_numpy()
+    batch_shape = x_np.shape[:-2]
+    n = x_np.shape[-1]
+    out_w = np.empty(batch_shape + (n,), dtype=out_dt)
+    out_v = np.empty(batch_shape + (n, n), dtype=out_dt)
+    if n > 0:
+        for idx in np.ndindex(batch_shape):
+            w, v = np.linalg.eig(x_np[idx])
+            out_w[idx] = np.asarray(w, dtype=out_dt)
+            out_v[idx] = np.asarray(v, dtype=out_dt)
+    return EigResult(
+        asarray(out_w, dtype=out_dt, device=dev),
+        asarray(out_v, dtype=out_dt, device=dev),
+    )
+
+
+def eigvals(a: Any, *, device: Optional[Device] = None) -> Array:
+    """Compute eigenvalues of a real/complex matrix stack."""
+    return eig(a, device=device).eigenvalues
+
+
 # ---------------------------------------------------------------------------
 # One-sided Jacobi SVD, pinv, lstsq, matrix_rank, cond
 # ---------------------------------------------------------------------------
@@ -1151,6 +1196,7 @@ def multi_dot(arrays: Sequence[Any], *, device: Optional[Device] = None) -> Arra
 
 
 __all__ = [
+    "EigResult",
     "EighResult",
     "QRResult",
     "SVDResult",
@@ -1160,7 +1206,9 @@ __all__ = [
     "cholesky",
     "cond",
     "det",
+    "eig",
     "eigh",
+    "eigvals",
     "eigvalsh",
     "inv",
     "lstsq",

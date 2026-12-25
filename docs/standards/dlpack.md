@@ -2,12 +2,12 @@
 
 **Status:** Both layers are implemented, tested, and VVL-clean on RADV and Mesa Lavapipe:
 
-1. **CPU-staged default** (`__dlpack_device__()` → `(1, 0)`) so NumPy, SciPy, and Array API 2023.12 consumers keep working out of the box.
+1. **CPU-staged default** (`__dlpack_device__()` → `(1, 0)`) so NumPy, SciPy, and Array API 2025.12 consumers keep working out of the box.
 2. **Zero-copy Vulkan GPU sharing** (`kDLVulkan = 7`) powered by vendored [`vkshare`](../../csrc/third_party/vkshare/) compiled directly into `libpahoe.so` (zero extra Python or shared-library dependencies; `libpahoe.so` links only `libvulkan.so.1` and `libc.so.6`).
 
 ## Default CPU-staged contract
 
-- `Array.__dlpack_device__()` → `(1, 0)` (`kDLCPU`, device 0). Default `__dlpack__()` stays honest so NumPy (`np.from_dlpack(x)`) and the Array API 2023.12 suite (`1278 passed / 0 failed / 58 skipped`) work seamlessly.
+- `Array.__dlpack_device__()` → `(1, 0)` (`kDLCPU`, device 0). Default `__dlpack__()` stays honest so NumPy (`np.from_dlpack(x)`) and the Array API 2025.12 suite (`1496 passed / 0 failed / 5 skipped`) work seamlessly.
 - `Array.__dlpack__(*, stream=None, max_version=None, dl_device=None, copy=None)`:
   - `dl_device=None` or `(1, 0)`: returns a standard CPU DLPack capsule from a contiguous host copy.
   - `dl_device=(7, dev_idx)`: routes to `pahoe.dlpack.export_vulkan_dlpack()` when `dev_idx == array.device.index` and external memory is supported; otherwise raises `BufferError`.

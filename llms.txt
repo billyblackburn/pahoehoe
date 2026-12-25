@@ -108,10 +108,10 @@ dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> fl
 ## Core API Surface
 - `pahoe.Device(index=0)` — `.info()`, `.sync()`, `.trim_pool()`, `.buffer(shape, dtype)`, `.from_numpy(arr)`, `.load_slang(...)`, `.load_slang_source(...)`, `Device.count()`
 - `pahoe.compile_kernel(source, entry=None, device=None)` — cached in-process Slang compile + auto-grid `Kernel` + `.describe()`
-- `pahoe.Array` — Python Array API 2023.12 (`__array_namespace__`, `isdtype`, `astype`, `result_type`, `finfo`, `iinfo`) + DLPack (`__dlpack__`, `pahoe.from_dlpack`), `float32`/`int32`/`bool`
+- `pahoe.Array` — Python Array API 2025.12 (`__array_namespace__`, `isdtype`, `astype`, `result_type`, `broadcast_shapes`, `linalg.eig`/`eigvals`, `finfo`, `iinfo`) + DLPack (`__dlpack__`, `pahoe.from_dlpack`), `float32`/`int32`/`bool`
 - `pahoe.nn` — `softmax`, `log_softmax`, `rmsnorm`, `layernorm`, `fused_attention` (tiled online-softmax, zero NxM VRAM)
 - `pahoe.arrow` — Zero-copy Arrow C Data Interface GPU `Column`, Kleene 3-valued logic, `register_duckdb_udf`, `polars_expr`, `polars_batch_fn`, `points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`
-- `pahoe.linalg` — GPU batched dense linear algebra (`solve_triangular`, `cholesky`/`cho_factor`/`cho_solve`, `lu_factor`/`lu_solve`, `solve`, `inv`, `slogdet`/`det`, `qr`, `eigh`/`eigvalsh`, `svd`/`svdvals`, `pinv`, `lstsq`, `matrix_rank`, `cond`, `norm`, `multi_dot`, NEP-18 `np.linalg.*`)
+- `pahoe.linalg` — GPU batched dense linear algebra (`solve_triangular`, `cholesky`/`cho_factor`/`cho_solve`, `lu_factor`/`lu_solve`, `solve`, `inv`, `slogdet`/`det`, `qr`, `eig`/`eigvals`, `eigh`/`eigvalsh`, `svd`/`svdvals`, `pinv`, `lstsq`, `matrix_rank`, `cond`, `norm`, `multi_dot`, NEP-18 `np.linalg.*`)
 - `pahoe.sparse` — GPU `CSRMatrix` (`from_coo`/`from_dense`/`from_scipy`, `SpMV`/`SpMM`, `transpose`, `as_linear_operator`) and Krylov solvers (`cg`, `bicgstab`, `gmres`, `eigsh`)
 - `pahoe.spatial` — GPU tiled `cdist`/`pdist`/`squareform`, `vq`, chunked exact `knn`, `NearestNeighbors`, `KMeans`, `pairwise_distances(_argmin_min)`
 - `pahoe.random` — Counter-based Philox4x32-10 GPU RNG (`pahoe.default_rng`), distributions, `dropout`, `bootstrap`, `permutation_test`
