@@ -1,8 +1,8 @@
 # Standards, Architecture Status & Roadmap
 
-`pahoehoe` has **one horizontal core, four conformance surfaces, and lazy vertical adapters** — not separate repos. Every bridge shares one `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime with `numpy` as the only required dependency.
+`pahoehoe` has **one horizontal core, four conformance surfaces, and lazy vertical adapters** — not separate repos. Every bridge shares one `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime with `numpy` as the only required dependency. **Each adapter uses only the surface(s) it needs — none requires all four.**
 
-![pahoehoe architecture](../assets/architecture.svg)
+![Three-layer pahoehoe architecture: optional lazy vertical adapters over four conformance surfaces (Array API, DLPack, Arrow C Data, NumPy NEP-13/18) and one Vulkan/Slang core runtime](../assets/architecture.svg)
 
 ## Per-surface docs
 
@@ -13,15 +13,20 @@
 
 Conformance tests live under `tests/conformance/`; see [`tests/conformance/README.md`](../../tests/conformance/README.md).
 
-## Where each vertical currently sits
+## Conformance surfaces (4)
 
-| Vertical | Where it lives | Status |
+| Surface | Where it lives | Status |
 | --- | --- | --- |
 | **Array API 2023.12** | `pahoe.array_api`, `docs/standards/array-api.md`, `tests/conformance/array_api/` | **1278 passed / 0 failed / 58 skipped** (at `max-examples=2` and `10`; `2475e2d` added all 8 integer dtypes). Non-`int32` integer widths, complex transcendentals/`pow`, and >4D/slice assignment use host-staged fallbacks. |
 | **DLPack** | `pahoe.dlpack`, `docs/standards/dlpack.md`, `tests/conformance/dlpack/` | CPU-staged default `(1, 0)` + zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`, external timeline semaphores). Tested on RADV + VVL and Lavapipe + VVL. |
 | **Arrow C Data** | `pahoe.arrow`, `docs/standards/arrow-c-data.md`, `tests/conformance/arrow/` | Implemented and tested (PyArrow/Polars/DuckDB/pandas/Geo) with focused capsule/Kleene/lifetime conformance tests in `tests/conformance/arrow/`. |
 | **NumPy NEP-13/18** | `pahoe.Array` ufunc/function tables, `docs/standards/numpy-protocol.md`, `tests/conformance/numpy_protocol/` | Working and tested compatibility layer with focused NEP-13/18 dispatch and residency conformance tests in `tests/conformance/numpy_protocol/`. |
-| **SciPy 2.0** | `scipy_bridge.py` + direct Array API dispatch | Ready for SciPy 2.0rc1 Array API path; solver/FFT bridges remain. Requires Python 3.12+/NumPy 2.0+ on the SciPy 2.0 side. |
+
+## Optional verticals & native extensions
+
+| Component | Where it lives | Status |
+| --- | --- | --- |
+| **SciPy 2.0** | `scipy_bridge.py` + direct Array API dispatch | Implemented (`scipy_bridge.py` + Array API dispatch); end-to-end SciPy 2.0rc1 verification pending (requires Python 3.12+ / NumPy 2.0+). |
 | **PyTorch / sklearn / features** | `torch_bridge.py`, `sklearn.py`, `features/` | Optional bridges on top of the same `Array`; PyTorch path is host-staged DLPack. |
 | **Dataframe / Arrow engines** | `arrow/interop.py`, `arrow/table.py` | Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis examples; already in the wider bridge lane, not conformance-critical. |
 | **Scientific I/O & geo** | `examples/plugins/*`, `arrow/geo.py` | Xarray/Zarr/HDF5/Dask/Rasterio/Pillow/scikit-image/soundfile/laspy/trimesh/py-pde/PyVista/GeoStack. Mostly example/CI-tested bridge scripts, not new runtime promises. |
