@@ -494,8 +494,10 @@ class Array:
         return handler(*args, **kwargs)
 
     def __dlpack_device__(self) -> Tuple[int, int]:
-        """Return DLPack `(device_type, device_id)` tuple (`kDLCPU = 1`, `0`)."""
-        return (1, 0)
+        """Return DLPack ``(device_type, device_id)`` tuple (`kDLCPU = 1`, `0`)."""
+        from .dlpack import dlpack_device
+
+        return dlpack_device(self)
 
     def __dlpack__(
         self,
@@ -506,21 +508,15 @@ class Array:
         copy: Optional[bool] = None,
     ):
         """Export a DLPack capsule (CPU-staged) for zero-boilerplate handoff to NumPy/PyTorch/JAX."""
-        if dl_device is not None and tuple(dl_device) != (1, 0):
-            raise BufferError(
-                f"pahoe.Array.__dlpack__ exports to CPU dl_device=(1, 0); got unsupported dl_device={dl_device!r}"
-            )
-        arr = np.ascontiguousarray(self.to_numpy())
-        kwargs: Dict[str, Any] = {}
-        if stream is not None:
-            kwargs["stream"] = stream
-        if max_version is not None:
-            kwargs["max_version"] = max_version
-        if dl_device is not None:
-            kwargs["dl_device"] = dl_device
-        if copy is not None:
-            kwargs["copy"] = copy
-        return arr.__dlpack__(**kwargs)
+        from .dlpack import export_dlpack
+
+        return export_dlpack(
+            self,
+            stream=stream,
+            max_version=max_version,
+            dl_device=dl_device,
+            copy=copy,
+        )
 
     def __len__(self) -> int:
         if self.ndim == 0:
@@ -877,15 +873,25 @@ def eye(
 def arange(
     start: float,
     stop: Optional[float] = None,
-    step: float = 1.0,
+    step: float = 1,
     *,
     dtype: Optional[object] = None,
     device: Optional[Device] = None,
 ) -> Array:
     if stop is None:
+        raw_args = (0, start, step)
         start, stop = 0.0, float(start)
+    else:
+        raw_args = (start, stop, step)
     n = builtins.max(0, int(math.ceil((float(stop) - float(start)) / float(step))))
-    sem = _normalize_dtype(dtype, default=float32)
+    if dtype is None:
+        all_int = builtins.all(
+            isinstance(v, (builtins.int, np.integer)) and not isinstance(v, (builtins.bool, np.bool_))
+            for v in raw_args
+        )
+        sem = int32 if all_int else float32
+    else:
+        sem = _normalize_dtype(dtype)
     if sem == bool_ or _is_complex_dtype(sem):
         raise NotImplementedError(f"arange is not implemented for dtype {sem}")
     dev = device or default_device()
@@ -3513,18 +3519,9 @@ def array_equal(a: Array, b: Array, equal_nan: builtins.bool = False) -> builtin
 
 def from_dlpack(x: Any, /, *, device: Optional[Device] = None, copy: Optional[builtins.bool] = None) -> Array:
     """Import any object implementing the Python DLPack protocol (`__dlpack__`) into a GPU `pahoe.Array`."""
-    if isinstance(x, Array):
-        if copy is True:
-            out = x.copy()
-        else:
-            out = x
-        if device is None or out.device is device:
-            return out
-        return asarray(out.to_numpy(), dtype=out.dtype, device=device)
-    arr = np.from_dlpack(x)
-    if copy is True:
-        arr = np.array(arr, copy=True)
-    return asarray(arr, device=device)
+    from .dlpack import import_dlpack
+
+    return import_dlpack(x, device=device, copy=copy)
 
 
 def astype(
@@ -6389,9 +6386,10 @@ class _ArrayNamespaceInfo:
             return dict(entries)
         return {name: dt for name, dt in entries if isdtype(dt, kind)}
 
-    def devices(self) -> Tuple[Device, ...]:
+    def devices(self) -> list[Device]:
         # Arrays carry explicit Device handles; enumerate the process-wide default.
-        return (default_device(),)
+        # Array API 2023.12 specifies a list here (2025.12 changes this to a tuple).
+        return [default_device()]
 
     def default_device(self) -> Device:
         return default_device()

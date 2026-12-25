@@ -32,6 +32,7 @@ _LAZY_SUBMODULES = frozenset(
     {
         "arrow",
         "bench",
+        "dlpack",
         "eda",
         "editor",
         "features",
@@ -143,6 +144,7 @@ __all__ = [
     "array",
     "array_api",
     "arrow",
+    "dlpack",
     "bench",
     "cache",
     "eda",

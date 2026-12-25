@@ -27,6 +27,7 @@ def test_array_api_namespace_info_and_extensions(dev):
     info = xp.__array_namespace_info__()
     assert info.capabilities() == {"boolean indexing": True, "data-dependent shapes": True}
     assert isinstance(info.default_device(), pahoe.Device)
+    assert isinstance(info.devices(), list) and info.default_device() in info.devices()
     assert info.default_dtypes()["indexing"] == np.int32
     assert "float32" in info.dtypes()
     assert "bool" in info.dtypes(kind="bool")

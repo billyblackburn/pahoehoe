@@ -904,7 +904,7 @@ def test_array_api_namespace_info(dev):
     assert info.dtypes()["float32"] == xp.float32
 
     devices = info.devices()
-    assert isinstance(devices, tuple) and len(devices) >= 1
+    assert isinstance(devices, list) and len(devices) >= 1
     assert all(hasattr(d, "info") for d in devices)
     with pytest.raises(ValueError, match="Device handles"):
         info.dtypes(device="cpu")
