@@ -1,11 +1,11 @@
 # pahoehoe (`import pahoe`)
 
-**The 1-dep (`numpy`) Vulkan + Slang GPU runtime for Python — one horizontal core, four conformance surfaces. Zero CUDA, zero LLVM, zero rewrite.**
+**The 1-dep (`numpy`) Vulkan + Slang GPU runtime for Python — one horizontal core, four conformance surfaces. Portable across AMD, NVIDIA, Intel & CPU Lavapipe.**
 
-> *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
+> *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, CPU Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=1" alt="One pahoe.Array Vulkan buffer exposed through four standards-based conformance surfaces" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=2" alt="One pahoe.Array Vulkan buffer exposed through four standards-based conformance surfaces" width="480" />
 </p>
 
 ## Four conformance surfaces, one core
