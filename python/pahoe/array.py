@@ -110,6 +110,95 @@ def _accum_dtype(x_dtype: np.dtype, dtype_kwarg: Optional[object]) -> np.dtype:
 AxisArg = Optional[Union[int, Tuple[int, ...]]]
 
 
+def _is_foreign_ufunc_operand(x: Any) -> builtins.bool:
+    """True for third-party __array_ufunc__ objects and ndarray subclasses (e.g. MaskedArray)."""
+    if x is None or isinstance(x, Array) or type(x) is np.ndarray:
+        return False
+    return isinstance(x, np.ndarray) or hasattr(x, "__array_ufunc__")
+
+
+def _copy_buffer_gpu(dev: Device, src_buf: Buffer, dst_buf: Buffer, n: int, dtype: np.dtype) -> None:
+    if n <= 0:
+        return
+    if dtype == complex64:
+        kern = dev.cached_kernel("array/complex_ops.slang", entry="c64_copy", num_buffers=3, push_bytes=80)
+        push = struct.pack("<4I2f2i4I4I4i", n, 0, 0, 0, 0.0, 0.0, 0, 0, *([0] * 12))
+        kern.dispatch([src_buf, src_buf, dst_buf], ((n + 255) // 256, 1, 1), push=push)
+    elif dtype == float64:
+        _require_float64(dev, "float64 copy")
+        kern = dev.cached_kernel("fft/fft_f64_real.slang", entry="f64_copy", num_buffers=4, push_bytes=16)
+        kern.dispatch([src_buf, dst_buf, dst_buf, dst_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+    elif dtype == complex128:
+        _require_float64(dev, "complex128 copy")
+        kern = dev.cached_kernel("fft/fft_f64.slang", entry="c128_copy", num_buffers=3, push_bytes=64)
+        kern.dispatch([src_buf, src_buf, dst_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<8I2d4i", n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0))
+    else:
+        kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_copy", num_buffers=2, push_bytes=80)
+        push = struct.pack("<4I4i12I", n, 0, 0, 0, 0, 0, 0, 0, *([0] * 12))
+        kern.dispatch([src_buf, dst_buf], ((n + 255) // 256, 1, 1), push=push)
+
+
+def _write_into(dst: "Array", src: "Array", *, casting: str = "same_kind") -> "Array":
+    if dst.device is not src.device:
+        raise ValueError("out array must reside on the same Device as the result")
+    if src.shape != dst.shape:
+        src = broadcast_to(src, dst.shape)
+    if src.dtype != dst.dtype:
+        if not np.can_cast(src.dtype, dst.dtype, casting=casting):
+            raise TypeError(
+                f"Cannot cast output from dtype('{src.dtype}') to dtype('{dst.dtype}') "
+                f"with casting rule '{casting}'"
+            )
+        src = _cast(src, dst.dtype)
+    if dst.size == 0 or src.buffer is dst.buffer:
+        return dst
+    if _is_host_int_dtype(dst.dtype):
+        dst.buffer.upload(
+            src.to_numpy().astype(_storage_dtype(dst.dtype), copy=False).reshape(_pad_buffer_shape(dst.shape))
+        )
+    else:
+        _copy_buffer_gpu(dst.device, src.buffer, dst.buffer, dst.size, dst.dtype)
+    return dst
+
+
+def _maybe_out(res: "Array", out: Any, *, casting: str = "same_kind"):
+    if out is None:
+        return res
+    if not isinstance(out, Array):
+        return NotImplemented
+    return _write_into(out, res, casting=casting)
+
+
+def _apply_ufunc_out(
+    res: Any,
+    out_arg: Any,
+    *,
+    casting: str = "same_kind",
+    where_mask: Any = None,
+):
+    out_tuple = out_arg if isinstance(out_arg, tuple) else (out_arg,)
+    is_multi = isinstance(res, tuple)
+    res_tuple = res if is_multi else (res,)
+    if len(out_tuple) != len(res_tuple):
+        raise ValueError(f"Expected {len(res_tuple)} output array(s), got {len(out_tuple)}")
+    outs = []
+    for r, dst in zip(res_tuple, out_tuple):
+        if dst is None:
+            outs.append(r)
+        elif not isinstance(dst, Array):
+            return NotImplemented
+        else:
+            if where_mask is not None:
+                if r.dtype != dst.dtype and not np.can_cast(r.dtype, dst.dtype, casting=casting):
+                    raise TypeError(
+                        f"Cannot cast output from dtype('{r.dtype}') to dtype('{dst.dtype}') "
+                        f"with casting rule '{casting}'"
+                    )
+                r = where(where_mask, r, dst)
+            outs.append(_write_into(dst, r, casting=casting))
+    return tuple(outs) if is_multi else outs[0]
+
+
 def _implements(*np_funcs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Register a handler in the NEP-18 ``__array_function__`` dispatch table."""
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -525,8 +614,12 @@ class Array:
         return _cast(self, target)
 
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        if copy is False:
+            raise ValueError(
+                "Unable to avoid copy while creating a NumPy array from a Vulkan pahoe.Array."
+            )
         arr = self.to_numpy()
-        return arr.astype(dtype) if dtype is not None else arr
+        return arr.astype(dtype, copy=False) if dtype is not None else arr
 
     def __array_namespace__(self, api_version: Optional[str] = None):
         if api_version is not None and api_version not in ("2022.12", "2023.12", "2024.12", "2025.12"):
@@ -535,48 +628,167 @@ class Array:
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NEP-13 bridge: route standard NumPy ufuncs (np.exp, np.add, np.matmul, ...) to Vulkan/Slang kernels."""
-        for x in inputs:
-            if not isinstance(x, (Array, np.ndarray)) and hasattr(x, "__array_ufunc__"):
-                if x.__array_ufunc__ is not None:
+        if builtins.any(_is_foreign_ufunc_operand(x) for x in inputs):
+            return NotImplemented
+        out_kw = kwargs.get("out")
+        if out_kw is not None:
+            out_items = out_kw if isinstance(out_kw, tuple) else (out_kw,)
+            if builtins.any(_is_foreign_ufunc_operand(o) for o in out_items):
+                return NotImplemented
+        where_kw = kwargs.get("where", _NO_VALUE)
+        if where_kw is not _NO_VALUE and _is_foreign_ufunc_operand(where_kw):
+            return NotImplemented
+
+        if method == "reduce":
+            if len(inputs) != 1:
+                return NotImplemented
+            axis = kwargs.pop("axis", 0)
+            dtype = kwargs.pop("dtype", None)
+            out = kwargs.pop("out", None)
+            keepdims = bool(kwargs.pop("keepdims", False))
+            initial = kwargs.pop("initial", _NO_VALUE)
+            where_arg = kwargs.pop("where", _NO_VALUE)
+            if (
+                kwargs
+                or (initial is not _NO_VALUE and initial is not None)
+                or (where_arg is not _NO_VALUE and where_arg is not True and where_arg is not None)
+            ):
+                return NotImplemented
+            if ufunc is np.add:
+                res = sum(inputs[0], axis=axis, keepdims=keepdims, dtype=dtype)
+            elif ufunc is np.multiply:
+                res = prod(inputs[0], axis=axis, keepdims=keepdims, dtype=dtype)
+            elif ufunc is np.maximum:
+                x = _as_gpu(inputs[0], device=self.device)
+                if dtype is not None:
+                    x = _cast(x, dtype)
+                res = max(x, axis=axis, keepdims=keepdims)
+            elif ufunc is np.minimum:
+                x = _as_gpu(inputs[0], device=self.device)
+                if dtype is not None:
+                    x = _cast(x, dtype)
+                res = min(x, axis=axis, keepdims=keepdims)
+            elif ufunc is np.logical_and:
+                if dtype is not None and _normalize_dtype(dtype) != bool_:
                     return NotImplemented
+                res = all(inputs[0], axis=axis, keepdims=keepdims)
+            elif ufunc is np.logical_or:
+                if dtype is not None and _normalize_dtype(dtype) != bool_:
+                    return NotImplemented
+                res = any(inputs[0], axis=axis, keepdims=keepdims)
+            else:
+                return NotImplemented
+            return _apply_ufunc_out(res, out) if out is not None else res
+
         if method == "accumulate":
             if len(inputs) != 1:
                 return NotImplemented
             axis = kwargs.pop("axis", 0)
             dtype = kwargs.pop("dtype", None)
             out = kwargs.pop("out", None)
-            if kwargs or out is not None:
+            if kwargs:
                 return NotImplemented
             if ufunc is np.add:
-                return cumsum(inputs[0], axis=axis, dtype=dtype)
-            if ufunc is np.multiply:
-                return cumprod(inputs[0], axis=axis, dtype=dtype)
-            if ufunc is np.maximum:
-                return cummax(inputs[0], axis=axis, dtype=dtype)
-            if ufunc is np.minimum:
-                return cummin(inputs[0], axis=axis, dtype=dtype)
-            return NotImplemented
+                res = cumsum(inputs[0], axis=axis, dtype=dtype)
+            elif ufunc is np.multiply:
+                res = cumprod(inputs[0], axis=axis, dtype=dtype)
+            elif ufunc is np.maximum:
+                res = cummax(inputs[0], axis=axis, dtype=dtype)
+            elif ufunc is np.minimum:
+                res = cummin(inputs[0], axis=axis, dtype=dtype)
+            else:
+                return NotImplemented
+            return _apply_ufunc_out(res, out) if out is not None else res
+
+        if method == "outer":
+            if len(inputs) != 2:
+                return NotImplemented
+            bin_fn = _UFUNC_BINARY.get(ufunc)
+            if bin_fn is None:
+                return NotImplemented
+            out = kwargs.pop("out", None)
+            casting = kwargs.pop("casting", "same_kind")
+            dtype = kwargs.pop("dtype", None)
+            if kwargs:
+                return NotImplemented
+            dev = inputs[0].device if isinstance(inputs[0], Array) else inputs[1].device
+            a = _as_gpu(inputs[0], device=dev)
+            b = _as_gpu(inputs[1], device=dev)
+            if dtype is not None:
+                req_dt = _normalize_dtype(dtype)
+                if ufunc in _PREDICATE_UFUNCS:
+                    if req_dt != bool_:
+                        return NotImplemented
+                else:
+                    a = _cast(a, req_dt)
+                    b = _cast(b, req_dt)
+            a_exp = a.reshape(a.shape + (1,) * b.ndim)
+            b_exp = b.reshape((1,) * a.ndim + b.shape)
+            res = bin_fn(a_exp, b_exp)
+            return _apply_ufunc_out(res, out, casting=casting) if out is not None else res
+
         if method != "__call__":
             return NotImplemented
+
+        out = kwargs.pop("out", None)
+        casting = kwargs.pop("casting", "same_kind")
+        where_arg = kwargs.pop("where", _NO_VALUE)
+        dtype = kwargs.pop("dtype", None)
+
+        where_mask = None
+        if where_arg is not _NO_VALUE and where_arg is not True:
+            if out is None:
+                return NotImplemented
+            out_items = out if isinstance(out, tuple) else (out,)
+            if builtins.any(o is None for o in out_items):
+                return NotImplemented
+            where_mask = where_arg
+
         if _NP_VECDEC is not None and ufunc is _NP_VECDEC and len(inputs) == 2:
-            if set(kwargs) <= {"axis"}:
-                return vecdot(inputs[0], inputs[1], **kwargs)
-            return NotImplemented
+            if not (set(kwargs) <= {"axis"}):
+                return NotImplemented
+            res = vecdot(inputs[0], inputs[1], **kwargs)
+            return _apply_ufunc_out(res, out, casting=casting, where_mask=where_mask) if out is not None else res
+
         if kwargs:
             return NotImplemented
-        if ufunc is np.matmul and len(inputs) == 2:
-            return matmul(inputs[0], inputs[1])
-        un_fn = _UFUNC_UNARY.get(ufunc)
-        if un_fn is not None and len(inputs) == 1:
-            return un_fn(inputs[0])
-        bin_fn = _UFUNC_BINARY.get(ufunc)
-        if bin_fn is not None and len(inputs) == 2:
-            return bin_fn(inputs[0], inputs[1])
-        return NotImplemented
+
+        call_inputs = inputs
+        if dtype is not None:
+            req_dt = _normalize_dtype(dtype)
+            if ufunc in _PREDICATE_UFUNCS:
+                if req_dt != bool_:
+                    return NotImplemented
+            else:
+                call_inputs = tuple(_cast(_as_gpu(x, device=self.device), req_dt) for x in inputs)
+
+        if ufunc is np.matmul and len(call_inputs) == 2:
+            res = matmul(call_inputs[0], call_inputs[1])
+        elif _NP_MATVEC is not None and ufunc is _NP_MATVEC and len(call_inputs) == 2:
+            a = _as_gpu(call_inputs[0], device=self.device)
+            b = _as_gpu(call_inputs[1], device=a.device)
+            res = squeeze(matmul(a, expand_dims(b, -1)), axis=-1)
+        elif _NP_VECMAT is not None and ufunc is _NP_VECMAT and len(call_inputs) == 2:
+            a = _as_gpu(call_inputs[0], device=self.device)
+            b = _as_gpu(call_inputs[1], device=a.device)
+            a_c = conj(a) if _is_complex_dtype(a.dtype) else a
+            res = squeeze(matmul(expand_dims(a_c, -2), b), axis=-2)
+        else:
+            un_fn = _UFUNC_UNARY.get(ufunc)
+            if un_fn is not None and len(call_inputs) == 1:
+                res = un_fn(call_inputs[0])
+            else:
+                bin_fn = _UFUNC_BINARY.get(ufunc)
+                if bin_fn is not None and len(call_inputs) == 2:
+                    res = bin_fn(call_inputs[0], call_inputs[1])
+                else:
+                    return NotImplemented
+
+        return _apply_ufunc_out(res, out, casting=casting, where_mask=where_mask) if out is not None else res
 
     def __array_function__(self, func, types_, args, kwargs):
         """NEP-18 bridge: route NumPy array functions (np.sum, np.where, np.concatenate, ...) to GPU."""
-        if not builtins.all(issubclass(t, (Array, np.ndarray)) for t in types_):
+        if not builtins.all(issubclass(t, Array) or t is np.ndarray for t in types_):
             return NotImplemented
         handler = _ARRAY_FUNCTIONS.get(func)
         if handler is None:
@@ -684,39 +896,72 @@ class Array:
     def __abs__(self) -> "Array": return abs(self)
     def __invert__(self) -> "Array": return bitwise_invert(self)
 
-    def __add__(self, other) -> "Array": return add(self, other)
-    def __radd__(self, other) -> "Array": return add(other, self)
-    def __sub__(self, other) -> "Array": return subtract(self, other)
-    def __rsub__(self, other) -> "Array": return subtract(other, self)
-    def __mul__(self, other) -> "Array": return multiply(self, other)
-    def __rmul__(self, other) -> "Array": return multiply(other, self)
-    def __truediv__(self, other) -> "Array": return divide(self, other)
-    def __rtruediv__(self, other) -> "Array": return divide(other, self)
-    def __floordiv__(self, other) -> "Array": return floor_divide(self, other)
-    def __rfloordiv__(self, other) -> "Array": return floor_divide(other, self)
-    def __mod__(self, other) -> "Array": return remainder(self, other)
-    def __rmod__(self, other) -> "Array": return remainder(other, self)
-    def __pow__(self, other) -> "Array": return pow(self, other)
-    def __rpow__(self, other) -> "Array": return pow(other, self)
-    def __matmul__(self, other) -> "Array": return matmul(self, other)
+    def __add__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else add(self, other)
+    def __radd__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else add(other, self)
+    def __sub__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else subtract(self, other)
+    def __rsub__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else subtract(other, self)
+    def __mul__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else multiply(self, other)
+    def __rmul__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else multiply(other, self)
+    def __truediv__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else divide(self, other)
+    def __rtruediv__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else divide(other, self)
+    def __floordiv__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else floor_divide(self, other)
+    def __rfloordiv__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else floor_divide(other, self)
+    def __mod__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else remainder(self, other)
+    def __rmod__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else remainder(other, self)
+    def __pow__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else pow(self, other)
+    def __rpow__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else pow(other, self)
+    def __matmul__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else matmul(self, other)
+    def __rmatmul__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else matmul(other, self)
 
-    def __and__(self, other) -> "Array": return bitwise_and(self, other)
-    def __rand__(self, other) -> "Array": return bitwise_and(other, self)
-    def __or__(self, other) -> "Array": return bitwise_or(self, other)
-    def __ror__(self, other) -> "Array": return bitwise_or(other, self)
-    def __xor__(self, other) -> "Array": return bitwise_xor(self, other)
-    def __rxor__(self, other) -> "Array": return bitwise_xor(other, self)
-    def __lshift__(self, other) -> "Array": return bitwise_left_shift(self, other)
-    def __rlshift__(self, other) -> "Array": return bitwise_left_shift(other, self)
-    def __rshift__(self, other) -> "Array": return bitwise_right_shift(self, other)
-    def __rrshift__(self, other) -> "Array": return bitwise_right_shift(other, self)
+    def __and__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_and(self, other)
+    def __rand__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_and(other, self)
+    def __or__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_or(self, other)
+    def __ror__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_or(other, self)
+    def __xor__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_xor(self, other)
+    def __rxor__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_xor(other, self)
+    def __lshift__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_left_shift(self, other)
+    def __rlshift__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_left_shift(other, self)
+    def __rshift__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_right_shift(self, other)
+    def __rrshift__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_right_shift(other, self)
 
-    def __eq__(self, other) -> "Array": return equal(self, other)  # type: ignore[override]
-    def __ne__(self, other) -> "Array": return not_equal(self, other)  # type: ignore[override]
-    def __lt__(self, other) -> "Array": return less(self, other)
-    def __le__(self, other) -> "Array": return less_equal(self, other)
-    def __gt__(self, other) -> "Array": return greater(self, other)
-    def __ge__(self, other) -> "Array": return greater_equal(self, other)
+    def __eq__(self, other) -> "Array":  # type: ignore[override]
+        return NotImplemented if _is_foreign_ufunc_operand(other) else equal(self, other)
+    def __ne__(self, other) -> "Array":  # type: ignore[override]
+        return NotImplemented if _is_foreign_ufunc_operand(other) else not_equal(self, other)
+    def __lt__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else less(self, other)
+    def __le__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else less_equal(self, other)
+    def __gt__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else greater(self, other)
+    def __ge__(self, other) -> "Array":
+        return NotImplemented if _is_foreign_ufunc_operand(other) else greater_equal(self, other)
 
     # --- Reductions ---
     def sum(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> "Array":
@@ -844,23 +1089,7 @@ def copy(x: Array) -> Array:
         return asarray(x.to_numpy().copy(), dtype=x.dtype, device=dev)
     n = x.size
     out_buf = _alloc_out(dev, x.shape, x.dtype)
-    if n > 0:
-        if x.dtype == complex64:
-            kern = dev.cached_kernel("array/complex_ops.slang", entry="c64_copy", num_buffers=3, push_bytes=80)
-            push = struct.pack("<4I2f2i4I4I4i", n, 0, 0, 0, 0.0, 0.0, 0, 0, *([0] * 12))
-            kern.dispatch([x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        elif x.dtype == float64:
-            _require_float64(dev, "float64 copy")
-            kern = dev.cached_kernel("fft/fft_f64_real.slang", entry="f64_copy", num_buffers=4, push_bytes=16)
-            kern.dispatch([x.buffer, out_buf, out_buf, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
-        elif x.dtype == complex128:
-            _require_float64(dev, "complex128 copy")
-            kern = dev.cached_kernel("fft/fft_f64.slang", entry="c128_copy", num_buffers=3, push_bytes=64)
-            kern.dispatch([x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<8I2d4i", n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0))
-        else:
-            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_copy", num_buffers=2, push_bytes=80)
-            push = struct.pack("<4I4i12I", n, 0, 0, 0, 0, 0, 0, 0, *([0] * 12))
-            kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+    _copy_buffer_gpu(dev, x.buffer, out_buf, n, x.dtype)
     return Array(out_buf, x.shape, dtype=x.dtype)
 
 
@@ -2555,6 +2784,23 @@ def matmul(a: Array, b: Array) -> Array:
                 np.asarray(b.to_numpy(), dtype=result_dtype),
             )
             return _array_from_numpy(res, result_dtype, dev)
+        if _is_complex_dtype(result_dtype):
+            if a.ndim == 0 or b.ndim == 0:
+                raise ValueError("matmul does not support 0D scalar inputs")
+            if result_dtype == complex128:
+                _require_float64(dev, "complex128 matmul")
+            ac = _cast(a, result_dtype)
+            bc = _cast(b, result_dtype)
+            ar, ai = real(ac), imag(ac)
+            br, bi = real(bc), imag(bc)
+            re = matmul(ar, br) - matmul(ai, bi)
+            im = matmul(ar, bi) + matmul(ai, br)
+            if result_dtype == complex64:
+                out_buf = _alloc_out(dev, re.shape, complex64)
+                if re.size > 0:
+                    _c64_dispatch(dev, "c64_from_parts", re.buffer, im.buffer, out_buf, re.size)
+                return Array(out_buf, re.shape, dtype=complex64)
+            return _cast(re, complex128) + _cast(im, complex128) * 1j
         raise TypeError("matmul currently supports real numeric arrays (use .astype(float32) to cast)")
     work_dtype = float64 if (a.dtype == float64 or b.dtype == float64) else float32
     if work_dtype == float64:
@@ -6699,9 +6945,7 @@ def rankdata(
 # NEP-18 __array_function__ dispatch registrations
 # ---------------------------------------------------------------------------
 
-def _check_reduction_kwargs(out: Any, where_arg: Any, initial: Any) -> builtins.bool:
-    if out is not None:
-        return False
+def _check_reduction_kwargs(where_arg: Any, initial: Any) -> builtins.bool:
     if where_arg is not _NO_VALUE and where_arg is not None:
         return False
     if initial is not _NO_VALUE and initial is not None:
@@ -6711,20 +6955,26 @@ def _check_reduction_kwargs(out: Any, where_arg: Any, initial: Any) -> builtins.
 
 def _make_reduce_handler(fn: Callable[..., Any], *, accept_dtype: builtins.bool = False):
     def handler(a, axis=None, dtype=None, out=None, keepdims=_NO_VALUE, initial=_NO_VALUE, where=_NO_VALUE):
-        if not _check_reduction_kwargs(out, where, initial):
+        if not _check_reduction_kwargs(where, initial):
+            return NotImplemented
+        if out is not None and not isinstance(out, Array):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
         if accept_dtype:
-            return fn(a, axis=axis, keepdims=kd, dtype=dtype)
-        if dtype is not None:
+            res = fn(a, axis=axis, keepdims=kd, dtype=dtype)
+        elif dtype is not None:
             return NotImplemented
-        return fn(a, axis=axis, keepdims=kd)
+        else:
+            res = fn(a, axis=axis, keepdims=kd)
+        return _maybe_out(res, out)
     return handler
 
 
 def _make_var_std_handler(fn: Callable[..., Any]):
     def handler(a, axis=None, dtype=None, out=None, ddof=0, keepdims=_NO_VALUE, *, mean=_NO_VALUE, where=_NO_VALUE, correction=_NO_VALUE):
-        if out is not None or dtype is not None:
+        if dtype is not None:
+            return NotImplemented
+        if out is not None and not isinstance(out, Array):
             return NotImplemented
         if where is not _NO_VALUE and where is not None:
             return NotImplemented
@@ -6732,16 +6982,16 @@ def _make_var_std_handler(fn: Callable[..., Any]):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
         corr = ddof if correction is _NO_VALUE else correction
-        return fn(a, axis=axis, correction=float(corr), keepdims=kd)
+        return _maybe_out(fn(a, axis=axis, correction=float(corr), keepdims=kd), out)
     return handler
 
 
 def _make_argext_handler(fn: Callable[..., Any]):
     def handler(a, axis=None, out=None, *, keepdims=_NO_VALUE):
-        if out is not None:
+        if out is not None and not isinstance(out, Array):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
-        return fn(a, axis=axis, keepdims=kd)
+        return _maybe_out(fn(a, axis=axis, keepdims=kd), out)
     return handler
 
 
@@ -6772,14 +7022,16 @@ def _np_count_nonzero(a, axis=None, *, keepdims=False):
 
 @_implements(np.where)
 def _np_where(condition, x=_NO_VALUE, y=_NO_VALUE):
+    if x is _NO_VALUE and y is _NO_VALUE:
+        return nonzero(condition)
     if x is _NO_VALUE or y is _NO_VALUE:
-        return NotImplemented
+        raise ValueError("either both or neither of x and y should be given")
     return where(condition, x, y)
 
 
 @_implements(np.clip)
 def _np_clip(a, a_min=_NO_VALUE, a_max=_NO_VALUE, out=None, **kwargs):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
     lo = kwargs.pop("min", _NO_VALUE)
     hi = kwargs.pop("max", _NO_VALUE)
@@ -6789,14 +7041,14 @@ def _np_clip(a, a_min=_NO_VALUE, a_max=_NO_VALUE, out=None, **kwargs):
         lo = a_min
     if a_max is not _NO_VALUE:
         hi = a_max
-    return clip(a, None if lo is _NO_VALUE else lo, None if hi is _NO_VALUE else hi)
+    return _maybe_out(clip(a, None if lo is _NO_VALUE else lo, None if hi is _NO_VALUE else hi), out)
 
 
 @_implements(np.round, getattr(np, "around", None))
 def _np_round(a, decimals=0, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return round(a, decimals=decimals)
+    return _maybe_out(round(a, decimals=decimals), out)
 
 
 @_implements(np.nan_to_num)
@@ -6805,14 +7057,15 @@ def _np_nan_to_num(x, copy=True, nan=0.0, posinf=None, neginf=None):
 
 
 @_implements(np.reshape)
-def _np_reshape(a, shape=_NO_VALUE, order="C", **kwargs):
+def _np_reshape(a, shape=_NO_VALUE, order="C", *, copy=None, **kwargs):
     if order != "C":
         return NotImplemented
     if shape is _NO_VALUE:
         shape = kwargs.pop("newshape", _NO_VALUE)
     if shape is _NO_VALUE or kwargs:
         return NotImplemented
-    return reshape(a, shape)
+    res = reshape(a, shape)
+    return res.copy() if copy is True else res
 
 
 @_implements(np.ravel)
@@ -6859,18 +7112,22 @@ def _np_moveaxis(a, source, destination):
 
 @_implements(np.concatenate, getattr(np, "concat", None))
 def _np_concatenate(arrays, axis=0, out=None, dtype=None, casting="same_kind"):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    res = concat(arrays, axis=0 if axis is None else axis)
-    return _cast(res, dtype) if dtype is not None else res
+    res = concat(arrays, axis=axis)
+    if dtype is not None:
+        res = _cast(res, dtype)
+    return _maybe_out(res, out, casting=casting)
 
 
 @_implements(np.stack)
 def _np_stack(arrays, axis=0, out=None, *, dtype=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
     res = stack(arrays, axis=axis)
-    return _cast(res, dtype) if dtype is not None else res
+    if dtype is not None:
+        res = _cast(res, dtype)
+    return _maybe_out(res, out)
 
 
 @_implements(np.vstack)
@@ -6952,9 +7209,9 @@ def _np_diagonal(a, offset=0, axis1=0, axis2=1):
 
 @_implements(np.trace)
 def _np_trace(a, offset=0, axis1=0, axis2=1, dtype=None, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return trace(a, offset=offset, axis1=axis1, axis2=axis2, dtype=dtype)
+    return _maybe_out(trace(a, offset=offset, axis1=axis1, axis2=axis2, dtype=dtype), out)
 
 
 @_implements(np.meshgrid)
@@ -6978,44 +7235,52 @@ def _np_astype(x, dtype, /, *, copy=True, device=None):
 
 @_implements(np.zeros_like)
 def _np_zeros_like(a, dtype=None, order="K", subok=True, shape=None, *, device=None):
-    if shape is not None or device is not None:
+    if device is not None:
         return NotImplemented
+    if shape is not None:
+        return zeros(shape, dtype=a.dtype if dtype is None else dtype, device=a.device)
     return zeros_like(a, dtype=dtype)
 
 
 @_implements(np.ones_like)
 def _np_ones_like(a, dtype=None, order="K", subok=True, shape=None, *, device=None):
-    if shape is not None or device is not None:
+    if device is not None:
         return NotImplemented
+    if shape is not None:
+        return ones(shape, dtype=a.dtype if dtype is None else dtype, device=a.device)
     return ones_like(a, dtype=dtype)
 
 
 @_implements(np.full_like)
 def _np_full_like(a, fill_value, dtype=None, order="K", subok=True, shape=None, *, device=None):
-    if shape is not None or device is not None:
+    if device is not None:
         return NotImplemented
+    if shape is not None:
+        return full(shape, fill_value, dtype=a.dtype if dtype is None else dtype, device=a.device)
     return full_like(a, fill_value, dtype=dtype)
 
 
 @_implements(np.empty_like)
 def _np_empty_like(prototype, dtype=None, order="K", subok=True, shape=None, *, device=None):
-    if shape is not None or device is not None:
+    if device is not None:
         return NotImplemented
+    if shape is not None:
+        return empty(shape, dtype=prototype.dtype if dtype is None else dtype, device=prototype.device)
     return empty_like(prototype, dtype=dtype)
 
 
 @_implements(np.dot)
 def _np_dot(a, b, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return dot(a, b)
+    return _maybe_out(dot(a, b), out)
 
 
 @_implements(np.outer)
 def _np_outer(a, b, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return outer(a, b)
+    return _maybe_out(outer(a, b), out)
 
 
 @_implements(np.vdot)
@@ -7035,7 +7300,9 @@ def _np_result_type(*arrays_and_types):
 
 @_implements(np.can_cast)
 def _np_can_cast(from_, to, casting="safe"):
-    return can_cast(from_, to)
+    f = from_.dtype if isinstance(from_, Array) else from_
+    t = to.dtype if isinstance(to, Array) else to
+    return builtins.bool(np.can_cast(f, t, casting=casting))
 
 
 @_implements(np.array_equal)
@@ -7072,30 +7339,30 @@ def _np_angle(z, deg=False):
 # Scan / sort / order-statistics / search / histogram NEP-18 bridges
 @_implements(np.cumsum)
 def _np_cumsum(a, axis=None, dtype=None, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return cumsum(a, axis=axis, dtype=dtype)
+    return _maybe_out(cumsum(a, axis=axis, dtype=dtype), out)
 
 
 @_implements(np.cumprod)
 def _np_cumprod(a, axis=None, dtype=None, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return cumprod(a, axis=axis, dtype=dtype)
+    return _maybe_out(cumprod(a, axis=axis, dtype=dtype), out)
 
 
 @_implements(getattr(np, "cumulative_sum", None))
 def _np_cumulative_sum(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return cumsum(x, axis=axis, dtype=dtype, include_initial=include_initial)
+    return _maybe_out(cumsum(x, axis=axis, dtype=dtype, include_initial=include_initial), out)
 
 
 @_implements(getattr(np, "cumulative_prod", None))
 def _np_cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return cumprod(x, axis=axis, dtype=dtype, include_initial=include_initial)
+    return _maybe_out(cumprod(x, axis=axis, dtype=dtype, include_initial=include_initial), out)
 
 
 @_implements(np.diff)
@@ -7192,47 +7459,47 @@ def _np_unique_all(x):
 
 @_implements(np.quantile)
 def _np_quantile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=False, *, weights=None):
-    if out is not None or weights is not None:
+    if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
-    return quantile(a, q, axis=axis, method=method, keepdims=keepdims)
+    return _maybe_out(quantile(a, q, axis=axis, method=method, keepdims=keepdims), out)
 
 
 @_implements(np.percentile)
 def _np_percentile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=False, *, weights=None):
-    if out is not None or weights is not None:
+    if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
-    return percentile(a, q, axis=axis, method=method, keepdims=keepdims)
+    return _maybe_out(percentile(a, q, axis=axis, method=method, keepdims=keepdims), out)
 
 
 @_implements(np.median)
 def _np_median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return median(a, axis=axis, keepdims=keepdims)
+    return _maybe_out(median(a, axis=axis, keepdims=keepdims), out)
 
 
 @_implements(np.nanmedian)
 def _np_nanmedian(a, axis=None, out=None, overwrite_input=False, keepdims=_NO_VALUE):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
     kd = False if keepdims is _NO_VALUE else bool(keepdims)
-    return nanmedian(a, axis=axis, keepdims=kd)
+    return _maybe_out(nanmedian(a, axis=axis, keepdims=kd), out)
 
 
 @_implements(np.nanquantile)
 def _np_nanquantile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=_NO_VALUE, *, weights=None):
-    if out is not None or weights is not None:
+    if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
     kd = False if keepdims is _NO_VALUE else bool(keepdims)
-    return nanquantile(a, q, axis=axis, method=method, keepdims=kd)
+    return _maybe_out(nanquantile(a, q, axis=axis, method=method, keepdims=kd), out)
 
 
 @_implements(np.nanpercentile)
 def _np_nanpercentile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=_NO_VALUE, *, weights=None):
-    if out is not None or weights is not None:
+    if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
     kd = False if keepdims is _NO_VALUE else bool(keepdims)
-    return nanpercentile(a, q, axis=axis, method=method, keepdims=kd)
+    return _maybe_out(nanpercentile(a, q, axis=axis, method=method, keepdims=kd), out)
 
 
 @_implements(np.bincount)
@@ -7262,9 +7529,9 @@ def _np_isin(element, test_elements, assume_unique=False, invert=False, *, kind=
 
 @_implements(np.take)
 def _np_take(a, indices, axis=None, out=None, mode="raise"):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return take(a, indices, axis=axis, mode=mode)
+    return _maybe_out(take(a, indices, axis=axis, mode=mode), out)
 
 
 @_implements(np.take_along_axis)
@@ -7286,9 +7553,9 @@ def _np_put_along_axis(arr, indices, values, axis):
 
 @_implements(np.compress)
 def _np_compress(condition, a, axis=None, out=None):
-    if out is not None:
+    if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return compress(condition, a, axis=axis)
+    return _maybe_out(compress(condition, a, axis=axis), out)
 
 
 @_implements(np.flatnonzero)
@@ -7346,15 +7613,52 @@ def _register_linalg_nep18() -> None:
     for lname in (
         "norm", "vector_norm", "matrix_norm",
         "cholesky", "solve", "inv", "det", "slogdet",
-        "qr", "eigh", "eigvalsh", "svd", "svdvals",
+        "qr", "eigh", "eigvalsh", "eig", "eigvals", "svd", "svdvals",
         "pinv", "lstsq", "matrix_rank", "cond", "multi_dot",
+        "cross", "diagonal", "matmul", "matrix_power", "tensordot",
     ):
         obj = getattr(np.linalg, lname, None)
         if obj is not None:
             _ARRAY_FUNCTIONS[obj] = _make_linalg_handler(lname)
 
+    for lname, fn in (
+        ("matrix_transpose", matrix_transpose),
+        ("outer", outer),
+        ("vecdot", vecdot),
+        ("trace", lambda x, /, *, offset=0, dtype=None: trace(x, offset=offset, axis1=-2, axis2=-1, dtype=dtype)),
+    ):
+        obj = getattr(np.linalg, lname, None)
+        if obj is not None:
+            _ARRAY_FUNCTIONS[obj] = fn
+
 
 _register_linalg_nep18()
+
+
+@_implements(np.tensordot)
+def _np_tensordot(a, b, axes=2):
+    from . import linalg as _linalg
+    return _linalg.tensordot(a, b, axes=axes)
+
+
+@_implements(np.cross)
+def _np_cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
+    if axis is not None:
+        axisa = axisb = axisc = axis
+    if axisa != axisb or axisa != axisc:
+        return NotImplemented
+    a_arr = _as_gpu(a)
+    b_arr = _as_gpu(b, device=a_arr.device)
+    if a_arr.ndim == 0 or b_arr.ndim == 0:
+        return NotImplemented
+    norm_ax = axisa if axisa >= 0 else axisa + a_arr.ndim
+    norm_bx = axisb if axisb >= 0 else axisb + b_arr.ndim
+    if norm_ax < 0 or norm_ax >= a_arr.ndim or norm_bx < 0 or norm_bx >= b_arr.ndim:
+        return NotImplemented
+    if a_arr.shape[norm_ax] != 3 or b_arr.shape[norm_bx] != 3:
+        return NotImplemented
+    from . import linalg as _linalg
+    return _linalg.cross(a_arr, b_arr, axis=axisa)
 
 
 # ---------------------------------------------------------------------------
@@ -7846,6 +8150,81 @@ array_api = _ArrayNamespace(
 
 # NEP-13 NumPy ufunc dispatch tables (used by Array.__array_ufunc__).
 _NP_VECDEC = getattr(np, "vecdot", None)
+_NP_MATVEC = getattr(np, "matvec", None)
+_NP_VECMAT = getattr(np, "vecmat", None)
+
+
+def _ensure_float_gpu(x: Any, *, device: Optional[Device] = None) -> "Array":
+    arr = _as_gpu(x, device=device)
+    if arr.dtype in (float32, float64, complex64, complex128):
+        return arr
+    target = float64 if (arr.dtype in (int64, uint64) and arr.device.info().has_float64) else float32
+    return _cast(arr, target)
+
+
+def _ufunc_fabs(x: Any) -> "Array":
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        raise TypeError("ufunc 'fabs' not supported for the input types")
+    return abs(_ensure_float_gpu(arr))
+
+
+def _ufunc_deg2rad(x: Any) -> "Array":
+    return _ensure_float_gpu(x) * (math.pi / 180.0)
+
+
+def _ufunc_rad2deg(x: Any) -> "Array":
+    return _ensure_float_gpu(x) * (180.0 / math.pi)
+
+
+def _ufunc_modf(x: Any) -> Tuple["Array", "Array"]:
+    xf = _ensure_float_gpu(x)
+    if _is_complex_dtype(xf.dtype):
+        raise TypeError("ufunc 'modf' not supported for complex input types")
+    t = trunc(xf)
+    frac = where(isinf(xf), copysign(zeros_like(xf), xf), xf - t)
+    return (frac, t)
+
+
+def _ufunc_logaddexp2(a: Any, b: Any) -> "Array":
+    dev = a.device if isinstance(a, Array) else (b.device if isinstance(b, Array) else None)
+    af = _ensure_float_gpu(a, device=dev)
+    bf = _ensure_float_gpu(b, device=af.device)
+    common = _promote(af.dtype, bf.dtype)
+    if _is_complex_dtype(common):
+        raise TypeError("ufunc 'logaddexp2' not supported for complex input types")
+    af = _cast(af, common)
+    bf = _cast(bf, common)
+    hi = maximum(af, bf)
+    lo = minimum(af, bf)
+    diff_term = where(isinf(hi), full_like(hi, -math.inf, dtype=common), lo - hi)
+    res = hi + log2(1.0 + exp2(diff_term))
+    return where(isnan(af) | isnan(bf), full_like(res, math.nan, dtype=common), res)
+
+
+def _ufunc_heaviside(a: Any, b: Any) -> "Array":
+    dev = a.device if isinstance(a, Array) else (b.device if isinstance(b, Array) else None)
+    af = _ensure_float_gpu(a, device=dev)
+    bf = _ensure_float_gpu(b, device=af.device)
+    common = _promote(af.dtype, bf.dtype)
+    if _is_complex_dtype(common):
+        raise TypeError("ufunc 'heaviside' not supported for complex input types")
+    af = _cast(af, common)
+    bf = _cast(bf, common)
+    res = where(af < 0.0, 0.0, where(af > 0.0, 1.0, bf))
+    return where(isnan(af), af, res)
+
+
+def _ufunc_divmod(a: Any, b: Any) -> Tuple["Array", "Array"]:
+    return (floor_divide(a, b), remainder(a, b))
+
+
+def _ufunc_float_power(a: Any, b: Any) -> "Array":
+    dev = a.device if isinstance(a, Array) else (b.device if isinstance(b, Array) else None)
+    ga = _as_gpu(a, device=dev)
+    gb = _as_gpu(b, device=ga.device)
+    target = complex128 if (_is_complex_dtype(ga.dtype) or _is_complex_dtype(gb.dtype)) else float64
+    return pow(_cast(ga, target), _cast(gb, target))
 
 
 def _reg_ufunc(table: Dict[Any, Any], name: str, fn: Callable[..., Any]) -> None:
@@ -7854,12 +8233,24 @@ def _reg_ufunc(table: Dict[Any, Any], name: str, fn: Callable[..., Any]) -> None
         table[obj] = fn
 
 
+_PREDICATE_UFUNCS = frozenset(
+    obj
+    for name in (
+        "isnan", "isinf", "isfinite", "signbit",
+        "equal", "not_equal", "less", "less_equal", "greater", "greater_equal",
+        "logical_and", "logical_or", "logical_xor", "logical_not",
+    )
+    if (obj := getattr(np, name, None)) is not None
+)
+
+
 _UFUNC_UNARY: Dict[Any, Any] = {}
 for _uname, _ufn in (
     ("positive", positive),
     ("negative", negative),
     ("abs", abs),
     ("absolute", abs),
+    ("fabs", _ufunc_fabs),
     ("conj", conj),
     ("conjugate", conj),
     ("exp", exp),
@@ -7886,6 +8277,10 @@ for _uname, _ufn in (
     ("arcsinh", asinh),
     ("arccosh", acosh),
     ("arctanh", atanh),
+    ("deg2rad", _ufunc_deg2rad),
+    ("radians", _ufunc_deg2rad),
+    ("rad2deg", _ufunc_rad2deg),
+    ("degrees", _ufunc_rad2deg),
     ("floor", floor),
     ("ceil", ceil),
     ("trunc", trunc),
@@ -7893,6 +8288,7 @@ for _uname, _ufn in (
     ("sign", sign),
     ("square", square),
     ("reciprocal", reciprocal),
+    ("modf", _ufunc_modf),
     ("isnan", isnan),
     ("isinf", isinf),
     ("isfinite", isfinite),
@@ -7914,9 +8310,11 @@ for _bname, _bfn in (
     ("floor_divide", floor_divide),
     ("remainder", remainder),
     ("mod", remainder),
+    ("divmod", _ufunc_divmod),
     ("fmod", fmod),
     ("power", pow),
     ("pow", pow),
+    ("float_power", _ufunc_float_power),
     ("maximum", maximum),
     ("minimum", minimum),
     ("fmax", fmax),
@@ -7925,6 +8323,8 @@ for _bname, _bfn in (
     ("hypot", hypot),
     ("copysign", copysign),
     ("logaddexp", logaddexp),
+    ("logaddexp2", _ufunc_logaddexp2),
+    ("heaviside", _ufunc_heaviside),
     ("nextafter", nextafter),
     ("equal", equal),
     ("not_equal", not_equal),

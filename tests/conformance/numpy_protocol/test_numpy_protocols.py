@@ -1,4 +1,4 @@
-"""NumPy NEP-13 (__array_ufunc__) and NEP-18 (__array_function__) conformance tests."""
+"""NumPy protocol conformance tests (__array__, NEP-13 __array_ufunc__, NEP-18 __array_function__)."""
 
 from __future__ import annotations
 
@@ -15,11 +15,55 @@ def dev():
         yield d
 
 
+class _ForeignUfuncObj:
+    """Custom object implementing __array_ufunc__ to verify deferral."""
+
+    def __init__(self, tag="foreign"):
+        self.tag = tag
+        self.calls = []
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        self.calls.append((ufunc, method))
+        return ("handled", self.tag, ufunc.__name__, method)
+
+
+class _OptOutObj:
+    """Custom object setting __array_ufunc__ = None to verify operator deferral."""
+
+    __array_ufunc__ = None
+
+    def __radd__(self, other):
+        return ("radd_handled", other)
+
+    def __rmatmul__(self, other):
+        return ("rmatmul_handled", other)
+
+
+class _ForeignArrayFuncObj:
+    """Custom object implementing __array_function__ to verify NEP-18 deferral."""
+
+    def __array_function__(self, func, types, args, kwargs):
+        return ("nep18_handled", func.__name__)
+
+
 def test_array_is_not_ndarray_subclass(dev):
     x = pahoe.asarray([1.0, 2.0, 3.0], dtype=np.float32, device=dev)
     assert not isinstance(x, np.ndarray)
     np.testing.assert_array_equal(x.to_numpy(), np.array([1.0, 2.0, 3.0], dtype=np.float32))
     np.testing.assert_array_equal(np.asarray(x), np.array([1.0, 2.0, 3.0], dtype=np.float32))
+
+
+def test_dunder_array_numpy2_copy_semantics(dev):
+    x_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+
+    np.testing.assert_array_equal(np.asarray(x), x_np)
+    np.testing.assert_array_equal(np.asarray(x, dtype=np.float64), x_np.astype(np.float64))
+    np.testing.assert_array_equal(np.asarray(x, copy=True), x_np)
+    with pytest.raises(ValueError, match="Unable to avoid copy"):
+        np.asarray(x, copy=False)
+    with pytest.raises(ValueError, match="Unable to avoid copy"):
+        x.__array__(copy=False)
 
 
 def test_nep13_ufunc_dispatch_stays_on_gpu(dev):
@@ -46,19 +90,219 @@ def test_nep13_ufunc_dispatch_stays_on_gpu(dev):
     np.testing.assert_array_equal(mask.to_numpy(), a_np > b_np)
 
 
-def test_nep13_ufunc_accumulate(dev):
-    x_np = np.array([1.0, 2.0, 3.0, 2.0], dtype=np.float32)
-    x = pahoe.asarray(x_np, device=dev)
-    for ufunc in (np.add, np.multiply, np.maximum, np.minimum):
-        got = ufunc.accumulate(x, axis=0)
+def test_nep13_extended_ufuncs(dev):
+    deg_np = np.array([-180.0, 0.0, 90.0, 180.0], dtype=np.float32)
+    deg = pahoe.asarray(deg_np, device=dev)
+    for fn in (np.deg2rad, np.radians):
+        got = fn(deg)
         assert isinstance(got, pahoe.Array)
-        np.testing.assert_allclose(got.to_numpy(), ufunc.accumulate(x_np, axis=0), rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(got.to_numpy(), fn(deg_np), rtol=1e-5, atol=1e-5)
+    rad_np = np.deg2rad(deg_np)
+    rad = pahoe.asarray(rad_np, device=dev)
+    for fn in (np.rad2deg, np.degrees):
+        got = fn(rad)
+        assert isinstance(got, pahoe.Array)
+        np.testing.assert_allclose(got.to_numpy(), fn(rad_np), rtol=1e-5, atol=1e-4)
+
+    int_np = np.array([-3, 0, 4], dtype=np.int32)
+    fabs_got = np.fabs(pahoe.asarray(int_np, device=dev))
+    assert isinstance(fabs_got, pahoe.Array) and fabs_got.dtype == np.float32
+    np.testing.assert_allclose(fabs_got.to_numpy(), np.fabs(int_np).astype(np.float32))
+    with pytest.raises(TypeError):
+        np.fabs(pahoe.asarray(np.array([1.0 + 2.0j], dtype=np.complex64), device=dev))
+
+    # logaddexp2 including ±inf and NaN
+    x_np = np.array([-10.0, 0.0, 3.0, np.inf, -np.inf, np.nan], dtype=np.float32)
+    y_np = np.array([-9.0, 0.0, 1.0, -np.inf, -np.inf, 1.0], dtype=np.float32)
+    lae = np.logaddexp2(pahoe.asarray(x_np, device=dev), pahoe.asarray(y_np, device=dev))
+    assert isinstance(lae, pahoe.Array)
+    with np.errstate(invalid="ignore"):
+        exp_lae = np.logaddexp2(x_np, y_np)
+    np.testing.assert_allclose(lae.to_numpy(), exp_lae, rtol=1e-5, atol=1e-5, equal_nan=True)
+
+    # heaviside including 0 and NaN
+    hx_np = np.array([-2.0, 0.0, 3.0, np.nan], dtype=np.float32)
+    h0_np = np.array([0.5, 0.25, 0.5, 0.75], dtype=np.float32)
+    hv = np.heaviside(pahoe.asarray(hx_np, device=dev), pahoe.asarray(h0_np, device=dev))
+    assert isinstance(hv, pahoe.Array)
+    np.testing.assert_allclose(hv.to_numpy(), np.heaviside(hx_np, h0_np), equal_nan=True)
+
+    # divmod (2-output) including exact integer-ratio & tiny-magnitude edge cases
+    a_np = np.array([7.0, -7.0, 8.0, 10.5, 9.0, -9.0, 3.0, -1e-30], dtype=np.float32)
+    b_np = np.array([3.0, 3.0, 2.0, 4.0, 3.0, 3.0, 0.3, 1.0], dtype=np.float32)
+    q, r = np.divmod(pahoe.asarray(a_np, device=dev), pahoe.asarray(b_np, device=dev))
+    exp_q, exp_r = np.divmod(a_np, b_np)
+    assert isinstance(q, pahoe.Array) and isinstance(r, pahoe.Array)
+    np.testing.assert_allclose(q.to_numpy(), exp_q, rtol=1e-5)
+    np.testing.assert_allclose(r.to_numpy(), exp_r, rtol=1e-5, atol=1e-6)
+
+    # modf (2-output) including ±inf and NaN
+    m_np = np.array([-2.75, 0.0, 3.25, np.inf, -np.inf, np.nan], dtype=np.float32)
+    frac, whole = np.modf(pahoe.asarray(m_np, device=dev))
+    exp_frac, exp_whole = np.modf(m_np)
+    assert isinstance(frac, pahoe.Array) and isinstance(whole, pahoe.Array)
+    np.testing.assert_allclose(frac.to_numpy(), exp_frac, rtol=1e-5, equal_nan=True)
+    np.testing.assert_allclose(whole.to_numpy(), exp_whole, rtol=1e-5, equal_nan=True)
+
+    # float_power promotes to float64
+    fp = np.float_power(
+        pahoe.asarray(np.array([2.0, 3.0], dtype=np.float32), device=dev),
+        pahoe.asarray(np.array([3.0, 2.0], dtype=np.float32), device=dev),
+    )
+    assert isinstance(fp, pahoe.Array) and fp.dtype == np.float64
+    np.testing.assert_allclose(fp.to_numpy(), np.float_power(np.array([2.0, 3.0], dtype=np.float32), np.array([3.0, 2.0], dtype=np.float32)))
+
+    # matvec & vecmat (including complex conjugation on vecmat)
+    if hasattr(np, "matvec") and hasattr(np, "vecmat"):
+        M_np = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+        v_np = np.array([5.0, 6.0], dtype=np.float32)
+        mv = np.matvec(pahoe.asarray(M_np, device=dev), pahoe.asarray(v_np, device=dev))
+        vm = np.vecmat(pahoe.asarray(v_np, device=dev), pahoe.asarray(M_np, device=dev))
+        assert isinstance(mv, pahoe.Array) and isinstance(vm, pahoe.Array)
+        np.testing.assert_allclose(mv.to_numpy(), np.matvec(M_np, v_np), rtol=1e-5)
+        np.testing.assert_allclose(vm.to_numpy(), np.vecmat(v_np, M_np), rtol=1e-5)
+
+        u_c = np.array([1.0 + 2.0j, 3.0 + 4.0j], dtype=np.complex64)
+        M_c = np.array([[1.0 + 0.0j, 0.0 + 1.0j], [2.0 + 0.0j, 1.0 + 0.0j]], dtype=np.complex64)
+        vm_c = np.vecmat(pahoe.asarray(u_c, device=dev), pahoe.asarray(M_c, device=dev))
+        assert isinstance(vm_c, pahoe.Array)
+        np.testing.assert_allclose(vm_c.to_numpy(), np.vecmat(u_c, M_c), rtol=1e-5, atol=1e-5)
 
 
-def test_nep13_unsupported_method_returns_not_implemented(dev):
-    x = pahoe.asarray([1.0, 2.0, 3.0], dtype=np.float32, device=dev)
-    res = x.__array_ufunc__(np.add, "at", x, np.array([0]))
-    assert res is NotImplemented
+def test_nep13_out_where_casting_and_multi_output(dev):
+    a_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    b_np = np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    dst = pahoe.zeros((4,), dtype=np.float32, device=dev)
+    view = dst.reshape(2, 2)
+
+    out_res = np.add(a, 5.0, out=dst)
+    assert out_res is dst
+    np.testing.assert_allclose(dst.to_numpy(), a_np + 5.0)
+    np.testing.assert_allclose(view.to_numpy(), (a_np + 5.0).reshape(2, 2))
+
+    # Self-alias safety
+    self_res = np.multiply(a, 2.0, out=a)
+    assert self_res is a
+    np.testing.assert_allclose(a.to_numpy(), a_np * 2.0)
+
+    # Broadcast into out
+    dst2 = pahoe.zeros((2, 4), dtype=np.float32, device=dev)
+    b_res = np.add(pahoe.asarray(a_np, device=dev), 1.0, out=dst2)
+    assert b_res is dst2
+    np.testing.assert_allclose(dst2.to_numpy(), np.broadcast_to(a_np + 1.0, (2, 4)))
+
+    # casting="same_kind" enforced loudly
+    int_dst = pahoe.zeros((4,), dtype=np.int32, device=dev)
+    with pytest.raises(TypeError, match="Cannot cast output"):
+        np.add(a, 1.5, out=int_dst, casting="same_kind")
+
+    # out= combined with where=
+    w_dst = pahoe.asarray(b_np.copy(), device=dev)
+    mask = pahoe.asarray([True, False, True, False], dtype=np.bool_, device=dev)
+    w_res = np.add(pahoe.asarray(a_np, device=dev), 100.0, out=w_dst, where=mask)
+    assert w_res is w_dst
+    expected_w = b_np.copy()
+    np.add(a_np, 100.0, out=expected_w, where=mask.to_numpy())
+    np.testing.assert_allclose(w_dst.to_numpy(), expected_w)
+
+    # Multi-output divmod & modf with out=(q, r) and out=(q, None)
+    q_dst = pahoe.zeros((4,), dtype=np.float32, device=dev)
+    r_dst = pahoe.zeros((4,), dtype=np.float32, device=dev)
+    num = pahoe.asarray(np.array([7.0, 8.0, 9.0, 10.0], dtype=np.float32), device=dev)
+    q_out, r_out = np.divmod(num, 3.0, out=(q_dst, r_dst))
+    assert q_out is q_dst and r_out is r_dst
+    exp_q, exp_r = np.divmod(num.to_numpy(), 3.0)
+    np.testing.assert_allclose(q_dst.to_numpy(), exp_q)
+    np.testing.assert_allclose(r_dst.to_numpy(), exp_r)
+
+    q_only, r_new = np.modf(pahoe.asarray(np.array([1.25, 2.5, 3.75, 4.0], dtype=np.float32), device=dev), out=(q_dst, None))
+    assert q_only is q_dst and isinstance(r_new, pahoe.Array) and r_new is not r_dst
+    exp_f, exp_i = np.modf(np.array([1.25, 2.5, 3.75, 4.0], dtype=np.float32))
+    np.testing.assert_allclose(q_only.to_numpy(), exp_f)
+    np.testing.assert_allclose(r_new.to_numpy(), exp_i)
+
+
+def test_nep13_ufunc_reduce_accumulate_and_outer(dev):
+    x_np = np.array([[1.0, 2.0, 3.0], [4.0, 1.5, 2.0]], dtype=np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+
+    # reduce across ufuncs, default axis=0, axis=None, keepdims, dtype, out
+    for ufunc in (np.add, np.multiply, np.maximum, np.minimum):
+        got0 = ufunc.reduce(x)
+        assert isinstance(got0, pahoe.Array)
+        np.testing.assert_allclose(got0.to_numpy(), ufunc.reduce(x_np), rtol=1e-5, atol=1e-5)
+
+        got_all = ufunc.reduce(x, axis=None, keepdims=True)
+        assert isinstance(got_all, pahoe.Array)
+        np.testing.assert_allclose(got_all.to_numpy(), ufunc.reduce(x_np, axis=None, keepdims=True), rtol=1e-5, atol=1e-5)
+
+    b_np = np.array([[True, False, True], [True, True, False]], dtype=np.bool_)
+    b = pahoe.asarray(b_np, device=dev)
+    assert isinstance(np.logical_and.reduce(b, axis=1), pahoe.Array)
+    np.testing.assert_array_equal(np.logical_and.reduce(b, axis=1).to_numpy(), np.logical_and.reduce(b_np, axis=1))
+    np.testing.assert_array_equal(np.logical_or.reduce(b, axis=1).to_numpy(), np.logical_or.reduce(b_np, axis=1))
+
+    rdst = pahoe.zeros((3,), dtype=np.float64, device=dev)
+    rres = np.add.reduce(x, axis=0, dtype=np.float64, out=rdst)
+    assert rres is rdst
+    np.testing.assert_allclose(rdst.to_numpy(), np.add.reduce(x_np, axis=0, dtype=np.float64))
+
+    # accumulate with and without out=
+    v_np = np.array([1.0, 2.0, 3.0, 2.0], dtype=np.float32)
+    v = pahoe.asarray(v_np, device=dev)
+    for ufunc in (np.add, np.multiply, np.maximum, np.minimum):
+        got = ufunc.accumulate(v, axis=0)
+        assert isinstance(got, pahoe.Array)
+        np.testing.assert_allclose(got.to_numpy(), ufunc.accumulate(v_np, axis=0), rtol=1e-5, atol=1e-5)
+    acc_dst = pahoe.zeros((4,), dtype=np.float32, device=dev)
+    assert np.add.accumulate(v, axis=0, out=acc_dst) is acc_dst
+    np.testing.assert_allclose(acc_dst.to_numpy(), np.add.accumulate(v_np, axis=0))
+
+    # outer across binary ufuncs, 1D & 2D, and out=
+    u_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    w_np = np.array([10.0, 20.0], dtype=np.float32)
+    u = pahoe.asarray(u_np, device=dev)
+    w = pahoe.asarray(w_np, device=dev)
+    for ufunc in (np.multiply, np.add, np.subtract, np.greater):
+        got = ufunc.outer(u, w)
+        assert isinstance(got, pahoe.Array)
+        np.testing.assert_allclose(got.to_numpy(), ufunc.outer(u_np, w_np))
+
+    got_2d = np.add.outer(x, w)
+    assert got_2d.shape == (2, 3, 2)
+    np.testing.assert_allclose(got_2d.to_numpy(), np.add.outer(x_np, w_np))
+
+    o_dst = pahoe.zeros((3, 2), dtype=np.float32, device=dev)
+    assert np.multiply.outer(u, w, out=o_dst) is o_dst
+    np.testing.assert_allclose(o_dst.to_numpy(), np.multiply.outer(u_np, w_np))
+
+
+def test_nep13_and_operator_deferral(dev):
+    x_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+    foreign = _ForeignUfuncObj()
+
+    assert np.add(x, foreign) == ("handled", "foreign", "add", "__call__")
+    assert np.add(foreign, x) == ("handled", "foreign", "add", "__call__")
+    assert x.__array_ufunc__(np.add, "__call__", x, 1.0, out=(foreign,)) is NotImplemented
+
+    optout = _OptOutObj()
+    assert (x + optout) == ("radd_handled", x)
+    assert (x @ optout) == ("rmatmul_handled", x)
+
+    # ndarray subclass (MaskedArray) must defer rather than being stripped
+    ma = np.ma.array(np.array([10.0, 20.0, 30.0], dtype=np.float32), mask=[True, False, False])
+    assert x.__array_ufunc__(np.add, "__call__", x, ma) is NotImplemented
+    assert x.__add__(ma) is NotImplemented
+    with pytest.raises(TypeError):
+        np.add(x, ma)
+    with pytest.raises(TypeError):
+        _ = x + ma
+
+    # Unsupported ufunc methods return NotImplemented
+    assert x.__array_ufunc__(np.add, "at", x, np.array([0])) is NotImplemented
+    assert x.__array_ufunc__(np.add, "reduceat", x, np.array([0])) is NotImplemented
 
 
 def test_nep18_array_function_dispatch_core(dev):
@@ -98,27 +342,140 @@ def test_nep18_array_function_dispatch_core(dev):
     np.testing.assert_allclose(nrm.to_numpy(), np.linalg.norm(x_np, axis=1), rtol=1e-4)
 
 
-def test_nep18_zero_host_transfer_residency(dev):
+def test_nep18_bugfixes_and_out_support(dev):
+    a_np = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    b_np = np.array([[5.0, 6.0], [7.0, 8.0]], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+
+    # concatenate(axis=None) flattens to (8,)
+    cat = np.concatenate((a, b), axis=None)
+    assert isinstance(cat, pahoe.Array) and cat.shape == (8,)
+    np.testing.assert_allclose(cat.to_numpy(), np.concatenate((a_np, b_np), axis=None))
+
+    # 1-arg np.where returns nonzero index tuple
+    w_idx = np.where(a > 2.0)
+    exp_idx = np.where(a_np > 2.0)
+    assert isinstance(w_idx, tuple) and len(w_idx) == 2
+    for got_i, exp_i in zip(w_idx, exp_idx):
+        assert isinstance(got_i, pahoe.Array)
+        np.testing.assert_array_equal(got_i.to_numpy(), exp_i)
+
+    with pytest.raises(ValueError, match="either both or neither"):
+        np.where(a > 2.0, a)
+
+    # reshape(copy=True / False)
+    r_view = np.reshape(a, (4,), copy=False)
+    r_copy = np.reshape(a, (4,), copy=True)
+    assert isinstance(r_view, pahoe.Array) and r_view.buffer is a.buffer
+    assert isinstance(r_copy, pahoe.Array) and r_copy.buffer is not a.buffer
+    np.testing.assert_allclose(r_copy.to_numpy(), a_np.reshape((4,)))
+
+    # *_like(..., shape=...)
+    assert np.zeros_like(a, shape=(2, 3)).shape == (2, 3)
+    assert np.ones_like(a, shape=(2, 3)).shape == (2, 3)
+    assert np.full_like(a, 7.0, shape=(2, 3)).shape == (2, 3)
+    assert np.empty_like(a, shape=(2, 3)).shape == (2, 3)
+    np.testing.assert_allclose(np.full_like(a, 7.0, shape=(2, 3)).to_numpy(), np.full((2, 3), 7.0, dtype=np.float32))
+
+    # can_cast honors casting=
+    assert np.can_cast(a, np.int32, casting="unsafe") is True
+    assert np.can_cast(a, np.int32, casting="safe") is False
+
+    # NEP-18 out= support
+    sum_dst = pahoe.zeros((2,), dtype=np.float32, device=dev)
+    assert np.sum(a, axis=1, out=sum_dst) is sum_dst
+    np.testing.assert_allclose(sum_dst.to_numpy(), np.sum(a_np, axis=1))
+
+    clip_dst = pahoe.zeros((2, 2), dtype=np.float32, device=dev)
+    assert np.clip(a, 2.0, 3.0, out=clip_dst) is clip_dst
+    np.testing.assert_allclose(clip_dst.to_numpy(), np.clip(a_np, 2.0, 3.0))
+
+    cs_dst = pahoe.zeros((2, 2), dtype=np.float32, device=dev)
+    assert np.cumsum(a, axis=1, out=cs_dst) is cs_dst
+    np.testing.assert_allclose(cs_dst.to_numpy(), np.cumsum(a_np, axis=1))
+
+    dot_dst = pahoe.zeros((2, 2), dtype=np.float32, device=dev)
+    assert np.dot(a, b, out=dot_dst) is dot_dst
+    np.testing.assert_allclose(dot_dst.to_numpy(), np.dot(a_np, b_np))
+
+
+def test_nep18_linalg_and_tensor_dispatch(dev):
+    A_np = np.array([[4.0, 1.0], [2.0, 3.0]], dtype=np.float32)
+    B_np = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    v1_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    v2_np = np.array([4.0, 5.0, 6.0], dtype=np.float32)
+
+    A = pahoe.asarray(A_np, device=dev)
+    B = pahoe.asarray(B_np, device=dev)
+    v1 = pahoe.asarray(v1_np, device=dev)
+    v2 = pahoe.asarray(v2_np, device=dev)
+
+    vals, vecs = np.linalg.eig(A)
+    assert isinstance(vals, pahoe.Array) and isinstance(vecs, pahoe.Array)
+    np.testing.assert_allclose(np.sort(vals.to_numpy().real), np.sort(np.linalg.eigvals(A_np).real), rtol=1e-4, atol=1e-4)
+
+    vals_only = np.linalg.eigvals(A)
+    assert isinstance(vals_only, pahoe.Array)
+    np.testing.assert_allclose(np.sort(vals_only.to_numpy().real), np.sort(np.linalg.eigvals(A_np).real), rtol=1e-4, atol=1e-4)
+
+    np.testing.assert_allclose(np.linalg.cross(v1, v2).to_numpy(), np.linalg.cross(v1_np, v2_np), rtol=1e-5)
+    np.testing.assert_allclose(np.cross(v1, v2).to_numpy(), np.cross(v1_np, v2_np), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.diagonal(A).to_numpy(), np.linalg.diagonal(A_np), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.matmul(A, B).to_numpy(), np.linalg.matmul(A_np, B_np), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.matrix_power(A, 3).to_numpy(), np.linalg.matrix_power(A_np, 3), rtol=1e-4)
+    np.testing.assert_allclose(np.linalg.tensordot(A, B, axes=1).to_numpy(), np.linalg.tensordot(A_np, B_np, axes=1), rtol=1e-5)
+    np.testing.assert_allclose(np.tensordot(A, B, axes=1).to_numpy(), np.tensordot(A_np, B_np, axes=1), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.matrix_transpose(A).to_numpy(), np.linalg.matrix_transpose(A_np), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.outer(v1, v2).to_numpy(), np.linalg.outer(v1_np, v2_np), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.trace(A).to_numpy(), np.linalg.trace(A_np), rtol=1e-5)
+    np.testing.assert_allclose(np.linalg.vecdot(v1, v2).to_numpy(), np.linalg.vecdot(v1_np, v2_np), rtol=1e-5)
+
+
+def test_nep18_deferral_and_unimplemented(dev):
+    a_np = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    ma = np.ma.array(np.array([[5.0, 6.0], [7.0, 8.0]], dtype=np.float32), mask=[[True, False], [False, False]])
+
+    assert a.__array_function__(np.concatenate, (pahoe.Array, np.ma.MaskedArray), ((a, ma),), {}) is NotImplemented
+    with pytest.raises(TypeError):
+        np.concatenate((a, ma))
+
+    foreign = _ForeignArrayFuncObj()
+    assert np.concatenate((a, foreign)) == ("nep18_handled", "concatenate")
+
+    def _fake_np_fn(x):
+        return x
+
+    assert a.__array_function__(_fake_np_fn, (pahoe.Array,), (a,), {}) is NotImplemented
+
+
+def test_nep13_nep18_zero_host_transfer_residency(dev):
     x_np = np.linspace(0.25, 2.0, 64, dtype=np.float32)
+    v_np = np.linspace(0.1, 1.0, 8, dtype=np.float32)
     x = pahoe.asarray(x_np, device=dev)
+    v = pahoe.asarray(v_np, device=dev)
+    tmp = pahoe.zeros((64,), dtype=np.float32, device=dev)
+    sum_dst = pahoe.zeros((), dtype=np.float32, device=dev)
     dev.reset_stats()
 
-    y = np.exp(x)
-    z = np.clip(y, 1.0, 5.0)
+    np.exp(x, out=tmp)
+    z = np.clip(tmp, 1.0, 5.0)
     s = np.cumsum(z)
-    total = np.sum(s)
+    r = np.add.reduce(s)
+    outer = np.multiply.outer(v, v)
+    mm = np.linalg.matmul(outer, outer)
+    td = np.tensordot(mm, outer, axes=2)
+    np.sum(s, out=sum_dst)
+    combined = r + td
     stats = dev.stats()
 
     assert stats.uploads == 0, f"unexpected host upload in GPU pipeline: {stats}"
     assert stats.downloads == 0, f"unexpected host download in GPU pipeline: {stats}"
     assert stats.dispatches > 0
-    np.testing.assert_allclose(total.to_numpy(), np.sum(np.cumsum(np.clip(np.exp(x_np), 1.0, 5.0))), rtol=1e-3)
 
-
-def test_nep18_unimplemented_function_returns_not_implemented(dev):
-    x = pahoe.asarray([1.0, 2.0, 3.0], dtype=np.float32, device=dev)
-
-    def _fake_np_fn(a):
-        return a
-
-    assert x.__array_function__(_fake_np_fn, (pahoe.Array,), (x,), {}) is NotImplemented
+    exp_s = np.cumsum(np.clip(np.exp(x_np), 1.0, 5.0))
+    exp_o = np.multiply.outer(v_np, v_np)
+    exp_comb = np.add.reduce(exp_s) + np.tensordot(np.linalg.matmul(exp_o, exp_o), exp_o, axes=2)
+    np.testing.assert_allclose(sum_dst.to_numpy(), np.sum(exp_s), rtol=1e-3)
+    np.testing.assert_allclose(combined.to_numpy(), exp_comb, rtol=1e-3)

@@ -49,6 +49,17 @@ float f_signed_zero_f32(float x) {
     return asfloat(asuint(x) & 0x80000000u);
 }
 
+float f_div_ieee(float a, float b) {
+    float q = a / b;
+    if (isfinite(q) && q != 0.0f) {
+        float r = fma(-q, b, a);
+        if (isfinite(r)) {
+            q = fma(r, 1.0f / b, q);
+        }
+    }
+    return q;
+}
+
 float f_floor_div(float a, float b) {
     if (isnan(a) || isnan(b) || (isinf(a) && isinf(b)) || (a == 0.0f && b == 0.0f)) {
         return asfloat(0x7FC00000u);
@@ -57,7 +68,22 @@ float f_floor_div(float a, float b) {
     if (isinf(b)) return asfloat(neg ? 0x80000000u : 0x00000000u);
     if (isinf(a) || b == 0.0f) return asfloat((neg ? 0x80000000u : 0x00000000u) | 0x7F800000u);
     if (a == 0.0f) return asfloat(neg ? 0x80000000u : 0x00000000u);
-    float q = floor(a / b);
+    if (abs(a) < abs(b)) {
+        return neg ? -1.0f : 0.0f;
+    }
+    float q = floor(f_div_ieee(a, b));
+    if (isfinite(q) && abs(q) < 16777216.0f) {
+        float r = fma(-q, b, a);
+        if (isfinite(r)) {
+            if (b > 0.0f) {
+                if (r < 0.0f) q -= 1.0f;
+                else if (r >= b) q += 1.0f;
+            } else {
+                if (r > 0.0f) q -= 1.0f;
+                else if (r <= b) q += 1.0f;
+            }
+        }
+    }
     if (q == 0.0f) return asfloat(neg ? 0x80000000u : 0x00000000u);
     return q;
 }
@@ -70,8 +96,27 @@ float f_remainder(float a, float b) {
         return opposite ? b : a;
     }
     if (a == 0.0f) return f_signed_zero_f32(b);
+    if (abs(a) < abs(b)) {
+        bool opposite = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+        return opposite ? (a + b) : a;
+    }
+    float q = floor(f_div_ieee(a, b));
+    if (isfinite(q) && abs(q) < 16777216.0f) {
+        float r = fma(-q, b, a);
+        if (isfinite(r)) {
+            if (b > 0.0f) {
+                if (r < 0.0f) { q -= 1.0f; r = fma(-q, b, a); }
+                else if (r >= b) { q += 1.0f; r = fma(-q, b, a); }
+            } else {
+                if (r > 0.0f) { q -= 1.0f; r = fma(-q, b, a); }
+                else if (r <= b) { q += 1.0f; r = fma(-q, b, a); }
+            }
+            if (r == 0.0f) return f_signed_zero_f32(b);
+            return r;
+        }
+    }
     float r = fmod(a, b);
-    if (r == 0.0f) return f_signed_zero_f32(b);
+    if (abs(r) >= abs(b) || r == 0.0f) return f_signed_zero_f32(b);
     if ((r < 0.0f) != (b < 0.0f)) r += b;
     return r;
 }

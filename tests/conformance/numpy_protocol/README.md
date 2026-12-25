@@ -1,12 +1,13 @@
 # NumPy protocol compatibility (NEP-13 / NEP-18)
 
-Focused NEP-13 (`__array_ufunc__`) and NEP-18 (`__array_function__`) protocol conformance tests
-live here:
+Focused `__array__`, NEP-13 (`__array_ufunc__`), and NEP-18 (`__array_function__`) protocol
+conformance tests live here:
 
-- [`test_numpy_protocols.py`](test_numpy_protocols.py) — non-subclass guarantee, GPU-resident
-  ufunc dispatch, `accumulate` methods, `NotImplemented` fallback behavior, core NEP-18
-  dispatch (`sum`, `clip`, `sort`, `cumsum`, `argsort`, `quantile`, `fft.rfft`, `linalg.norm`),
-  and zero-transfer residency via `Device.stats()`.
+- [`test_numpy_protocols.py`](test_numpy_protocols.py) — non-subclass guarantee, NumPy 2.0
+  `__array__(copy=False)`, NEP-13 dispatch (`__call__`, extended ufuncs, `reduce`, `accumulate`,
+  `outer`, GPU `out=`/`where=`/multi-output), foreign/`ndarray`-subclass deferral across ufuncs
+  and operators, NEP-18 dispatch (core ops, bug-fix regressions, `out=`, full `np.linalg.*`,
+  `np.tensordot`, `np.cross`), and zero-transfer residency via `Device.stats()`.
 
 Run directly with `pytest -v tests/conformance/numpy_protocol/`. Broader parity coverage remains
 in [`tests/test_array.py`](../../test_array.py), [`tests/test_ops.py`](../../test_ops.py),

@@ -528,7 +528,7 @@ def test_numpy_array_ufunc_gpu_dispatch(dev):
     with pytest.raises(TypeError):
         np.exp(x, out=buf)
     with pytest.raises(TypeError):
-        np.add.outer(x, x)
+        np.add.reduceat(x, [0])
 
 
 def test_extended_unary_ufuncs_and_predicates(dev):
@@ -819,7 +819,10 @@ def test_numpy_array_function_dispatch(dev):
     assert np.allclose(m1, m1 + 1e-7) is True
     assert bool(np.isclose(pahoe.asarray([np.nan, np.inf], device=dev), pahoe.asarray([np.nan, np.inf], device=dev), equal_nan=True).all()) is True
     assert np.result_type(pahoe.asarray([1], device=dev), m1) == np.float32
-    assert np.can_cast(pahoe.asarray([1], device=dev), np.float32) is True
+    assert np.can_cast(pahoe.asarray([1], device=dev), np.float64) is True
+    assert np.can_cast(pahoe.asarray([1], device=dev), np.float32, casting="safe") is False
+    assert np.can_cast(pahoe.asarray([1], device=dev), np.float32, casting="unsafe") is True
+    assert pahoe.can_cast(pahoe.asarray([1], device=dev), pahoe.float32) is True
     assert np.can_cast(m1, np.int32) is False
 
     # Negative slice steps & np.newaxis indexing
@@ -835,8 +838,11 @@ def test_numpy_array_function_dispatch(dev):
     assert np.sum(emp, axis=1).shape == (0,)
     with pytest.raises(ValueError, match="zero-size array"):
         _ = np.max(emp)
-    with pytest.raises(TypeError):
-        np.where(m1 > 0.0)
+    got_where = np.where(m1 > 0.0)
+    ref_where = np.where(m1_np > 0.0)
+    assert len(got_where) == len(ref_where)
+    for g_idx, r_idx in zip(got_where, ref_where):
+        np.testing.assert_array_equal(g_idx.to_numpy(), r_idx)
     with pytest.raises(TypeError):
         np.sum(m1, out=np.empty((), dtype=np.float32))
 
