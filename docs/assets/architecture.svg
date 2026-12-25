@@ -56,7 +56,7 @@
   <rect x="40" y="238" width="191" height="72" rx="9" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.5"/>
   <text x="135.5" y="261" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#f0fdfa">Array API 2023.12</text>
   <text x="135.5" y="280" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" fill="#ccfbf1">pahoe.array_api</text>
-  <text x="135.5" y="298" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" fill="#99f6e4">1169 pass · 4 fail · 58 skip</text>
+  <text x="135.5" y="298" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" fill="#99f6e4">1278 pass · 0 fail · 58 skip</text>
 
   <rect x="243" y="238" width="191" height="72" rx="9" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.5"/>
   <text x="338.5" y="261" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#f0fdfa">DLPack</text>

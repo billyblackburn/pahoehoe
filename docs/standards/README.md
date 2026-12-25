@@ -17,7 +17,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 | Vertical | Where it lives | Status |
 | --- | --- | --- |
-| **Array API 2023.12** | `pahoe.array_api`, `docs/standards/array-api.md`, `tests/conformance/array_api/` | Full suite 1169 passed / 4 failed / 58 skipped; only `int64` signature-cascade failures. Complex math + >4D/slice assignment are host-staged fallbacks. |
+| **Array API 2023.12** | `pahoe.array_api`, `docs/standards/array-api.md`, `tests/conformance/array_api/` | **1278 passed / 0 failed / 58 skipped** (at `max-examples=2` and `10`; `2475e2d` added all 8 integer dtypes). Non-`int32` integer widths, complex transcendentals/`pow`, and >4D/slice assignment use host-staged fallbacks. |
 | **DLPack** | `pahoe.dlpack`, `docs/standards/dlpack.md`, `tests/conformance/dlpack/` | CPU-staged protocol working and tested; `kDLVulkan` scaffold only, hidden behind honest capability flags. Next: wire `vkshare` into native hooks. |
 | **Arrow C Data** | `pahoe.arrow`, `docs/standards/arrow-c-data.md` | Implemented (PyArrow/Polars/DuckDB/pandas/Geo), tests in `test_arrow*.py` / `test_interop.py`; dedicated conformance dir is scaffolded. |
 | **NumPy NEP-13/18** | `pahoe.Array` ufunc/function tables, `docs/standards/numpy-protocol.md` | Working compatibility layer; focused conformance tests still to be moved into `tests/conformance/numpy_protocol/`. |
@@ -31,7 +31,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 ## Roadmap TODOs
 
 ### P0 — Conformance Surfaces
-- [ ] **Array API 2023.12:** Fix the 4 remaining `int64` signature-cascade failures (`tests/conformance/array_api/`).
+- [x] **Array API 2023.12:** Fix the 4 remaining `int64` signature-cascade failures (`2475e2d` — full suite now 1278 passed / 0 failed / 58 skipped; `tests/conformance/array_api/`).
 - [ ] **Array API 2023.12:** Audit host-staged fallbacks (complex math, >4D / slice assignment) and keep honest docs (`docs/standards/array-api.md`).
 - [ ] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`).
 - [ ] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`).

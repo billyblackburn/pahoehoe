@@ -36,7 +36,7 @@
 One horizontal Vulkan/Slang core, four conformance surfaces, and optional lazy verticals — not separate repos. `pahoehoe` isn't a framework replacement: stay in the Python libraries you already know and offload only the hot kernels where GPU speed or `bwd_diff()` autodiff pays off:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=2" alt="pahoehoe architecture" width="720" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=3" alt="pahoehoe architecture" width="720" />
 </p>
 
 | Package you already use | Bridge in `pahoehoe` |
