@@ -33,24 +33,26 @@
 
 ## Where `pahoehoe` sits — the 1-dep bridge
 
-One horizontal Vulkan/Slang core, four conformance surfaces, and optional lazy verticals — not separate repos. `pahoehoe` isn't a framework replacement: stay in the Python libraries you already know and offload only the hot kernels where GPU speed or `bwd_diff()` autodiff pays off:
+One Vulkan/Slang core, four conformance surfaces, optional lazy bridges — keep your Python stack and offload only the hot kernels.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=3" alt="pahoehoe architecture" width="720" />
 </p>
 
-| Package you already use | Bridge in `pahoehoe` |
+| Package | Bridge in `pahoehoe` |
 | --- | --- |
-| **NumPy** | `__array_ufunc__` / `__array_function__` (`np.exp`, `np.fft.*`, `np.linalg.*`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted` including `sorter=`, `np.select`, `np.isin`, …), Array API 2023.12, `float64` math & calculus, DLPack |
-| **SciPy** | SciPy 2.0 Array API (enabled by default): pass `pahoe.Array` directly to Array API-enabled `scipy.special`, `scipy.fft`, `scipy.linalg`, `scipy.ndimage`, `scipy.stats`, and `scipy.signal` functions and keep results on the GPU; plus `pahoe.scipy_objective` → `scipy.optimize.minimize` (`L-BFGS-B`), `pahoe.scipy_residuals` → `least_squares`, `pahoe.linear_operator` → `scipy.sparse.linalg` (`cg`, `gmres`, `eigsh`), `pahoe.ode_rhs` → `solve_ivp`, `pahoe.fft.scipy_backend()` → `scipy.fft` |
-| **PyTorch** | `torch_slang_op` (`autograd.Function` via `bwd_diff`), drop-in `RMSNorm`/`LayerNorm`/`FusedAttention` modules & functional layers |
-| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply`, GeoArrow/GeoParquet; EDA stays in Polars/DuckDB over Parquet |
-| **scikit-learn** | `pahoe.sklearn` GPU estimators (`StandardScaler`, `PCA`, `TruncatedSVD`, `LinearRegression`, `Ridge`, `LogisticRegression`, `GaussianMixture`, `DBSCAN`, `KMeans`, `NearestNeighbors`) + leakage-safe `FeaturePipeline` (`pyarrow`/`polars`/`pandas`/`numpy`) |
-| **ArviZ / PyMC** | Parallel-chain GPU HMC (`sample_hmc` & custom Slang `logp` via `sample_slang_hmc`) → `.to_arviz()` |
-| **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
-| **Checkpoint formats** | Zero-dep `.safetensors` (F32/F16/BF16) and GGUF v2/v3 reader/writer + Slang quantized dequant/matmul kernels; full model runtimes stay upstream (PyTorch/Transformers, llama.cpp, ExecuTorch) |
+| **NumPy** | `__array_ufunc__` / `__array_function__`, Array API 2023.12 (`1278/0/58`), `float64`, DLPack |
+| **SciPy** | SciPy 2.0 Array API + `scipy_objective`, `scipy_residuals`, `linear_operator`, `ode_rhs`, `fft.scipy_backend()` |
+| **PyTorch** | `torch_slang_op` (`bwd_diff`), `RMSNorm` / `LayerNorm` / `FusedAttention` |
+| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply` |
+| **scikit-learn** | `pahoe.sklearn` GPU estimators + leakage-safe `FeaturePipeline` |
+| **ArviZ / Geo / Checkpoints** | Parallel-chain HMC → `.to_arviz()`, GeoArrow/GeoParquet/Lonboard, `.safetensors` & GGUF I/O + kernels |
 
-Architecture status, vertical matrix & roadmap TODOs: [`docs/standards/README.md`](docs/standards/README.md) · Per-surface docs: [`array-api.md`](docs/standards/array-api.md), [`dlpack.md`](docs/standards/dlpack.md), [`arrow-c-data.md`](docs/standards/arrow-c-data.md), [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
+<p align="center">
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=1" alt="pahoehoe roadmap and conformance status" width="720" /></a>
+</p>
+
+Details & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · [`array-api.md`](docs/standards/array-api.md) · [`dlpack.md`](docs/standards/dlpack.md) · [`arrow-c-data.md`](docs/standards/arrow-c-data.md) · [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
 
 ## Quickstart
 
