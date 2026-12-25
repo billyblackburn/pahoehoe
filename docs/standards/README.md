@@ -35,9 +35,11 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 ## Optional verticals & native extensions
 
-- **SciPy 2.0** — `scipy_bridge.py` + direct Array API dispatch. Implemented (`scipy_bridge.py` +
-  Array API dispatch); end-to-end SciPy 2.0rc1 verification pending (requires Python 3.12+ /
-  NumPy 2.0+).
+- **SciPy 2.0** — `scipy_bridge.py` + direct Array API dispatch. Verified live against SciPy
+  `2.0.0rc1` (Python 3.12, NumPy 2.5, `SCIPY_ARRAY_API` unset): direct Array API default dispatch
+  across `scipy.special`, `scipy.fft`, `scipy.linalg`, `scipy.ndimage`, `scipy.signal`, and
+  `scipy.stats` + `scipy_bridge.py` + `examples/scipy_quickstart.py` (RADV + VVL and Lavapipe +
+  VVL).
 - **PyTorch / sklearn / features** — `torch_bridge.py`, `sklearn.py`, `features/`. Optional
   bridges on top of the same `Array`; PyTorch path is host-staged DLPack.
 - **Dataframe / Arrow engines** — `arrow/interop.py`, `arrow/table.py`.
@@ -64,7 +66,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`).
 
 ### P1 — Verticals & Bridges
-- [ ] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`).
+- [x] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`, `test_scipy2_array_api.py` — RADV + VVL and Lavapipe + VVL, 65 passed / 0 skipped).
 - [ ] **PyTorch / sklearn / features:** Upgrade `torch_bridge.py` from host-staged DLPack to native `kDLVulkan` after `vkshare` lands.
 - [ ] **Dataframe / Arrow engines:** Maintain lazy-import smoke tests across Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis (`arrow/interop.py`, `arrow/table.py`).
 - [ ] **Scientific I/O & geo:** Keep scientific I/O & geo plugin scripts CI-tested without adding core runtime promises (`examples/plugins/*`, `arrow/geo.py`).

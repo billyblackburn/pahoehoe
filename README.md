@@ -18,7 +18,7 @@ One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — expo
 
 | Surface | Entry point & status |
 | --- | --- |
-| [**Array API 2023.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1278 pass / 0 fail / 58 skip` |
+| [**Array API 2023.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1278 pass / 0 fail / 58 skip` · SciPy 2.0rc1 verified |
 | [**DLPack**](docs/standards/dlpack.md) | `pahoe.dlpack` — CPU default `(1, 0)` + zero-copy `kDLVulkan` (`vkshare`) |
 | [**Arrow C Data**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — Arrow capsules, Kleene nulls (`tests/conformance/arrow/`) |
 | [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — GPU hot paths (`tests/conformance/numpy_protocol/`) |
@@ -26,9 +26,9 @@ One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — expo
 Full surface matrix & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
 
 <details>
-<summary>Roadmap &amp; conformance snapshot (5 / 12 done — expand visual)</summary>
+<summary>Roadmap &amp; conformance snapshot (6 / 12 done — expand visual)</summary>
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=4" alt="pahoehoe roadmap checklist: 5 of 12 done" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=5" alt="pahoehoe roadmap checklist: 6 of 12 done" width="480" /></a>
 </p>
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>

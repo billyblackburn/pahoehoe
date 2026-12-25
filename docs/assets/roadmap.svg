@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 564" width="480" height="564" role="img" aria-label="pahoehoe roadmap checklist: 5 of 12 tasks done, Array API 2023.12 at 1278 passed and 0 failed, DLPack kDLVulkan + vkshare complete">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 564" width="480" height="564" role="img" aria-label="pahoehoe roadmap checklist: 6 of 12 tasks done, Array API 2023.12 at 1278 passed and 0 failed, DLPack kDLVulkan + vkshare and SciPy 2.0rc1 complete">
   <!-- Outer frame (mobile-first single column, large readable text) -->
   <rect x="4" y="4" width="472" height="556" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
 
   <!-- Header -->
   <text x="22" y="36" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">ROADMAP &amp; STATUS</text>
-  <text x="458" y="36" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" text-anchor="end" fill="#4ade80">5 / 12 done</text>
+  <text x="458" y="36" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" text-anchor="end" fill="#4ade80">6 / 12 done</text>
 
   <!-- Progress bar -->
   <rect x="22" y="48" width="436" height="8" rx="4" fill="#1e293b"/>
-  <rect x="22" y="48" width="182" height="8" rx="4" fill="#22c55e"/>
+  <rect x="22" y="48" width="218" height="8" rx="4" fill="#22c55e"/>
 
   <!-- Surface Status 2x2 Grid -->
   <rect x="22" y="70" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
@@ -66,8 +66,9 @@
   <text x="52" y="402" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#fde68a">P1</text>
   <text x="80" y="402" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#f1f5f9">Verticals &amp; Bridges</text>
 
-  <circle cx="44" cy="428" r="7" fill="none" stroke="#64748b" stroke-width="1.8"/>
-  <text x="60" y="433" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#e2e8f0">SciPy 2.0rc1 Array API check</text>
+  <circle cx="44" cy="428" r="7.5" fill="#22c55e"/>
+  <path d="M 40.5 428 L 43 430.8 L 48 425" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="433" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">SciPy 2.0rc1 Array API check</text>
 
   <circle cx="44" cy="454" r="7" fill="none" stroke="#64748b" stroke-width="1.8"/>
   <text x="60" y="459" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#e2e8f0">PyTorch: native kDLVulkan DLPack</text>

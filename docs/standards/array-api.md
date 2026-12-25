@@ -56,6 +56,12 @@ The runner needs no runtime dependency changes to `pahoehoe`; `hypothesis`, `ndi
 - **DLPack/FFT:** 2023.12 DLPack protocol tests and `xp.fft` extension tests pass; DLPack keeps
   CPU-staged default behavior and advertises Vulkan GPU sharing only when native support is
   present.
+- **SciPy 2.0 default dispatch (`scipy==2.0.0rc1`, NumPy `2.5.5`, Python `3.12.16`, `SCIPY_ARRAY_API` unset):**
+  `test_scipy2_array_api.py` passed (`3 passed`) on both Steam Deck RADV + VVL and Mesa Lavapipe +
+  VVL across `scipy.special`, `scipy.fft`, `scipy.linalg`, `scipy.ndimage`, `scipy.signal`, and
+  `scipy.stats`; full `tests/conformance/` passed (`65 passed, 0 skipped`), `tests/test_scipy_bridge.py`
+  passed (`9 passed`), `examples/scipy_quickstart.py` converged (`fun=1.883e-13`), and the README
+  `quadratic` snippet converged (`fun=1.194e-12`).
 
 ## Known host-staged fallbacks
 
