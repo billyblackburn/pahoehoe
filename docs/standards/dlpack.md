@@ -3,7 +3,13 @@
 **Status:** Both layers are implemented, tested, and VVL-clean on RADV and Mesa Lavapipe:
 
 1. **CPU-staged default** (`__dlpack_device__()` → `(1, 0)`) so NumPy, SciPy, and Array API 2025.12 consumers keep working out of the box.
-2. **Zero-copy Vulkan GPU sharing** (`kDLVulkan = 7`) powered by vendored [`vkshare`](../../csrc/third_party/vkshare/) compiled directly into `libpahoe.so` (zero extra Python or shared-library dependencies; `libpahoe.so` links only `libvulkan.so.1` and `libc.so.6`).
+2. **Zero-copy Vulkan GPU sharing** (`kDLVulkan = 7`) powered by vendored [`vkshare`](../../csrc/third_party/vkshare/) (upstream: [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare)) compiled directly into `libpahoe.so` (zero extra Python or shared-library dependencies; `libpahoe.so` links only `libvulkan.so.1` and `libc.so.6`).
+
+## Why DLPack alone isn't cross-API GPU zero-copy
+
+DLPack standardizes tensor metadata (`shape`, `strides`, `dtype`, `deleter`), which gives GPU zero-copy only when both sides share the **same GPU backend** (for example `kDLVulkan` ↔ `kDLVulkan` or `kDLCUDA` ↔ `kDLCUDA`). Because `DLTensor` has no standard Linux external-memory FD (`OPAQUE_FD` / `DMA_BUF`) or external-semaphore fields, mismatched backends (such as Vulkan `pahoehoe` ↔ CUDA PyTorch) stage through host memory (`kDLCPU = 1`) via standard DLPack.
+
+Cross-API zero-copy interop examples (Vulkan ↔ CUDA, GBM, Wayland, and any future PyTorch/ROCm external-memory demos) live in the standalone [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare) repo (`examples/vkshare_cuda_demo.c`, `examples/vkshare_gbm_demo.c`, `examples/vkshare_wayland_demo.c`). `pahoehoe` exposes the raw FD/semaphore hooks (`export_external_buffer`, `export_semaphore`) cleanly without maintaining framework-specific wrappers.
 
 ## Default CPU-staged contract
 
@@ -46,7 +52,7 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
 - **`bool_` is rejected on the Vulkan zero-copy path:** `pahoe` stores `bool_` as 32-bit `int32` in Vulkan SSBOs, whereas DLPack `kDLBool` is 8-bit. Export/import raises `NotImplementedError` loudly; cast to `uint8`/`int32` or use CPU-staged `__dlpack__()`.
 - **Non-contiguous strides / non-zero `byte_offset`:** rejected loudly on Vulkan import.
 - **External semaphore availability:** Mesa Lavapipe supports `OPAQUE_FD` buffers (`buf_opaque=1`) but does not advertise `OPAQUE_FD` semaphores (`sem_opaque=0`) or `DMA_BUF` buffers (`dma_buf=0`). Tests gate those paths honestly via `capabilities(dev)`.
-- **PyTorch / ExecuTorch scope:** PyTorch and ExecuTorch stay out of scope as custom wrappers inside `pahoehoe` — standard CPU-staged DLPack (`torch.from_dlpack(x)` / `pahoe.from_dlpack(t)`) works out of the box, and direct `export_external_buffer` / `export_semaphore` FDs expose the building blocks if an external consumer wants Vulkan ↔ CUDA interop (matching `vkshare`'s `vkshare_cuda_demo.c`).
+- **PyTorch / ExecuTorch scope:** PyTorch and ExecuTorch stay out of scope as custom wrappers inside `pahoehoe` — standard CPU-staged DLPack (`torch.from_dlpack(x)` / `pahoe.from_dlpack(t)`) works out of the box. Cross-API zero-copy interop examples (including Vulkan ↔ CUDA matching `vkshare_cuda_demo.c`) live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare), and `pahoehoe` exposes `export_external_buffer` / `export_semaphore` FDs for external consumers.
 
 ## Verification
 

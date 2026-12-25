@@ -16,4 +16,5 @@ pytest -v tests/conformance/dlpack/
 Native GPU paths are capability-gated per device/driver (for example, Lavapipe skips external
 semaphore ping-pong when `sem_opaque=0`). See
 [`docs/standards/dlpack.md`](../../../docs/standards/dlpack.md) for the full contract, current
-limitations, and verification matrix.
+limitations, and verification matrix. Standalone cross-API external-memory/semaphore demos
+(Vulkan ↔ CUDA, GBM, Wayland) live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare).
