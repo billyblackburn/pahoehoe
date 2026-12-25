@@ -1,57 +1,11 @@
-"""Tests for expanded pahoe.nn kernels and pahoe.torch / torch_bridge DLPack wrappers."""
+"""Tests for native pahoe.nn Vulkan/Slang kernels."""
 
 from __future__ import annotations
-
-import sys
-import types
 
 import numpy as np
 import pahoe
 import pytest
 from pahoe import nn
-from pahoe import torch as pt
-
-
-class _FakeTensor:
-    def __init__(self, arr: np.ndarray):
-        self._arr = np.asarray(arr)
-        self.device = "cpu"
-        self.dtype = self._arr.dtype
-
-    def detach(self):
-        return self
-
-    def cpu(self):
-        return self
-
-    def contiguous(self):
-        return _FakeTensor(np.ascontiguousarray(self._arr))
-
-    def to(self, device=None, dtype=None):
-        _ = device
-        return _FakeTensor(self._arr.astype(dtype) if dtype is not None else self._arr)
-
-    def __dlpack__(self, **kwargs):
-        return self._arr.__dlpack__(**kwargs)
-
-    def __dlpack_device__(self):
-        return self._arr.__dlpack_device__()
-
-
-class _FakeModule:
-    def __init__(self):
-        pass
-
-
-def _install_fake_torch(monkeypatch):
-    fake = types.ModuleType("torch")
-    fake.float32 = np.float32
-    fake.zeros = lambda shape, dtype=np.float32: _FakeTensor(np.zeros(shape, dtype=dtype))
-    fake.ones = lambda shape, dtype=np.float32: _FakeTensor(np.ones(shape, dtype=dtype))
-    fake.from_dlpack = lambda obj: _FakeTensor(np.from_dlpack(obj))
-    fake.nn = types.SimpleNamespace(Module=_FakeModule, Parameter=lambda t: t)
-    monkeypatch.setitem(sys.modules, "torch", fake)
-    return fake
 
 
 def _ref_conv1d(x, w, b=None, stride=1, padding=0, dilation=1, groups=1):
@@ -267,41 +221,3 @@ def test_embedding_rope_swiglu_losses_adamw(device):
     np.testing.assert_allclose(m_gpu.to_numpy(), m_ref, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(v_gpu.to_numpy(), v_ref, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(p_gpu.to_numpy(), p_ref, rtol=1e-4, atol=1e-4)
-
-
-@pytest.mark.vulkan
-def test_torch_facade_lazy_and_dlpack_wrappers(device, monkeypatch):
-    # Missing torch -> actionable ImportError
-    monkeypatch.setitem(sys.modules, "torch", None)
-    with pytest.raises(ImportError, match="pip install torch"):
-        pt.torch_conv2d(None, None, device=device)
-
-    _install_fake_torch(monkeypatch)
-    rng = np.random.default_rng(3)
-
-    conv_mod = pt.torch_conv2d_module(2, 3, 3, padding=1, device=device)
-    conv_mod.weight = _FakeTensor(rng.normal(size=(3, 2, 3, 3)).astype(np.float32))
-    conv_mod.bias = _FakeTensor(rng.normal(size=(3,)).astype(np.float32))
-    x = _FakeTensor(rng.normal(size=(1, 2, 5, 5)).astype(np.float32))
-    y = conv_mod.forward(x)
-    assert y._arr.shape == (1, 3, 5, 5)
-    np.testing.assert_allclose(y._arr, _ref_conv2d(x._arr, conv_mod.weight._arr, conv_mod.bias._arr, padding=(1, 1)), rtol=1e-4, atol=1e-4)
-
-    emb_mod = pt.torch_embedding_module(8, 4, device=device)
-    emb_mod.weight = _FakeTensor(rng.normal(size=(8, 4)).astype(np.float32))
-    out_e = emb_mod.forward(_FakeTensor(np.array([0, 3, 7], dtype=np.int32)))
-    np.testing.assert_allclose(out_e._arr, emb_mod.weight._arr[[0, 3, 7]], atol=1e-6)
-
-    # torch_linalg bridge
-    A_np = rng.normal(size=(4, 4)).astype(np.float32)
-    spd = (A_np @ A_np.T + np.eye(4, dtype=np.float32)).astype(np.float32)
-    L_t = pt.torch_linalg("cholesky", _FakeTensor(spd), device=device)
-    np.testing.assert_allclose(L_t._arr, np.linalg.cholesky(spd), rtol=1e-4, atol=1e-4)
-
-    # torch_adamw_step wrapper
-    p_t = _FakeTensor(np.ones((4,), dtype=np.float32))
-    g_t = _FakeTensor(np.full((4,), 0.5, dtype=np.float32))
-    m_t = _FakeTensor(np.zeros((4,), dtype=np.float32))
-    v_t = _FakeTensor(np.zeros((4,), dtype=np.float32))
-    p2, m2, v2 = pt.torch_adamw_step(p_t, g_t, m_t, v_t, step=1, lr=1e-2, device=device)
-    assert p2._arr.shape == (4,) and np.all(p2._arr < 1.0)

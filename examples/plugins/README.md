@@ -30,7 +30,7 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
 
 ### DLPack (`pahoe.dlpack`)
-- [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
+- [`dlpack_example.py`](dlpack_example.py) — standard CPU DLPack + zero-copy `kDLVulkan` (`vkshare`) cross-device sharing
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
@@ -926,31 +926,31 @@ series = col.to_pandas(name="ratio")
 
 ---
 
-## PyTorch
+## DLPack (`kDLVulkan` & external handoff)
 
-**Stepping in for:** `torch.nn.Module` RMSNorm and causal fused-attention layers (the role of
-`torch.nn.RMSNorm` / `torch.nn.functional.scaled_dot_product_attention(..., is_causal=True)`),
-plus custom `torch.autograd.Function` ops via `torch_slang_op`. torch keeps tensors and modules.
+**Stepping in for:** framework-specific tensor wrappers. Any DLPack consumer (NumPy, CPU PyTorch
+tensors, JAX, etc.) interoperates directly through `arr.__dlpack__()` / `pahoe.from_dlpack(x)`.
+PyTorch and ExecuTorch stay out of scope as custom wrappers — use standard DLPack (`torch.from_dlpack(x)`
+/ `pahoe.from_dlpack(t)`).
 
-Requires `pip install torch`. Handoff uses DLPack (CPU-staged) + Slang `bwd_diff()` kernels.
+Requires no optional packages beyond `numpy` and a Vulkan 1.2+ loader.
 
 ```python
+import numpy as np
 import pahoe
-from pahoe import torch
+from pahoe import dlpack
 
-# Drop-in module backed by Vulkan/Slang kernels
-rmsnorm = torch.torch_rmsnorm_module(512, device=dev)
-y = rmsnorm(x_torch)
+# Default CPU-staged DLPack works with NumPy, CPU PyTorch tensors, etc.
+x = pahoe.asarray(np.arange(8, dtype=np.float32), device=dev)
+arr = np.from_dlpack(x)
 
-# Functional wrappers: torch_softmax, torch_log_softmax, torch_rmsnorm,
-# torch_layernorm, torch_fused_attention (causal=True supported)
-out = torch.torch_fused_attention(q, k, v, causal=True, device=dev)
-
-# Custom differentiable Slang forward/backward as a torch.autograd.Function
-slang_silu = pahoe.torch_slang_op(fwd_silu_gpu, bwd_silu_gpu, device=dev, name="SlangSiLU")
-y = slang_silu(x_torch)
-y.sum().backward()
+# Zero-copy kDLVulkan (device_type = 7) across Vulkan device contexts via vkshare
+shared = dlpack.empty_shareable((8,), np.float32, device=dev)
+cap = shared.__dlpack__(dl_device=(dlpack.DLPACK_DEVICE_VULKAN, dev.index), copy=False)
+other = dlpack.import_vulkan_dlpack(cap, device=other_dev)
 ```
+
+See [`dlpack_example.py`](dlpack_example.py) and [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
 
 ---
 
@@ -1111,11 +1111,12 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
   their sections above; they are not full reimplementations of every library feature on Vulkan.
   **Narwhals** and **Ibis** are dataframe-agnostic / relational front ends that meet pahoehoe at
   the same PyArrow boundary.
-- **Torch DLPack** handoff is CPU-staged in this version.
+- **DLPack** defaults to CPU-staged `(1, 0)` for NumPy/Array API consumers and exposes zero-copy
+  `kDLVulkan = 7` + raw `OPAQUE_FD` / `DMA_BUF` FDs via vendored `vkshare`.
 - **Polars GPU engine** (`engine="gpu"`) and **cuDF/hipDF** are NVIDIA/AMD-native engines, not
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
-- **PyTorch** and **SciPy** GPU calls require those optional packages to be installed; without
-  them the corresponding bridge functions raise an actionable `ImportError`.
+- **SciPy** GPU calls require `scipy` to be installed; without it the corresponding bridge
+  functions raise an actionable `ImportError`.
 - **Out-of-scope domain runtimes** are left to upstream tools: use FDTDX/Tidy3D/Meep for
   photonics FDTD, PyTorch/Transformers, llama.cpp, or ExecuTorch for LLM training/inference,
   and Polars/DuckDB over Parquet for EDA. `pahoe.mini_llama`, `pahoe.photonic_fdtd`, and

@@ -53,8 +53,6 @@ _LAZY_SUBMODULES = frozenset(
         "sparse",
         "spatial",
         "testing",
-        "torch",
-        "torch_bridge",
     }
 )
 
@@ -89,8 +87,6 @@ _LAZY_SYMBOLS = {
     "scipy_objective": ("scipy_bridge", "scipy_objective"),
     "scipy_residuals": ("scipy_bridge", "scipy_residuals"),
     "solve_ivp_slang": ("scipy_bridge", "solve_ivp_slang"),
-    # PyTorch protocol bridge
-    "torch_slang_op": ("torch_bridge", "torch_slang_op"),
     # Photonics inverse-design helper (custom Slang FDTD + bwd_diff kernels)
     "PhotonicFDTD": ("photonics", "PhotonicFDTD"),
     "photonic_fdtd": ("photonics", "photonic_fdtd"),
@@ -165,8 +161,6 @@ __all__ = [
     "sparse",
     "spatial",
     "testing",
-    "torch",
-    "torch_bridge",
     # Core runtime
     "AdvisedReport",
     "advise_history",
@@ -202,7 +196,6 @@ __all__ = [
     "scipy_residuals",
     "solve_ivp_slang",
     "sync_all_devices",
-    "torch_slang_op",
     "PhotonicFDTD",
     "photonic_fdtd",
     # Core Array creation

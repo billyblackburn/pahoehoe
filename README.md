@@ -13,7 +13,7 @@
 One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability surfaces so optional downstream libraries plug in lazily without separate repos. **Each adapter uses only the surface(s) it needs — none requires all four.**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=5" alt="Three-layer pahoehoe architecture: optional lazy vertical adapters over four conformance surfaces (Array API, DLPack, Arrow C Data, NumPy NEP-13/18) and one Vulkan/Slang core runtime" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=6" alt="Three-layer pahoehoe architecture: optional lazy vertical adapters over four conformance surfaces (Array API, DLPack, Arrow C Data, NumPy NEP-13/18) and one Vulkan/Slang core runtime" width="480" />
 </p>
 
 | Surface | Entry point & status |
@@ -26,9 +26,9 @@ One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — expo
 Full surface matrix & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
 
 <details>
-<summary>Roadmap &amp; conformance snapshot (6 / 12 done — expand visual)</summary>
+<summary>Roadmap &amp; conformance snapshot (6 / 11 done — expand visual)</summary>
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=5" alt="pahoehoe roadmap checklist: 6 of 12 done" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=6" alt="pahoehoe roadmap checklist: 6 of 11 done" width="480" /></a>
 </p>
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>
@@ -104,7 +104,7 @@ Runnable integration scripts grouped by conformance surface live in [`examples/p
 pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so + vendored vkshare) + C++17 Slang bridge
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, linalg/, sparse/, spatial/, random/, nn/, domains/
-├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge, torch_bridge
+├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge
 ├── apps/         # 5 reactive marimo apps (runnable as scripts or web apps)
 ├── examples/     # CI-tested plain Python scripts
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json

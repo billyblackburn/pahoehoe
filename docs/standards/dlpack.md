@@ -46,7 +46,7 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
 - **`bool_` is rejected on the Vulkan zero-copy path:** `pahoe` stores `bool_` as 32-bit `int32` in Vulkan SSBOs, whereas DLPack `kDLBool` is 8-bit. Export/import raises `NotImplementedError` loudly; cast to `uint8`/`int32` or use CPU-staged `__dlpack__()`.
 - **Non-contiguous strides / non-zero `byte_offset`:** rejected loudly on Vulkan import.
 - **External semaphore availability:** Mesa Lavapipe supports `OPAQUE_FD` buffers (`buf_opaque=1`) but does not advertise `OPAQUE_FD` semaphores (`sem_opaque=0`) or `DMA_BUF` buffers (`dma_buf=0`). Tests gate those paths honestly via `capabilities(dev)`.
-- **PyTorch consumer note:** upstream PyTorch does not natively consume `kDLVulkan` capsules yet; direct `export_external_buffer` / `export_semaphore` FDs provide the building blocks for future Vulkan ↔ CUDA interop (matching `vkshare`'s `vkshare_cuda_demo.c`).
+- **PyTorch / ExecuTorch scope:** PyTorch and ExecuTorch stay out of scope as custom wrappers inside `pahoehoe` — standard CPU-staged DLPack (`torch.from_dlpack(x)` / `pahoe.from_dlpack(t)`) works out of the box, and direct `export_external_buffer` / `export_semaphore` FDs expose the building blocks if an external consumer wants Vulkan ↔ CUDA interop (matching `vkshare`'s `vkshare_cuda_demo.c`).
 
 ## Verification
 

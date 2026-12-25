@@ -63,11 +63,11 @@ saxpy(x=x, y=y, out=out, a=3.0)
 pahoe.testing.assert_allclose(out, np.full(4096, 5.0, np.float32))
 ```
 
-## Recipe 2: Bridge Hot GPU Kernels Into SciPy, PyTorch, DuckDB, Polars, pandas & ArviZ
+## Recipe 2: Bridge Hot GPU Kernels Into SciPy, DLPack, DuckDB, Polars, pandas & ArviZ
 ```python
 import pahoe
 from pahoe import arrow as pa_gpu
-from pahoe import torch_bridge as tb
+from pahoe import dlpack
 
 # 1. SciPy APIs stay standard SciPy; pahoe supplies the GPU-backed callables
 #    (scipy.optimize.minimize, least_squares, scipy.sparse.linalg.cg/eigsh, solve_ivp, scipy.fft)
@@ -83,10 +83,10 @@ u, info = cg(A, b, rtol=1e-5)
 sol = solve_ivp(pahoe.ode_rhs(rhs_gpu, shape=(H, W)), (0.0, 2.0), u0.ravel(), method="RK45")
 # Shortcut wrappers pahoe.minimize_slang / least_squares_slang / solve_ivp_slang also exist.
 
-# 2. PyTorch autograd.Function (Slang bwd_diff) + drop-in nn.Module / functional layers via DLPack
-slang_op = pahoe.torch_slang_op(fwd_fn, bwd_fn)
-rms = tb.torch_rmsnorm_module(dim)
-out = tb.torch_fused_attention(q, k, v, causal=True)
+# 2. Zero-copy kDLVulkan DLPack sharing across Vulkan devices via vendored vkshare
+shared = dlpack.empty_shareable((1024,), dtype=np.float32)
+cap = shared.__dlpack__(dl_device=(dlpack.DLPACK_DEVICE_VULKAN, shared.device.index), copy=False)
+other = dlpack.import_vulkan_dlpack(cap, device=other_dev)
 
 # 3. DuckDB SQL inline GPU Arrow UDF & Polars LazyFrame inline GPU expression
 pa_gpu.register_duckdb_udf(con, "gpu_div", lambda a, b: pa_gpu.div(a, b), ["DOUBLE", "DOUBLE"], "DOUBLE")
@@ -121,7 +121,7 @@ dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> fl
 - `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0) — format I/O only; use PyTorch/Transformers/llama.cpp/ExecuTorch for full LLM runtimes
 - `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
-- `pahoe.torch_bridge` — `torch_slang_op` (`torch.autograd.Function`), `torch_softmax`/`torch_log_softmax`/`torch_rmsnorm`/`torch_layernorm`/`torch_fused_attention`, and `torch_*_module` (`torch.nn.Module`) factories over DLPack
+- `pahoe.dlpack` — CPU-staged default (`(1, 0)`) + zero-copy `kDLVulkan = 7` (`dl_device=(7, idx)`, `export_vulkan_dlpack`, `import_vulkan_dlpack`, `empty_shareable`, `export_external_buffer`, `import_external_buffer`, `export_semaphore`, `import_semaphore`) via vendored `vkshare`
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
 - Reference-only workloads (internal tests/optional CLI helpers, not recommended replacement APIs): `pahoe.mini_llama` (use PyTorch/Transformers/llama.cpp/ExecuTorch), `pahoe.photonic_fdtd` (use FDTDX/Tidy3D/Meep), and `pahoe.eda` (use Polars/DuckDB over Parquet)
 - `apps/` — Reactive **marimo** apps (`marimo run apps/slang_studio.py`, `nbody.py`, `gray_scott.py`, `power_plants_map.py`, `bayesian_hmc.py`); shared live MJPEG/HUD helper in `apps/_stream.py`
