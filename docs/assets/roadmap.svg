@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 564" width="480" height="564" role="img" aria-label="pahoehoe roadmap checklist: 3 of 12 tasks done, Array API 2023.12 at 1278 passed and 0 failed">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 564" width="480" height="564" role="img" aria-label="pahoehoe roadmap checklist: 5 of 12 tasks done, Array API 2023.12 at 1278 passed and 0 failed, DLPack kDLVulkan + vkshare complete">
   <!-- Outer frame (mobile-first single column, large readable text) -->
   <rect x="4" y="4" width="472" height="556" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
 
   <!-- Header -->
   <text x="22" y="36" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">ROADMAP &amp; STATUS</text>
-  <text x="458" y="36" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" text-anchor="end" fill="#4ade80">3 / 12 done</text>
+  <text x="458" y="36" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" text-anchor="end" fill="#4ade80">5 / 12 done</text>
 
   <!-- Progress bar -->
   <rect x="22" y="48" width="436" height="8" rx="4" fill="#1e293b"/>
-  <rect x="22" y="48" width="109" height="8" rx="4" fill="#22c55e"/>
+  <rect x="22" y="48" width="182" height="8" rx="4" fill="#22c55e"/>
 
   <!-- Surface Status 2x2 Grid -->
   <rect x="22" y="70" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
@@ -17,9 +17,9 @@
   <text x="222" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="end" fill="#4ade80">1278/0/58</text>
 
   <rect x="246" y="70" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <circle cx="260" cy="88" r="4.5" fill="#fbbf24"/>
+  <circle cx="260" cy="88" r="4.5" fill="#22c55e"/>
   <text x="272" y="93" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">DLPack</text>
-  <text x="446" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#fde68a">CPU-staged</text>
+  <text x="446" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#4ade80">kDLVulkan</text>
 
   <rect x="22" y="114" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
   <circle cx="36" cy="132" r="4.5" fill="#22c55e"/>
@@ -44,11 +44,13 @@
   <circle cx="44" cy="246" r="7" fill="none" stroke="#64748b" stroke-width="1.8"/>
   <text x="60" y="251" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#e2e8f0">Audit host-staged fallbacks</text>
 
-  <circle cx="44" cy="272" r="7" fill="none" stroke="#64748b" stroke-width="1.8"/>
-  <text x="60" y="277" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#e2e8f0">DLPack: wire vkshare (kDLVulkan)</text>
+  <circle cx="44" cy="272" r="7.5" fill="#22c55e"/>
+  <path d="M 40.5 272 L 43 274.8 L 48 269" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="277" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">DLPack: wire vkshare (kDLVulkan)</text>
 
-  <circle cx="44" cy="298" r="7" fill="none" stroke="#64748b" stroke-width="1.8"/>
-  <text x="60" y="303" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#e2e8f0">DLPack: flip capability flags</text>
+  <circle cx="44" cy="298" r="7.5" fill="#22c55e"/>
+  <path d="M 40.5 298 L 43 300.8 L 48 295" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="303" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">DLPack: flip capability flags</text>
 
   <circle cx="44" cy="324" r="7.5" fill="#22c55e"/>
   <path d="M 40.5 324 L 43 326.8 L 48 321" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>

@@ -1,71 +1,57 @@
 # DLPack conformance surface
 
-**Status:** CPU-staged exchange is implemented and tested. Zero-copy Vulkan GPU
-(`kDLVulkan`, device type `7`) exchange is scaffolded only — `pahoe.dlpack` exposes the API
-and native hook names, but it raises loudly until the runtime external-memory path lands.
+**Status:** Both layers are implemented, tested, and VVL-clean on RADV and Mesa Lavapipe:
 
-## What works today
+1. **CPU-staged default** (`__dlpack_device__()` → `(1, 0)`) so NumPy, SciPy, and Array API 2023.12 consumers keep working out of the box.
+2. **Zero-copy Vulkan GPU sharing** (`kDLVulkan = 7`) powered by vendored [`vkshare`](../../csrc/third_party/vkshare/) compiled directly into `libpahoe.so` (zero extra Python or shared-library dependencies; `libpahoe.so` links only `libvulkan.so.1` and `libc.so.6`).
 
-`pahoe.Array` implements the Python DLPack protocol on the host staging path:
+## Default CPU-staged contract
 
-- `Array.__dlpack_device__()` → `(1, 0)` (`kDLCPU`, device 0). This is honest: the capsule
-  contains CPU memory, not a Vulkan device pointer.
-- `Array.__dlpack__(*, stream=None, max_version=None, dl_device=None, copy=None)` → a
-  standard DLPack capsule from a contiguous host copy; `dl_device` other than `(1, 0)`
-  raises `BufferError`.
-- `pahoe.from_dlpack(x, *, device=None, copy=None)` imports NumPy/PyTorch/JAX host objects
-  and `pahoe.Array`s; explicitly rejects unsupported `dl_device`.
-- `pahoe.torch_bridge` uses this path (host-staged) to wrap Slang `bwd_diff` ops as
-  `torch.autograd.Function`s.
+- `Array.__dlpack_device__()` → `(1, 0)` (`kDLCPU`, device 0). Default `__dlpack__()` stays honest so NumPy (`np.from_dlpack(x)`) and the Array API 2023.12 suite (`1278 passed / 0 failed / 58 skipped`) work seamlessly.
+- `Array.__dlpack__(*, stream=None, max_version=None, dl_device=None, copy=None)`:
+  - `dl_device=None` or `(1, 0)`: returns a standard CPU DLPack capsule from a contiguous host copy.
+  - `dl_device=(7, dev_idx)`: routes to `pahoe.dlpack.export_vulkan_dlpack()` when `dev_idx == array.device.index` and external memory is supported; otherwise raises `BufferError`.
+  - Any other `dl_device`: raises `BufferError`.
+- `pahoe.from_dlpack(x, *, device=None, copy=None)`:
+  - Imports raw `kDLVulkan` PyCapsules directly on the GPU.
+  - Transfers `pahoe.Array` across two `Device` handles sharing the same Vulkan `deviceUUID` via `kDLVulkan` with **zero host transfers**.
+  - Falls back to host-staged import for CPU providers (NumPy, CPU PyTorch tensors, `bool_`).
 
-Conformance tests: `tests/conformance/dlpack/test_dlpack_protocol.py`.
+## Zero-copy Vulkan DLPack (`kDLVulkan = 7`)
 
-## GPU scaffold (`pahoe.dlpack`)
+Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit `ea65d43`) and `python/pahoe/dlpack.py`:
 
-The new module owns the DLPack protocol surface so `array.py` stays focused on array math:
+- **Extensions enabled when advertised:** `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf` (paired with external memory FD), `VK_KHR_external_semaphore_fd`, and `VkPhysicalDeviceTimelineSemaphoreFeatures`.
+- **Honest probing (`pahoe.dlpack.capabilities(device)`):** probes `vkshare_device_caps` and `vkshare_query_buffer_support` with `STORAGE_BUFFER | TRANSFER_SRC | TRANSFER_DST` usage, plus native hook symbols (`pahoe_buf_export_vulkan_dlpack`, `pahoe_buf_import_vulkan_dlpack`).
+  - Reports `vulkan_device_export=True` and `vulkan_external_memory=True` only when `vkshare`, both native hooks, and at least one export+import handle type are available.
+  - Prefers `OPAQUE_FD` (supported on RADV, NVIDIA, and Lavapipe); also supports `DMA_BUF` where advertised (e.g. RADV, NVIDIA).
+- **Capsule ABI & lifetime:**
+  - Supports both DLPack v1.0 (`"dltensor_versioned"`, `DLManagedTensorVersioned`) and legacy v0.8 (`"dltensor"`, `DLManagedTensor`).
+  - `DLTensor.data` points to `PahoeVulkanDLPackHandle` (`magic`, `version`, `struct_size`, `FD_CLOEXEC` `fd`, `handle_type`, `dedicated_allocation`, `size`, `allocation_size`, `semaphore_fd`, `device_uuid[16]`).
+  - Uses a pure-C11 `PyCapsule` destructor (via `pahoe_dlpack_set_capsule_api`) so unconsumed capsules close their FDs and free metadata deterministically with zero leaks and no Python refcount cycles.
+  - On successful import, the capsule is renamed to `"used_dltensor_versioned"` / `"used_dltensor"` and released; double consumption raises `BufferError`.
+- **Allocation & copy policy:**
+  - `pahoe.dlpack.empty_shareable(shape, dtype, *, device=None, handle_type="auto")` allocates an exportable external buffer (never returned to the internal freelist pool).
+  - `export_vulkan_dlpack(arr, copy=False)` shares the exact backing memory FD with zero copy (true GPU aliasing across `Device` instances); rejects non-shareable pooled buffers with `BufferError`.
+  - `export_vulkan_dlpack(arr, copy=None)` (default) shares shareable buffers directly and performs a GPU-side device-to-device `vkCmdCopyBuffer` for regular pooled buffers (`copy=True` always copies).
+- **Direct `vkshare` primitives** (for cross-process Vulkan and Vulkan ↔ CUDA/ROCm interop):
+  - `export_external_buffer(array, *, handle_type="auto", copy=None) -> ExternalBufferHandle`
+  - `import_external_buffer(handle_or_fd, shape=None, dtype=None, *, device=None, handle_type=None) -> Array`
+  - `export_semaphore(device=None, *, timeline=True, initial_value=0) -> ExternalSemaphore`
+  - `import_semaphore(fd, device=None, *, timeline=True) -> ExternalSemaphore`
+  - `Device.flush_sync(*, wait_sem=None, wait_value=0, signal_sem=None, signal_value=0)`
 
-- Constants: `DLPACK_DEVICE_CPU = 1`, `DLPACK_DEVICE_VULKAN = 7`.
-- `capabilities(device=None) -> DLPackCapabilities` reports the truth:
-  `cpu_staged_export=True`, `vulkan_device_export=False`, `vulkan_external_memory=False`.
-- `vulkan_dlpack_supported(device=None) -> bool` (currently `False`).
-- `export_vulkan_dlpack(array)` / `import_vulkan_dlpack(capsule, *, device=None)` raise
-  `NotImplementedError` with an actionable message while unsupported.
-- Reserved native runtime hook names checked by `capabilities()`:
-  `pahoe_buf_export_vulkan_dlpack` and `pahoe_buf_import_vulkan_dlpack`.
+## Known limitations
 
-Do not advertise `kDLVulkan` until the native path is real and tested.
+- **`bool_` is rejected on the Vulkan zero-copy path:** `pahoe` stores `bool_` as 32-bit `int32` in Vulkan SSBOs, whereas DLPack `kDLBool` is 8-bit. Export/import raises `NotImplementedError` loudly; cast to `uint8`/`int32` or use CPU-staged `__dlpack__()`.
+- **Non-contiguous strides / non-zero `byte_offset`:** rejected loudly on Vulkan import.
+- **External semaphore availability:** Mesa Lavapipe supports `OPAQUE_FD` buffers (`buf_opaque=1`) but does not advertise `OPAQUE_FD` semaphores (`sem_opaque=0`) or `DMA_BUF` buffers (`dma_buf=0`). Tests gate those paths honestly via `capabilities(dev)`.
+- **PyTorch consumer note:** upstream PyTorch does not natively consume `kDLVulkan` capsules yet; direct `export_external_buffer` / `export_semaphore` FDs provide the building blocks for future Vulkan ↔ CUDA interop (matching `vkshare`'s `vkshare_cuda_demo.c`).
 
-## Roadmap: zero-copy Vulkan DLPack
+## Verification
 
-1. **Native runtime (C11 / `csrc/pahoe_runtime.c`)**
-   - Export/import `VkBuffer` backing memory with `VK_KHR_external_memory_fd` +
-     `VK_EXT_external_memory_dma_buf` (`DMA_BUF`) or `OPAQUE_FD`, with dedicated
-     allocations where drivers require them.
-   - External semaphore synchronization (`VK_KHR_external_semaphore_fd`) or explicit
-     ownership protocol; document who signals/waits.
-   - Add `pahoe_buf_export_vulkan_dlpack` / `pahoe_buf_import_vulkan_dlpack` (or an
-     equivalent descriptor API) and expose capability bits per device/driver.
-   - **First consumer for `vkshare`:** reuse the standalone `vkshare` bridge for the
-     external-memory/semaphore plumbing instead of writing a second path inside
-     pahoehoe. vkshare attaches to caller-owned Vulkan handles and never creates a
-     `VkDevice`/queue, so pahoehoe keeps device ownership while vkshare handles
-     external memory export/import and semaphore FDs.
-2. **Python capsule layer (`pahoe/dlpack.py`)**
-   - Export a `DLManagedTensorVersioned` capsule reporting `kDLVulkan = 7`, with exact
-     shape/strides/dtype, buffer size/offset, lifetime deleter, and stream semantics.
-   - Import a `kDLVulkan` capsule into a `pahoe.Array` without host staging; validate
-     dtype/device/version and fail loudly on unsupported combinations.
-   - Keep the CPU-staged `__dlpack__` fallback for host consumers.
-3. **Conformance tests**
-   - Device tuple is `(7, 0)` only when external memory is actually exported.
-   - Lifetime/refcount: capsule stays valid after source array is dropped until deleter.
-   - Sync: producer/consumer ordering via stream/semaphore; no hidden `to_numpy()` copy.
-   - Cross-process/device smoke test where a Vulkan-capable consumer exists; otherwise
-     round-trip through our own importer plus negative tests for unsupported drivers.
-4. **Documentation/claims**
-   - Update `capabilities()`, this page, README, and the Array API `dlpack` tests together.
+Conformance suite: `tests/conformance/dlpack/test_dlpack_protocol.py` (`pytest -v tests/conformance/`).
 
-This is the same standards gap described in the r/vulkan post *“Is there a missing
-standard contract for Vulkan external memory/semaphores on Linux?”* — Python has DLPack
-and Arrow C Data for data handoff; Vulkan external memory/semaphore glue still needs a
-portable contract before GPU DLPack can be a clean cross-vendor guarantee.
+- **Steam Deck RADV + VVL (`pixi run test-vvl`):** `315 passed, 1 skipped` (including `opaque_fd`, `dma_buf`, zero-copy aliasing, 0 FD leaks across 50 dropped capsules, closed-source-device import, and cross-device timeline semaphore ping-pong).
+- **Mesa Lavapipe + VVL (`pixi run test-lavapipe`):** `314 passed, 2 skipped` (`OPAQUE_FD` + `kDLVulkan` v1.0 & legacy pass; semaphore ping-pong skipped cleanly due to `sem_opaque=0`).
+- **Shared library linkage (`readelf -d build/libpahoe.so`):** `libvulkan.so.1`, `libc.so.6`, `ld-linux-x86-64.so.2` only.

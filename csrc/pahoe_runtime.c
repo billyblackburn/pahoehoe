@@ -7,14 +7,24 @@
  *   - Size-bucketed HOST_VISIBLE|HOST_COHERENT storage buffer pool so temporary
  *     pahoe.Array allocations reuse pre-mapped VkBuffers in O(1).
  */
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "pahoe_runtime.h"
 #include "pahoe_bindings.h"
+#include "vkshare.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <vulkan/vulkan.h>
+
+#define PAHOE_EXT_BUF_USAGE \
+    (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)
 
 #define PAHOE_MAX_BATCH_DISPATCHES 256u
 #define PAHOE_POOL_BUCKETS 32u
@@ -37,12 +47,22 @@ const char *pahoe_last_error(void) {
 struct PahoeBuffer {
     VkBuffer buffer;
     VkDeviceMemory memory;
-    uint64_t size;       /* logical requested size */
-    uint64_t capacity;   /* power-of-two backing allocation size */
+    uint64_t size;            /* logical requested size */
+    uint64_t capacity;        /* power-of-two backing allocation size (or allocation_size for external) */
+    uint64_t allocation_size; /* Vulkan memory allocation size (external buffers) */
     uint32_t bucket;
-    int32_t is_device_local; /* 1 = discrete VRAM (uses staging copy), 0 = host-mapped */
+    int32_t is_device_local;  /* 1 = discrete VRAM (uses staging copy), 0 = host-mapped */
+    int32_t is_external;      /* 1 = vkshare-backed external memory (never pooled) */
+    int32_t export_fd;        /* owned CLOEXEC export fd for shareable created buffers, or -1 */
+    int32_t ext_handle_type;  /* PAHOE_EXT_HANDLE_* */
+    int32_t dedicated_allocation;
     void *mapped;
     struct PahoeBuffer *next;
+};
+
+struct PahoeSemaphore {
+    vkshare_semaphore_t handle;
+    int32_t timeline;
 };
 
 struct PahoeContext {
@@ -51,6 +71,8 @@ struct PahoeContext {
     VkDevice device;
     VkQueue queue;
     uint32_t queue_family;
+    int32_t device_index;
+    uint8_t device_uuid[16];
     VkCommandPool cmd_pool;
     VkCommandBuffer cmd_buf;
     VkFence fence;
@@ -61,6 +83,7 @@ struct PahoeContext {
     int32_t has_float64;
     int32_t has_int64;
     int32_t has_memory_budget;
+    int32_t has_timeline_semaphore;
     int32_t primary_heap;
     uint64_t heap_total_bytes;
     uint32_t subgroup_size;
@@ -68,6 +91,8 @@ struct PahoeContext {
     char driver_info[128];
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
+    vkshare_device_t *vkshare;
+    PahoeExternalMemoryCaps ext_caps;
 
     /* Reusable host-visible staging buffer for discrete DEVICE_LOCAL transfers */
     VkBuffer staging_buf;
@@ -122,6 +147,7 @@ static void buf_free_now(PahoeContext *ctx, PahoeBuffer *buf) {
     if (buf->mapped) vkUnmapMemory(ctx->device, buf->memory);
     if (buf->buffer) vkDestroyBuffer(ctx->device, buf->buffer, NULL);
     if (buf->memory) vkFreeMemory(ctx->device, buf->memory, NULL);
+    if (buf->export_fd >= 0) close(buf->export_fd);
     free(buf);
 }
 
@@ -145,6 +171,10 @@ static void buf_free_accounted(PahoeContext *ctx, PahoeBuffer *buf) {
 }
 
 static void buf_recycle(PahoeContext *ctx, PahoeBuffer *buf) {
+    if (buf->is_external) {
+        buf_free_accounted(ctx, buf);
+        return;
+    }
     uint32_t b = buf->bucket;
     if (b < PAHOE_POOL_BUCKETS &&
         ctx->pool_counts[b] < PAHOE_POOL_MAX_PER_BUCKET &&
@@ -425,6 +455,7 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         return NULL;
     }
     ctx->phys = devs[device_index];
+    ctx->device_index = device_index;
     free(devs);
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
@@ -457,8 +488,12 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         !env_is_enabled("PAHOE_FORCE_UNIFIED")) {
         ctx->force_staging = 1;
     }
+    VkPhysicalDeviceIDProperties id_props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
+    };
     VkPhysicalDeviceDriverProperties driver_props = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+        .pNext = &id_props,
     };
     VkPhysicalDeviceSubgroupProperties sg_props = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
@@ -472,6 +507,7 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     ctx->subgroup_size = sg_props.subgroupSize;
     snprintf(ctx->driver_name, sizeof(ctx->driver_name), "%s", driver_props.driverName);
     snprintf(ctx->driver_info, sizeof(ctx->driver_info), "%s", driver_props.driverInfo);
+    memcpy(ctx->device_uuid, id_props.deviceUUID, sizeof(ctx->device_uuid));
 
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &qf_count, NULL);
@@ -507,6 +543,19 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         ctx->has_int64 = 1;
     }
 
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline_supported = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+    };
+    VkPhysicalDeviceFeatures2 features2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &timeline_supported,
+    };
+    vkGetPhysicalDeviceFeatures2(ctx->phys, &features2);
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline_enable = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+        .timelineSemaphore = timeline_supported.timelineSemaphore ? VK_TRUE : VK_FALSE,
+    };
+
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -514,15 +563,30 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         .queueCount = 1,
         .pQueuePriorities = &prio,
     };
+    const char *enabled_exts[4];
+    uint32_t ext_count = 0;
     int32_t use_memory_budget = has_device_extension(ctx->phys, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-    const char *enabled_exts[1] = {VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+    if (use_memory_budget) {
+        enabled_exts[ext_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    }
+    int32_t use_ext_mem_fd = has_device_extension(ctx->phys, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    if (use_ext_mem_fd) {
+        enabled_exts[ext_count++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+        if (has_device_extension(ctx->phys, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
+            enabled_exts[ext_count++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
+        }
+    }
+    if (has_device_extension(ctx->phys, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
+        enabled_exts[ext_count++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+    }
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = timeline_supported.timelineSemaphore ? &timeline_enable : NULL,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &qci,
         .pEnabledFeatures = &enabled_features,
-        .enabledExtensionCount = use_memory_budget ? 1u : 0u,
-        .ppEnabledExtensionNames = use_memory_budget ? enabled_exts : NULL,
+        .enabledExtensionCount = ext_count,
+        .ppEnabledExtensionNames = ext_count ? enabled_exts : NULL,
     };
     rc = vkCreateDevice(ctx->phys, &dci, NULL, &ctx->device);
     if (rc != VK_SUCCESS) {
@@ -533,6 +597,53 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     }
     vkGetDeviceQueue(ctx->device, ctx->queue_family, 0, &ctx->queue);
     ctx->has_memory_budget = use_memory_budget;
+    ctx->has_timeline_semaphore = timeline_supported.timelineSemaphore ? 1 : 0;
+
+    ctx->ext_caps.default_handle_type = -1;
+    memcpy(ctx->ext_caps.device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid));
+    if (vkshare_device_create(ctx->instance, ctx->phys, ctx->device, &ctx->vkshare) == VK_SUCCESS && ctx->vkshare) {
+        vkshare_caps_t vcaps = {0};
+        if (vkshare_device_caps(ctx->vkshare, &vcaps) == VK_SUCCESS) {
+            ctx->ext_caps.has_vkshare = 1;
+            ctx->ext_caps.external_memory_fd = vcaps.external_memory_fd ? 1 : 0;
+            ctx->ext_caps.external_memory_dma_buf = (use_ext_mem_fd && vcaps.external_memory_dma_buf) ? 1 : 0;
+            ctx->ext_caps.external_semaphore_fd = vcaps.external_semaphore_fd ? 1 : 0;
+            ctx->ext_caps.semaphore_opaque_fd_export = vcaps.semaphore_opaque_fd_export ? 1 : 0;
+            ctx->ext_caps.semaphore_opaque_fd_import = vcaps.semaphore_opaque_fd_import ? 1 : 0;
+            ctx->ext_caps.timeline_semaphore = (ctx->has_timeline_semaphore && vcaps.timeline_semaphore) ? 1 : 0;
+
+            if (vcaps.external_memory_fd) {
+                VkExternalMemoryFeatureFlags feats = 0;
+                vkshare_buffer_info_t probe = {
+                    .size = 4096u,
+                    .usage = PAHOE_EXT_BUF_USAGE,
+                    .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+                    .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+                };
+                if (vkshare_query_buffer_support(ctx->vkshare, &probe, &feats) == VK_SUCCESS) {
+                    ctx->ext_caps.opaque_fd_buffer_export =
+                        (feats & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? 1 : 0;
+                    ctx->ext_caps.opaque_fd_buffer_import =
+                        (feats & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? 1 : 0;
+                }
+                if (ctx->ext_caps.external_memory_dma_buf) {
+                    feats = 0;
+                    probe.handle_type = VKSHARE_HANDLE_DMA_BUF;
+                    if (vkshare_query_buffer_support(ctx->vkshare, &probe, &feats) == VK_SUCCESS) {
+                        ctx->ext_caps.dma_buf_buffer_export =
+                            (feats & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? 1 : 0;
+                        ctx->ext_caps.dma_buf_buffer_import =
+                            (feats & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? 1 : 0;
+                    }
+                }
+            }
+            if (ctx->ext_caps.opaque_fd_buffer_export && ctx->ext_caps.opaque_fd_buffer_import) {
+                ctx->ext_caps.default_handle_type = PAHOE_EXT_HANDLE_OPAQUE_FD;
+            } else if (ctx->ext_caps.dma_buf_buffer_export && ctx->ext_caps.dma_buf_buffer_import) {
+                ctx->ext_caps.default_handle_type = PAHOE_EXT_HANDLE_DMA_BUF;
+            }
+        }
+    }
 
     VkCommandPoolCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -692,6 +803,10 @@ void pahoe_ctx_destroy(PahoeContext *ctx) {
         if (ctx->batch_dpool) vkDestroyDescriptorPool(ctx->device, ctx->batch_dpool, NULL);
         if (ctx->fence) vkDestroyFence(ctx->device, ctx->fence, NULL);
         if (ctx->cmd_pool) vkDestroyCommandPool(ctx->device, ctx->cmd_pool, NULL);
+        if (ctx->vkshare) {
+            vkshare_device_destroy(ctx->vkshare);
+            ctx->vkshare = NULL;
+        }
         vkDestroyDevice(ctx->device, NULL);
     }
     if (ctx->instance) vkDestroyInstance(ctx->instance, NULL);
@@ -806,6 +921,7 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
     buf->size = size_bytes;
     buf->capacity = alloc_size;
     buf->bucket = bucket;
+    buf->export_fd = -1;
 
     VkBufferCreateInfo bci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -1180,4 +1296,758 @@ int32_t pahoe_dispatch(
     vkCmdDispatch(ctx->cmd_buf, gx, gy, gz);
     ctx->batch_count += 1u;
     return 0;
+}
+
+/* =========================================================================
+ * External memory (vkshare), external semaphores & zero-copy Vulkan DLPack
+ * ========================================================================= */
+
+typedef struct {
+    uint32_t major;
+    uint32_t minor;
+} PahoeDLPackVersion;
+
+typedef struct {
+    int32_t device_type;
+    int32_t device_id;
+} PahoeDLDevice;
+
+typedef struct {
+    uint8_t code;
+    uint8_t bits;
+    uint16_t lanes;
+} PahoeDLDataType;
+
+typedef struct {
+    void *data;
+    PahoeDLDevice device;
+    int32_t ndim;
+    PahoeDLDataType dtype;
+    int64_t *shape;
+    int64_t *strides;
+    uint64_t byte_offset;
+} PahoeDLTensor;
+
+typedef struct PahoeDLManagedTensor {
+    PahoeDLTensor dl_tensor;
+    void *manager_ctx;
+    void (*deleter)(struct PahoeDLManagedTensor *self);
+} PahoeDLManagedTensor;
+
+typedef struct PahoeDLManagedTensorVersioned {
+    PahoeDLPackVersion version;
+    void *manager_ctx;
+    void (*deleter)(struct PahoeDLManagedTensorVersioned *self);
+    uint64_t flags;
+    PahoeDLTensor dl_tensor;
+} PahoeDLManagedTensorVersioned;
+
+typedef struct PahoeDLPackManager {
+    union {
+        PahoeDLManagedTensorVersioned versioned;
+        PahoeDLManagedTensor legacy;
+    } box;
+    PahoeVulkanDLPackHandle handle;
+    int64_t shape[PAHOE_DLPACK_MAX_NDIM];
+    int64_t strides[PAHOE_DLPACK_MAX_NDIM];
+} PahoeDLPackManager;
+
+typedef const char *(*PahoePyCapsuleGetNameFn)(void *capsule);
+typedef void *(*PahoePyCapsuleGetPointerFn)(void *capsule, const char *name);
+
+static PahoePyCapsuleGetNameFn g_pycapsule_get_name = NULL;
+static PahoePyCapsuleGetPointerFn g_pycapsule_get_pointer = NULL;
+
+static int32_t resolve_handle_type(
+    const PahoeContext *ctx,
+    int32_t handle_type,
+    int32_t need_export,
+    int32_t need_import,
+    int32_t *out_type
+) {
+    if (!ctx || !out_type) {
+        set_error("NULL context or output handle type");
+        return -1;
+    }
+    if (!ctx->vkshare || !ctx->ext_caps.has_vkshare || !ctx->ext_caps.external_memory_fd) {
+        set_error("Vulkan external memory (VK_KHR_external_memory_fd / vkshare) is not available on this device");
+        return -2;
+    }
+    if (handle_type < 0) {
+        if (ctx->ext_caps.default_handle_type >= 0) {
+            int32_t d = ctx->ext_caps.default_handle_type;
+            int32_t ok_exp = (d == PAHOE_EXT_HANDLE_OPAQUE_FD)
+                ? ctx->ext_caps.opaque_fd_buffer_export
+                : ctx->ext_caps.dma_buf_buffer_export;
+            int32_t ok_imp = (d == PAHOE_EXT_HANDLE_OPAQUE_FD)
+                ? ctx->ext_caps.opaque_fd_buffer_import
+                : ctx->ext_caps.dma_buf_buffer_import;
+            if ((!need_export || ok_exp) && (!need_import || ok_imp)) {
+                *out_type = d;
+                return 0;
+            }
+        }
+        if ((!need_export || ctx->ext_caps.opaque_fd_buffer_export) &&
+            (!need_import || ctx->ext_caps.opaque_fd_buffer_import)) {
+            *out_type = PAHOE_EXT_HANDLE_OPAQUE_FD;
+            return 0;
+        }
+        if ((!need_export || ctx->ext_caps.dma_buf_buffer_export) &&
+            (!need_import || ctx->ext_caps.dma_buf_buffer_import)) {
+            *out_type = PAHOE_EXT_HANDLE_DMA_BUF;
+            return 0;
+        }
+        set_error("no external buffer handle type supports required export/import operations on this device");
+        return -3;
+    }
+    if (handle_type != PAHOE_EXT_HANDLE_OPAQUE_FD && handle_type != PAHOE_EXT_HANDLE_DMA_BUF) {
+        set_error("invalid external handle type %d (expected 0=dma_buf or 1=opaque_fd)", handle_type);
+        return -1;
+    }
+    if (handle_type == PAHOE_EXT_HANDLE_OPAQUE_FD) {
+        if (need_export && !ctx->ext_caps.opaque_fd_buffer_export) {
+            set_error("OPAQUE_FD storage buffer export is not supported on this device");
+            return -3;
+        }
+        if (need_import && !ctx->ext_caps.opaque_fd_buffer_import) {
+            set_error("OPAQUE_FD storage buffer import is not supported on this device");
+            return -3;
+        }
+    } else {
+        if (!ctx->ext_caps.external_memory_dma_buf) {
+            set_error("VK_EXT_external_memory_dma_buf is not available on this device");
+            return -3;
+        }
+        if (need_export && !ctx->ext_caps.dma_buf_buffer_export) {
+            set_error("DMA_BUF storage buffer export is not supported on this device");
+            return -3;
+        }
+        if (need_import && !ctx->ext_caps.dma_buf_buffer_import) {
+            set_error("DMA_BUF storage buffer import is not supported on this device");
+            return -3;
+        }
+    }
+    *out_type = handle_type;
+    return 0;
+}
+
+int32_t pahoe_device_external_memory_caps(const PahoeContext *ctx, PahoeExternalMemoryCaps *out) {
+    if (!ctx || !out) {
+        set_error("NULL context or output pointer");
+        return -1;
+    }
+    *out = ctx->ext_caps;
+    return 0;
+}
+
+int32_t pahoe_buf_is_external(const PahoeBuffer *buf) {
+    return buf ? buf->is_external : 0;
+}
+
+PahoeBuffer *pahoe_buf_create_external(PahoeContext *ctx, uint64_t size_bytes, int32_t handle_type) {
+    int32_t resolved = -1;
+    if (resolve_handle_type(ctx, handle_type, 1, 0, &resolved) != 0) {
+        return NULL;
+    }
+    uint64_t vk_size = size_bytes > 0 ? size_bytes : 4u;
+    vkshare_buffer_info_t info = {
+        .size = vk_size,
+        .usage = PAHOE_EXT_BUF_USAGE,
+        .handle_type = (vkshare_handle_type_t)resolved,
+        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+    };
+    vkshare_buffer_t vkbuf = {0};
+    int fd = -1;
+    VkResult rc = vkshare_export_buffer(ctx->vkshare, &info, &vkbuf, &fd);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_export_buffer failed (%d): %s", (int)rc, vkshare_last_error());
+        return NULL;
+    }
+    PahoeBuffer *buf = (PahoeBuffer *)calloc(1, sizeof(PahoeBuffer));
+    if (!buf) {
+        if (fd >= 0) close(fd);
+        vkshare_buffer_destroy(ctx->vkshare, &vkbuf);
+        set_error("out of host memory");
+        return NULL;
+    }
+    buf->buffer = vkbuf.buffer;
+    buf->memory = vkbuf.memory;
+    buf->size = size_bytes;
+    buf->capacity = vkbuf.allocation_size;
+    buf->allocation_size = vkbuf.allocation_size;
+    buf->bucket = PAHOE_POOL_BUCKETS;
+    buf->is_device_local = 1;
+    buf->is_external = 1;
+    buf->export_fd = fd;
+    buf->ext_handle_type = resolved;
+    buf->dedicated_allocation = vkbuf.dedicated_allocation ? 1 : 0;
+
+    ctx->live_alloc_bytes += buf->capacity;
+    ctx->live_buffers += 1u;
+    reserved_add(ctx, buf->capacity);
+    ctx->total_allocs += 1u;
+    return buf;
+}
+
+int32_t pahoe_buf_export_external(
+    PahoeContext *ctx,
+    PahoeBuffer *buf,
+    int32_t handle_type,
+    int32_t force_copy,
+    PahoeExternalBufferDesc *out_desc
+) {
+    if (!ctx || !buf || !out_desc) {
+        set_error("invalid arguments to pahoe_buf_export_external");
+        return -1;
+    }
+    memset(out_desc, 0, sizeof(*out_desc));
+    out_desc->fd = -1;
+    if (!buf->buffer) {
+        set_error("cannot export a closed buffer");
+        return -1;
+    }
+    if (ctx->batch_count > 0u) {
+        int32_t frc = pahoe_flush(ctx);
+        if (frc != 0) return frc;
+    }
+
+    if (!force_copy && buf->is_external && buf->export_fd >= 0 &&
+        (handle_type < 0 || handle_type == buf->ext_handle_type)) {
+        int dup_fd = fcntl(buf->export_fd, F_DUPFD_CLOEXEC, 0);
+        if (dup_fd < 0) {
+            set_error("fcntl(F_DUPFD_CLOEXEC) failed: %s", strerror(errno));
+            return -4;
+        }
+        out_desc->fd = dup_fd;
+        out_desc->handle_type = buf->ext_handle_type;
+        out_desc->dedicated_allocation = buf->dedicated_allocation;
+        out_desc->is_copied = 0;
+        out_desc->size = buf->size;
+        out_desc->allocation_size = buf->allocation_size;
+        memcpy(out_desc->device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid));
+        return 0;
+    }
+
+    int32_t resolved = -1;
+    int32_t rrc = resolve_handle_type(ctx, handle_type, 1, 0, &resolved);
+    if (rrc != 0) return rrc;
+
+    uint64_t vk_size = buf->size > 0 ? buf->size : 4u;
+    vkshare_buffer_info_t info = {
+        .size = vk_size,
+        .usage = PAHOE_EXT_BUF_USAGE,
+        .handle_type = (vkshare_handle_type_t)resolved,
+        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+    };
+    vkshare_buffer_t tmp = {0};
+    int fd = -1;
+    VkResult rc = vkshare_export_buffer(ctx->vkshare, &info, &tmp, &fd);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_export_buffer failed (%d): %s", (int)rc, vkshare_last_error());
+        return -5;
+    }
+    if (buf->size > 0) {
+        int32_t crc = copy_buffer_sync(ctx, buf->buffer, tmp.buffer, buf->size);
+        if (crc != 0) {
+            if (fd >= 0) close(fd);
+            vkshare_buffer_destroy(ctx->vkshare, &tmp);
+            return crc;
+        }
+    }
+    out_desc->fd = fd;
+    out_desc->handle_type = resolved;
+    out_desc->dedicated_allocation = tmp.dedicated_allocation ? 1 : 0;
+    out_desc->is_copied = 1;
+    out_desc->size = buf->size;
+    out_desc->allocation_size = tmp.allocation_size;
+    memcpy(out_desc->device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid));
+    vkshare_buffer_destroy(ctx->vkshare, &tmp);
+    return 0;
+}
+
+PahoeBuffer *pahoe_buf_import_external(
+    PahoeContext *ctx,
+    int32_t fd,
+    uint64_t size_bytes,
+    int32_t handle_type
+) {
+    if (fd < 0) {
+        set_error("fd must be non-negative (got %d)", fd);
+        return NULL;
+    }
+    int32_t resolved = -1;
+    if (resolve_handle_type(ctx, handle_type, 0, 1, &resolved) != 0) {
+        return NULL;
+    }
+    uint64_t vk_size = size_bytes > 0 ? size_bytes : 4u;
+    vkshare_buffer_info_t info = {
+        .size = vk_size,
+        .usage = PAHOE_EXT_BUF_USAGE,
+        .handle_type = (vkshare_handle_type_t)resolved,
+        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+    };
+    vkshare_buffer_t vkbuf = {0};
+    VkResult rc = vkshare_import_buffer(ctx->vkshare, &info, fd, &vkbuf);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_import_buffer failed (%d): %s", (int)rc, vkshare_last_error());
+        return NULL;
+    }
+    PahoeBuffer *buf = (PahoeBuffer *)calloc(1, sizeof(PahoeBuffer));
+    if (!buf) {
+        vkshare_buffer_destroy(ctx->vkshare, &vkbuf);
+        set_error("out of host memory");
+        return NULL;
+    }
+    buf->buffer = vkbuf.buffer;
+    buf->memory = vkbuf.memory;
+    buf->size = size_bytes;
+    buf->capacity = vkbuf.allocation_size;
+    buf->allocation_size = vkbuf.allocation_size;
+    buf->bucket = PAHOE_POOL_BUCKETS;
+    buf->is_device_local = 1;
+    buf->is_external = 1;
+    buf->export_fd = -1;
+    buf->ext_handle_type = resolved;
+    buf->dedicated_allocation = vkbuf.dedicated_allocation ? 1 : 0;
+
+    ctx->live_alloc_bytes += buf->capacity;
+    ctx->live_buffers += 1u;
+    reserved_add(ctx, buf->capacity);
+    ctx->total_allocs += 1u;
+    return buf;
+}
+
+PahoeSemaphore *pahoe_sem_create_external(
+    PahoeContext *ctx,
+    int32_t timeline,
+    uint64_t initial_value,
+    int32_t *out_fd
+) {
+    if (!ctx || !out_fd) {
+        set_error("NULL context or out_fd");
+        return NULL;
+    }
+    *out_fd = -1;
+    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_export) {
+        set_error("external OPAQUE_FD semaphore export is not supported on this device");
+        return NULL;
+    }
+    if (timeline && !ctx->ext_caps.timeline_semaphore) {
+        set_error("timeline semaphores are not enabled/supported on this device");
+        return NULL;
+    }
+    vkshare_semaphore_info_t info = {
+        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        .timeline = timeline ? VK_TRUE : VK_FALSE,
+        .initial_value = timeline ? initial_value : 0u,
+    };
+    PahoeSemaphore *sem = (PahoeSemaphore *)calloc(1, sizeof(PahoeSemaphore));
+    if (!sem) {
+        set_error("out of host memory");
+        return NULL;
+    }
+    int fd = -1;
+    VkResult rc = vkshare_export_semaphore(ctx->vkshare, &info, &sem->handle, &fd);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_export_semaphore failed (%d): %s", (int)rc, vkshare_last_error());
+        free(sem);
+        return NULL;
+    }
+    sem->timeline = timeline ? 1 : 0;
+    *out_fd = fd;
+    return sem;
+}
+
+PahoeSemaphore *pahoe_sem_import_external(PahoeContext *ctx, int32_t timeline, int32_t fd) {
+    if (!ctx || fd < 0) {
+        set_error("invalid context or fd");
+        return NULL;
+    }
+    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_import) {
+        set_error("external OPAQUE_FD semaphore import is not supported on this device");
+        return NULL;
+    }
+    if (timeline && !ctx->ext_caps.timeline_semaphore) {
+        set_error("timeline semaphores are not enabled/supported on this device");
+        return NULL;
+    }
+    vkshare_semaphore_info_t info = {
+        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+        .timeline = timeline ? VK_TRUE : VK_FALSE,
+        .initial_value = 0u,
+    };
+    PahoeSemaphore *sem = (PahoeSemaphore *)calloc(1, sizeof(PahoeSemaphore));
+    if (!sem) {
+        set_error("out of host memory");
+        return NULL;
+    }
+    VkResult rc = vkshare_import_semaphore(ctx->vkshare, &info, fd, &sem->handle);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_import_semaphore failed (%d): %s", (int)rc, vkshare_last_error());
+        free(sem);
+        return NULL;
+    }
+    sem->timeline = timeline ? 1 : 0;
+    return sem;
+}
+
+void pahoe_sem_destroy(PahoeContext *ctx, PahoeSemaphore *sem) {
+    if (!ctx || !sem) return;
+    if (ctx->vkshare) {
+        vkshare_semaphore_destroy(ctx->vkshare, &sem->handle);
+    }
+    free(sem);
+}
+
+int32_t pahoe_flush_sync(
+    PahoeContext *ctx,
+    PahoeSemaphore *wait_sem,
+    uint64_t wait_value,
+    PahoeSemaphore *signal_sem,
+    uint64_t signal_value
+) {
+    if (!ctx) {
+        set_error("NULL context");
+        return -1;
+    }
+    int had_batch = (ctx->batch_count > 0u);
+    if (had_batch) {
+        VkResult rc = vkEndCommandBuffer(ctx->cmd_buf);
+        if (rc != VK_SUCCESS) {
+            ctx->batch_count = 0u;
+            vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
+            drain_pending_free(ctx);
+            set_error("vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
+            return -4;
+        }
+    }
+
+    VkSemaphore wait_sems[1];
+    VkPipelineStageFlags wait_stages[1] = {
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+    };
+    uint64_t wait_vals[1] = {0u};
+    VkSemaphore sig_sems[1];
+    uint64_t sig_vals[1] = {0u};
+
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = had_batch ? 1u : 0u,
+        .pCommandBuffers = had_batch ? &ctx->cmd_buf : NULL,
+    };
+    if (wait_sem) {
+        wait_sems[0] = wait_sem->handle.semaphore;
+        wait_vals[0] = wait_sem->timeline ? wait_value : 0u;
+        si.waitSemaphoreCount = 1u;
+        si.pWaitSemaphores = wait_sems;
+        si.pWaitDstStageMask = wait_stages;
+    }
+    if (signal_sem) {
+        sig_sems[0] = signal_sem->handle.semaphore;
+        sig_vals[0] = signal_sem->timeline ? signal_value : 0u;
+        si.signalSemaphoreCount = 1u;
+        si.pSignalSemaphores = sig_sems;
+    }
+
+    int use_timeline = (wait_sem && wait_sem->timeline) || (signal_sem && signal_sem->timeline);
+    VkTimelineSemaphoreSubmitInfo tssi = {
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount = si.waitSemaphoreCount,
+        .pWaitSemaphoreValues = si.waitSemaphoreCount ? wait_vals : NULL,
+        .signalSemaphoreValueCount = si.signalSemaphoreCount,
+        .pSignalSemaphoreValues = si.signalSemaphoreCount ? sig_vals : NULL,
+    };
+    if (use_timeline) {
+        si.pNext = &tssi;
+    }
+
+    vkResetFences(ctx->device, 1, &ctx->fence);
+    VkResult rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
+    if (rc != VK_SUCCESS) {
+        if (had_batch) {
+            ctx->batch_count = 0u;
+            vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
+            drain_pending_free(ctx);
+        }
+        set_error("vkQueueSubmit (sync) failed (VkResult=%d)", (int)rc);
+        return -5;
+    }
+    rc = vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX);
+    if (had_batch) {
+        ctx->batch_count = 0u;
+        vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
+        drain_pending_free(ctx);
+    }
+    if (rc != VK_SUCCESS) {
+        set_error("vkWaitForFences (sync) failed (VkResult=%d)", (int)rc);
+        return -6;
+    }
+    return 0;
+}
+
+static void dlpack_manager_free(PahoeDLPackManager *mgr) {
+    if (!mgr) return;
+    if (mgr->handle.fd >= 0) {
+        close(mgr->handle.fd);
+        mgr->handle.fd = -1;
+    }
+    if (mgr->handle.semaphore_fd >= 0) {
+        close(mgr->handle.semaphore_fd);
+        mgr->handle.semaphore_fd = -1;
+    }
+    free(mgr);
+}
+
+static void dlpack_versioned_deleter(PahoeDLManagedTensorVersioned *self) {
+    if (!self) return;
+    dlpack_manager_free((PahoeDLPackManager *)self->manager_ctx);
+}
+
+static void dlpack_legacy_deleter(PahoeDLManagedTensor *self) {
+    if (!self) return;
+    dlpack_manager_free((PahoeDLPackManager *)self->manager_ctx);
+}
+
+void pahoe_dlpack_set_capsule_api(void *pycapsule_get_name, void *pycapsule_get_pointer) {
+    g_pycapsule_get_name = (PahoePyCapsuleGetNameFn)pycapsule_get_name;
+    g_pycapsule_get_pointer = (PahoePyCapsuleGetPointerFn)pycapsule_get_pointer;
+}
+
+void pahoe_dlpack_release(void *dl_managed_ptr, int32_t versioned) {
+    if (!dl_managed_ptr) return;
+    if (versioned) {
+        PahoeDLManagedTensorVersioned *m = (PahoeDLManagedTensorVersioned *)dl_managed_ptr;
+        if (m->deleter) m->deleter(m);
+    } else {
+        PahoeDLManagedTensor *m = (PahoeDLManagedTensor *)dl_managed_ptr;
+        if (m->deleter) m->deleter(m);
+    }
+}
+
+static void pahoe_dlpack_capsule_destructor(void *capsule) {
+    if (!capsule || !g_pycapsule_get_name || !g_pycapsule_get_pointer) return;
+    const char *name = g_pycapsule_get_name(capsule);
+    if (!name) return;
+    if (strcmp(name, "dltensor_versioned") == 0) {
+        void *ptr = g_pycapsule_get_pointer(capsule, "dltensor_versioned");
+        pahoe_dlpack_release(ptr, 1);
+    } else if (strcmp(name, "dltensor") == 0) {
+        void *ptr = g_pycapsule_get_pointer(capsule, "dltensor");
+        pahoe_dlpack_release(ptr, 0);
+    }
+}
+
+void *pahoe_dlpack_capsule_destructor_ptr(void) {
+    return (void *)&pahoe_dlpack_capsule_destructor;
+}
+
+void *pahoe_buf_export_vulkan_dlpack(
+    PahoeContext *ctx,
+    PahoeBuffer *buf,
+    int32_t ndim,
+    const int64_t *shape,
+    const int64_t *strides,
+    uint8_t dtype_code,
+    uint8_t dtype_bits,
+    uint16_t dtype_lanes,
+    int32_t versioned,
+    int32_t handle_type,
+    int32_t force_copy
+) {
+    if (!ctx || !buf) {
+        set_error("NULL context or buffer");
+        return NULL;
+    }
+    if (ndim < 0 || ndim > PAHOE_DLPACK_MAX_NDIM) {
+        set_error("ndim %d out of range [0, %d]", ndim, PAHOE_DLPACK_MAX_NDIM);
+        return NULL;
+    }
+    if (ndim > 0 && (!shape || !strides)) {
+        set_error("shape and strides must be non-NULL for ndim > 0");
+        return NULL;
+    }
+    PahoeExternalBufferDesc desc = {0};
+    desc.fd = -1;
+    if (pahoe_buf_export_external(ctx, buf, handle_type, force_copy, &desc) != 0) {
+        return NULL;
+    }
+    PahoeDLPackManager *mgr = (PahoeDLPackManager *)calloc(1, sizeof(PahoeDLPackManager));
+    if (!mgr) {
+        if (desc.fd >= 0) close(desc.fd);
+        set_error("out of host memory");
+        return NULL;
+    }
+    mgr->handle.magic = PAHOE_VULKAN_DLPACK_MAGIC;
+    mgr->handle.version = PAHOE_VULKAN_DLPACK_HANDLE_VERSION;
+    mgr->handle.struct_size = (uint32_t)sizeof(PahoeVulkanDLPackHandle);
+    mgr->handle.fd = desc.fd;
+    mgr->handle.handle_type = desc.handle_type;
+    mgr->handle.dedicated_allocation = desc.dedicated_allocation;
+    mgr->handle.semaphore_fd = -1;
+    mgr->handle.size = desc.size;
+    mgr->handle.allocation_size = desc.allocation_size;
+    mgr->handle.semaphore_value = 0u;
+    mgr->handle.semaphore_timeline = 0;
+    mgr->handle.reserved = 0;
+    memcpy(mgr->handle.device_uuid, desc.device_uuid, sizeof(mgr->handle.device_uuid));
+
+    for (int32_t i = 0; i < ndim; ++i) {
+        mgr->shape[i] = shape[i];
+        mgr->strides[i] = strides[i];
+    }
+
+    PahoeDLTensor *t = NULL;
+    if (versioned) {
+        mgr->box.versioned.version.major = PAHOE_DLPACK_MAJOR_VERSION;
+        mgr->box.versioned.version.minor = PAHOE_DLPACK_MINOR_VERSION;
+        mgr->box.versioned.manager_ctx = mgr;
+        mgr->box.versioned.deleter = dlpack_versioned_deleter;
+        mgr->box.versioned.flags = desc.is_copied ? PAHOE_DLPACK_FLAG_IS_COPIED : 0u;
+        t = &mgr->box.versioned.dl_tensor;
+    } else {
+        mgr->box.legacy.manager_ctx = mgr;
+        mgr->box.legacy.deleter = dlpack_legacy_deleter;
+        t = &mgr->box.legacy.dl_tensor;
+    }
+    t->data = &mgr->handle;
+    t->device.device_type = PAHOE_DLPACK_DEVICE_VULKAN;
+    t->device.device_id = ctx->device_index;
+    t->ndim = ndim;
+    t->dtype.code = dtype_code;
+    t->dtype.bits = dtype_bits;
+    t->dtype.lanes = dtype_lanes;
+    t->shape = ndim > 0 ? mgr->shape : NULL;
+    t->strides = ndim > 0 ? mgr->strides : NULL;
+    t->byte_offset = 0u;
+    return versioned ? (void *)&mgr->box.versioned : (void *)&mgr->box.legacy;
+}
+
+PahoeBuffer *pahoe_buf_import_vulkan_dlpack(
+    PahoeContext *ctx,
+    void *dl_managed_ptr,
+    int32_t versioned,
+    PahoeDLPackImportMeta *out_meta
+) {
+    if (!ctx || !dl_managed_ptr || !out_meta) {
+        set_error("NULL argument passed to pahoe_buf_import_vulkan_dlpack");
+        return NULL;
+    }
+    memset(out_meta, 0, sizeof(*out_meta));
+
+    const PahoeDLTensor *t = NULL;
+    uint64_t flags = 0u;
+    if (versioned) {
+        const PahoeDLManagedTensorVersioned *m = (const PahoeDLManagedTensorVersioned *)dl_managed_ptr;
+        if (m->version.major != PAHOE_DLPACK_MAJOR_VERSION) {
+            set_error("unsupported DLPack major version %u (expected %u)", m->version.major, PAHOE_DLPACK_MAJOR_VERSION);
+            return NULL;
+        }
+        flags = m->flags;
+        t = &m->dl_tensor;
+    } else {
+        const PahoeDLManagedTensor *m = (const PahoeDLManagedTensor *)dl_managed_ptr;
+        t = &m->dl_tensor;
+    }
+    if (t->device.device_type != PAHOE_DLPACK_DEVICE_VULKAN) {
+        set_error("expected kDLVulkan (device_type=7), got device_type=%d", t->device.device_type);
+        return NULL;
+    }
+    if (t->ndim < 0 || t->ndim > PAHOE_DLPACK_MAX_NDIM) {
+        set_error("DLPack ndim %d out of range [0, %d]", t->ndim, PAHOE_DLPACK_MAX_NDIM);
+        return NULL;
+    }
+    if (t->byte_offset != 0u) {
+        set_error("non-zero DLPack byte_offset (%llu) is not supported for Vulkan import",
+                  (unsigned long long)t->byte_offset);
+        return NULL;
+    }
+    if (t->dtype.lanes != 1u || t->dtype.bits == 0u || (t->dtype.bits % 8u) != 0u) {
+        set_error("unsupported DLPack dtype (code=%u bits=%u lanes=%u)",
+                  t->dtype.code, t->dtype.bits, t->dtype.lanes);
+        return NULL;
+    }
+    if (!t->data) {
+        set_error("DLPack tensor data pointer is NULL");
+        return NULL;
+    }
+
+    uint64_t elem_bytes = (uint64_t)(t->dtype.bits / 8u);
+    uint64_t numel = 1u;
+    if (t->ndim > 0) {
+        if (!t->shape) {
+            set_error("DLPack shape pointer is NULL for ndim=%d", t->ndim);
+            return NULL;
+        }
+        for (int32_t i = 0; i < t->ndim; ++i) {
+            if (t->shape[i] < 0) {
+                set_error("DLPack shape[%d]=%lld is negative", i, (long long)t->shape[i]);
+                return NULL;
+            }
+            uint64_t dim = (uint64_t)t->shape[i];
+            if (dim > 0 && numel > UINT64_MAX / dim) {
+                set_error("DLPack tensor element count overflows uint64");
+                return NULL;
+            }
+            numel *= dim;
+        }
+        if (t->strides && numel > 0) {
+            int64_t expected_stride = 1;
+            for (int32_t i = t->ndim - 1; i >= 0; --i) {
+                if (t->shape[i] > 1 && t->strides[i] != expected_stride) {
+                    set_error("non-contiguous DLPack stride[%d]=%lld (expected %lld)",
+                              i, (long long)t->strides[i], (long long)expected_stride);
+                    return NULL;
+                }
+                expected_stride *= t->shape[i];
+            }
+        }
+    }
+    if (numel > UINT64_MAX / elem_bytes) {
+        set_error("DLPack tensor byte size overflows uint64");
+        return NULL;
+    }
+    uint64_t expected_bytes = numel * elem_bytes;
+
+    const PahoeVulkanDLPackHandle *h = (const PahoeVulkanDLPackHandle *)t->data;
+    if (h->magic != PAHOE_VULKAN_DLPACK_MAGIC ||
+        h->version != PAHOE_VULKAN_DLPACK_HANDLE_VERSION ||
+        h->struct_size < sizeof(PahoeVulkanDLPackHandle)) {
+        set_error("invalid or incompatible kDLVulkan external handle payload (magic=0x%llx version=%u)",
+                  (unsigned long long)h->magic, h->version);
+        return NULL;
+    }
+    if (h->fd < 0) {
+        set_error("kDLVulkan external handle contains invalid fd=%d", h->fd);
+        return NULL;
+    }
+    if (memcmp(h->device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid)) != 0) {
+        set_error("kDLVulkan tensor deviceUUID does not match target Vulkan device");
+        return NULL;
+    }
+    if (h->size < expected_bytes) {
+        set_error("kDLVulkan handle size %llu is smaller than tensor bytes %llu",
+                  (unsigned long long)h->size, (unsigned long long)expected_bytes);
+        return NULL;
+    }
+
+    PahoeBuffer *buf = pahoe_buf_import_external(ctx, h->fd, h->size, h->handle_type);
+    if (!buf) {
+        return NULL;
+    }
+    out_meta->ndim = t->ndim;
+    out_meta->device_id = t->device.device_id;
+    out_meta->dtype_code = t->dtype.code;
+    out_meta->dtype_bits = t->dtype.bits;
+    out_meta->dtype_lanes = t->dtype.lanes;
+    out_meta->handle_type = h->handle_type;
+    out_meta->dedicated_allocation = h->dedicated_allocation;
+    out_meta->flags = flags;
+    out_meta->size = h->size;
+    out_meta->allocation_size = h->allocation_size;
+    memcpy(out_meta->device_uuid, h->device_uuid, sizeof(out_meta->device_uuid));
+    for (int32_t i = 0; i < t->ndim; ++i) {
+        out_meta->shape[i] = t->shape[i];
+        out_meta->strides[i] = t->strides ? t->strides[i] : 0;
+    }
+    return buf;
 }

@@ -14,6 +14,22 @@ extern "C" {
 typedef struct PahoeContext PahoeContext;
 typedef struct PahoeBuffer PahoeBuffer;
 typedef struct PahoeKernel PahoeKernel;
+typedef struct PahoeSemaphore PahoeSemaphore;
+
+/* External memory handle types (aligned with vkshare_handle_type_t). */
+#define PAHOE_EXT_HANDLE_DMA_BUF 0
+#define PAHOE_EXT_HANDLE_OPAQUE_FD 1
+
+/* DLPack protocol constants (aligned with dlpack.h v1.0). */
+#define PAHOE_DLPACK_MAJOR_VERSION 1u
+#define PAHOE_DLPACK_MINOR_VERSION 0u
+#define PAHOE_DLPACK_DEVICE_CPU 1
+#define PAHOE_DLPACK_DEVICE_VULKAN 7
+#define PAHOE_DLPACK_FLAG_READ_ONLY (1ULL << 0)
+#define PAHOE_DLPACK_FLAG_IS_COPIED (1ULL << 1)
+#define PAHOE_VULKAN_DLPACK_MAGIC 0x31304C444B564850ULL /* "PHVKDL01" */
+#define PAHOE_VULKAN_DLPACK_HANDLE_VERSION 1u
+#define PAHOE_DLPACK_MAX_NDIM 16
 
 /* Last error string (thread-local static buffer, never NULL). */
 const char *pahoe_last_error(void);
@@ -51,6 +67,64 @@ typedef struct PahoeDeviceInfo {
     char driver_name[128];
     char driver_info[128];
 } PahoeDeviceInfo;
+
+typedef struct PahoeExternalMemoryCaps {
+    int32_t has_vkshare;
+    int32_t external_memory_fd;
+    int32_t external_memory_dma_buf;
+    int32_t external_semaphore_fd;
+    int32_t opaque_fd_buffer_export;
+    int32_t opaque_fd_buffer_import;
+    int32_t dma_buf_buffer_export;
+    int32_t dma_buf_buffer_import;
+    int32_t semaphore_opaque_fd_export;
+    int32_t semaphore_opaque_fd_import;
+    int32_t timeline_semaphore;
+    int32_t default_handle_type; /* PAHOE_EXT_HANDLE_* or -1 if unsupported */
+    uint8_t device_uuid[16];
+} PahoeExternalMemoryCaps;
+
+typedef struct PahoeExternalBufferDesc {
+    int32_t fd;
+    int32_t handle_type;
+    int32_t dedicated_allocation;
+    int32_t is_copied;
+    uint64_t size;
+    uint64_t allocation_size;
+    uint8_t device_uuid[16];
+} PahoeExternalBufferDesc;
+
+typedef struct PahoeVulkanDLPackHandle {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t struct_size;
+    int32_t fd;
+    int32_t handle_type;
+    int32_t dedicated_allocation;
+    int32_t semaphore_fd;
+    uint64_t size;
+    uint64_t allocation_size;
+    uint64_t semaphore_value;
+    int32_t semaphore_timeline;
+    int32_t reserved;
+    uint8_t device_uuid[16];
+} PahoeVulkanDLPackHandle;
+
+typedef struct PahoeDLPackImportMeta {
+    int32_t ndim;
+    int32_t device_id;
+    uint8_t dtype_code;
+    uint8_t dtype_bits;
+    uint16_t dtype_lanes;
+    int32_t handle_type;
+    int32_t dedicated_allocation;
+    uint64_t flags;
+    uint64_t size;
+    uint64_t allocation_size;
+    int64_t shape[PAHOE_DLPACK_MAX_NDIM];
+    int64_t strides[PAHOE_DLPACK_MAX_NDIM];
+    uint8_t device_uuid[16];
+} PahoeDLPackImportMeta;
 
 /* Device enumeration & context lifecycle */
 int32_t pahoe_device_count(void);
@@ -95,6 +169,63 @@ int32_t pahoe_dispatch(
     uint32_t gx,
     uint32_t gy,
     uint32_t gz
+);
+
+/* External memory (vkshare) & semaphore interop */
+int32_t pahoe_device_external_memory_caps(const PahoeContext *ctx, PahoeExternalMemoryCaps *out);
+PahoeBuffer *pahoe_buf_create_external(PahoeContext *ctx, uint64_t size_bytes, int32_t handle_type);
+int32_t pahoe_buf_is_external(const PahoeBuffer *buf);
+int32_t pahoe_buf_export_external(
+    PahoeContext *ctx,
+    PahoeBuffer *buf,
+    int32_t handle_type,
+    int32_t force_copy,
+    PahoeExternalBufferDesc *out_desc
+);
+PahoeBuffer *pahoe_buf_import_external(
+    PahoeContext *ctx,
+    int32_t fd,
+    uint64_t size_bytes,
+    int32_t handle_type
+);
+PahoeSemaphore *pahoe_sem_create_external(
+    PahoeContext *ctx,
+    int32_t timeline,
+    uint64_t initial_value,
+    int32_t *out_fd
+);
+PahoeSemaphore *pahoe_sem_import_external(PahoeContext *ctx, int32_t timeline, int32_t fd);
+void pahoe_sem_destroy(PahoeContext *ctx, PahoeSemaphore *sem);
+int32_t pahoe_flush_sync(
+    PahoeContext *ctx,
+    PahoeSemaphore *wait_sem,
+    uint64_t wait_value,
+    PahoeSemaphore *signal_sem,
+    uint64_t signal_value
+);
+
+/* Zero-copy Vulkan DLPack capsule hooks */
+void pahoe_dlpack_set_capsule_api(void *pycapsule_get_name, void *pycapsule_get_pointer);
+void *pahoe_dlpack_capsule_destructor_ptr(void);
+void pahoe_dlpack_release(void *dl_managed_ptr, int32_t versioned);
+void *pahoe_buf_export_vulkan_dlpack(
+    PahoeContext *ctx,
+    PahoeBuffer *buf,
+    int32_t ndim,
+    const int64_t *shape,
+    const int64_t *strides,
+    uint8_t dtype_code,
+    uint8_t dtype_bits,
+    uint16_t dtype_lanes,
+    int32_t versioned,
+    int32_t handle_type,
+    int32_t force_copy
+);
+PahoeBuffer *pahoe_buf_import_vulkan_dlpack(
+    PahoeContext *ctx,
+    void *dl_managed_ptr,
+    int32_t versioned,
+    PahoeDLPackImportMeta *out_meta
 );
 
 #ifdef __cplusplus

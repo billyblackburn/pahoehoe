@@ -36,8 +36,12 @@ if(NOT Vulkan_LIBRARY)
 endif()
 find_package(Vulkan REQUIRED)
 
-add_library(pahoe SHARED pahoe_runtime.c)
-target_include_directories(pahoe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_library(pahoe SHARED pahoe_runtime.c third_party/vkshare/vkshare.c)
+target_include_directories(pahoe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkshare
+)
+target_compile_definitions(pahoe PRIVATE VKSHARE_BUILDING)
 target_link_libraries(pahoe PRIVATE Vulkan::Vulkan)
 set_target_properties(pahoe PROPERTIES
     OUTPUT_NAME "pahoe"

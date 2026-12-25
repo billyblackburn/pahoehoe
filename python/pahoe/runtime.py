@@ -82,6 +82,69 @@ class _PahoeMemoryInfoC(ctypes.Structure):
     ]
 
 
+class _PahoeExternalMemoryCapsC(ctypes.Structure):
+    _fields_ = [
+        ("has_vkshare", ctypes.c_int32),
+        ("external_memory_fd", ctypes.c_int32),
+        ("external_memory_dma_buf", ctypes.c_int32),
+        ("external_semaphore_fd", ctypes.c_int32),
+        ("opaque_fd_buffer_export", ctypes.c_int32),
+        ("opaque_fd_buffer_import", ctypes.c_int32),
+        ("dma_buf_buffer_export", ctypes.c_int32),
+        ("dma_buf_buffer_import", ctypes.c_int32),
+        ("semaphore_opaque_fd_export", ctypes.c_int32),
+        ("semaphore_opaque_fd_import", ctypes.c_int32),
+        ("timeline_semaphore", ctypes.c_int32),
+        ("default_handle_type", ctypes.c_int32),
+        ("device_uuid", ctypes.c_uint8 * 16),
+    ]
+
+
+class _PahoeExternalBufferDescC(ctypes.Structure):
+    _fields_ = [
+        ("fd", ctypes.c_int32),
+        ("handle_type", ctypes.c_int32),
+        ("dedicated_allocation", ctypes.c_int32),
+        ("is_copied", ctypes.c_int32),
+        ("size", ctypes.c_uint64),
+        ("allocation_size", ctypes.c_uint64),
+        ("device_uuid", ctypes.c_uint8 * 16),
+    ]
+
+
+class _PahoeDLPackImportMetaC(ctypes.Structure):
+    _fields_ = [
+        ("ndim", ctypes.c_int32),
+        ("device_id", ctypes.c_int32),
+        ("dtype_code", ctypes.c_uint8),
+        ("dtype_bits", ctypes.c_uint8),
+        ("dtype_lanes", ctypes.c_uint16),
+        ("handle_type", ctypes.c_int32),
+        ("dedicated_allocation", ctypes.c_int32),
+        ("flags", ctypes.c_uint64),
+        ("size", ctypes.c_uint64),
+        ("allocation_size", ctypes.c_uint64),
+        ("shape", ctypes.c_int64 * 16),
+        ("strides", ctypes.c_int64 * 16),
+        ("device_uuid", ctypes.c_uint8 * 16),
+    ]
+
+
+def _normalize_handle_type_code(handle_type: Optional[str | int]) -> int:
+    if handle_type is None or handle_type == "auto" or handle_type == -1:
+        return -1
+    if isinstance(handle_type, int):
+        if handle_type in (0, 1):
+            return handle_type
+        raise ValueError(f"Invalid external handle_type code {handle_type!r}; expected 0 ('dma_buf') or 1 ('opaque_fd')")
+    low = str(handle_type).strip().lower()
+    if low == "dma_buf":
+        return 0
+    if low == "opaque_fd":
+        return 1
+    raise ValueError(f"Invalid external handle_type {handle_type!r}; expected 'auto', 'opaque_fd', or 'dma_buf'")
+
+
 @dataclass(frozen=True)
 class DeviceStats:
     """Counters for host<->device transfers and compute dispatches on a Device."""
@@ -182,6 +245,81 @@ def _lib() -> ctypes.CDLL:
     ]
     lib.pahoe_dispatch.restype = ctypes.c_int32
 
+    # External memory (vkshare), external semaphores & zero-copy Vulkan DLPack hooks
+    lib.pahoe_device_external_memory_caps.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_PahoeExternalMemoryCapsC),
+    ]
+    lib.pahoe_device_external_memory_caps.restype = ctypes.c_int32
+
+    lib.pahoe_buf_create_external.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int32]
+    lib.pahoe_buf_create_external.restype = ctypes.c_void_p
+    lib.pahoe_buf_is_external.argtypes = [ctypes.c_void_p]
+    lib.pahoe_buf_is_external.restype = ctypes.c_int32
+    lib.pahoe_buf_export_external.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(_PahoeExternalBufferDescC),
+    ]
+    lib.pahoe_buf_export_external.restype = ctypes.c_int32
+    lib.pahoe_buf_import_external.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_uint64,
+        ctypes.c_int32,
+    ]
+    lib.pahoe_buf_import_external.restype = ctypes.c_void_p
+
+    lib.pahoe_sem_create_external.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.pahoe_sem_create_external.restype = ctypes.c_void_p
+    lib.pahoe_sem_import_external.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+    lib.pahoe_sem_import_external.restype = ctypes.c_void_p
+    lib.pahoe_sem_destroy.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.pahoe_sem_destroy.restype = None
+    lib.pahoe_flush_sync.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+    ]
+    lib.pahoe_flush_sync.restype = ctypes.c_int32
+
+    lib.pahoe_dlpack_set_capsule_api.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.pahoe_dlpack_set_capsule_api.restype = None
+    lib.pahoe_dlpack_capsule_destructor_ptr.argtypes = []
+    lib.pahoe_dlpack_capsule_destructor_ptr.restype = ctypes.c_void_p
+    lib.pahoe_dlpack_release.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.pahoe_dlpack_release.restype = None
+    lib.pahoe_buf_export_vulkan_dlpack.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int64),
+        ctypes.POINTER(ctypes.c_int64),
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_uint16,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.pahoe_buf_export_vulkan_dlpack.restype = ctypes.c_void_p
+    lib.pahoe_buf_import_vulkan_dlpack.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.POINTER(_PahoeDLPackImportMetaC),
+    ]
+    lib.pahoe_buf_import_vulkan_dlpack.restype = ctypes.c_void_p
+
     _LIB = lib
     return lib
 
@@ -211,6 +349,10 @@ class Buffer:
     @property
     def is_device_local(self) -> bool:
         return bool(self._ptr and _lib().pahoe_buf_is_device_local(self._ptr))
+
+    @property
+    def is_external(self) -> bool:
+        return bool(self._ptr and _lib().pahoe_buf_is_external(self._ptr))
 
     def upload(self, arr: np.ndarray) -> None:
         if not self._ptr:
@@ -269,6 +411,60 @@ class Buffer:
                 if self._ptr and self._device._ptr:
                     _lib().pahoe_buf_destroy(self._device._ptr, self._ptr)
                     self._ptr = 0
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+class ExternalSemaphore:
+    """Exported or imported Vulkan external semaphore (binary or timeline, OPAQUE_FD).
+
+    When created via ``Device.create_external_semaphore()``, ``self.fd`` exposes the
+    owned ``FD_CLOEXEC`` file descriptor and remains valid until ``close()`` is called.
+    When created via ``Device.import_external_semaphore(fd)``, ``vkshare`` duplicates
+    ``fd`` internally (caller retains ownership of the original ``fd``) and
+    ``self.fd`` is ``-1``.
+    """
+
+    def __init__(self, device: "Device", ptr: int, *, timeline: bool, fd: int = -1):
+        self._device = device
+        self._ptr = ptr
+        self._timeline = bool(timeline)
+        self._fd = int(fd)
+
+    @property
+    def fd(self) -> int:
+        return self._fd
+
+    @property
+    def timeline(self) -> bool:
+        return self._timeline
+
+    @property
+    def device(self) -> "Device":
+        return self._device
+
+    def close(self) -> None:
+        if self._ptr and self._device._ptr:
+            with self._device._lock:
+                if self._ptr and self._device._ptr:
+                    _lib().pahoe_sem_destroy(self._device._ptr, self._ptr)
+                    self._ptr = 0
+        if self._fd >= 0:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = -1
+
+    def __enter__(self) -> "ExternalSemaphore":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     def __del__(self) -> None:
         try:
@@ -472,9 +668,11 @@ class Device:
         if not ptr:
             raise RuntimeError(f"pahoe_ctx_create({index}) failed: {_err()}")
         self._ptr = ptr
+        self._index = int(index)
         self._lock = threading.RLock()
         self._kernel_cache: dict[tuple, Kernel] = {}
         self._live_buffers: weakref.WeakSet[Buffer] = weakref.WeakSet()
+        self._live_semaphores: weakref.WeakSet[ExternalSemaphore] = weakref.WeakSet()
         self._dummy_buf: Optional[Buffer] = None
         self._stats = {
             "dispatches": 0,
@@ -626,6 +824,10 @@ class Device:
             return kern
 
     @property
+    def index(self) -> int:
+        return self._index
+
+    @property
     def name(self) -> str:
         raw = _lib().pahoe_device_name(self._ptr)
         return raw.decode("utf-8", errors="replace") if raw else ""
@@ -663,14 +865,124 @@ class Device:
             driver_info=raw.driver_info.decode("utf-8", errors="replace"),
         )
 
-    def buffer(self, shape: Tuple[int, ...], dtype: object = np.float32) -> Buffer:
+    def external_memory_caps(self) -> dict[str, object]:
+        """Return Vulkan external-memory and semaphore interop capabilities probed via vkshare."""
+        if not self._ptr:
+            raise RuntimeError("Device is closed")
+        raw = _PahoeExternalMemoryCapsC()
+        with self._lock:
+            rc = _lib().pahoe_device_external_memory_caps(self._ptr, ctypes.byref(raw))
+        if rc != 0:
+            raise RuntimeError(f"pahoe_device_external_memory_caps failed: {_err()}")
+        default_ht = (
+            "opaque_fd" if raw.default_handle_type == 1 else ("dma_buf" if raw.default_handle_type == 0 else None)
+        )
+        return {
+            "has_vkshare": bool(raw.has_vkshare),
+            "external_memory_fd": bool(raw.external_memory_fd),
+            "external_memory_dma_buf": bool(raw.external_memory_dma_buf),
+            "external_semaphore_fd": bool(raw.external_semaphore_fd),
+            "opaque_fd_buffer_export": bool(raw.opaque_fd_buffer_export),
+            "opaque_fd_buffer_import": bool(raw.opaque_fd_buffer_import),
+            "dma_buf_buffer_export": bool(raw.dma_buf_buffer_export),
+            "dma_buf_buffer_import": bool(raw.dma_buf_buffer_import),
+            "semaphore_opaque_fd_export": bool(raw.semaphore_opaque_fd_export),
+            "semaphore_opaque_fd_import": bool(raw.semaphore_opaque_fd_import),
+            "timeline_semaphore": bool(raw.timeline_semaphore),
+            "default_handle_type": default_ht,
+            "device_uuid": bytes(raw.device_uuid),
+        }
+
+    def create_external_semaphore(
+        self,
+        *,
+        timeline: bool = True,
+        initial_value: int = 0,
+    ) -> ExternalSemaphore:
+        """Create an exportable OPAQUE_FD external semaphore (timeline or binary)."""
+        if not self._ptr:
+            raise RuntimeError("Device is closed")
+        fd = ctypes.c_int32(-1)
+        with self._lock:
+            ptr = _lib().pahoe_sem_create_external(
+                self._ptr,
+                1 if timeline else 0,
+                int(initial_value),
+                ctypes.byref(fd),
+            )
+            if not ptr:
+                raise RuntimeError(f"pahoe_sem_create_external failed: {_err()}")
+            sem = ExternalSemaphore(self, ptr, timeline=timeline, fd=int(fd.value))
+            self._live_semaphores.add(sem)
+        return sem
+
+    def import_external_semaphore(self, fd: int, *, timeline: bool = True) -> ExternalSemaphore:
+        """Import an OPAQUE_FD external semaphore payload (caller retains ownership of ``fd``)."""
+        if not self._ptr:
+            raise RuntimeError("Device is closed")
+        with self._lock:
+            ptr = _lib().pahoe_sem_import_external(self._ptr, 1 if timeline else 0, int(fd))
+            if not ptr:
+                raise RuntimeError(f"pahoe_sem_import_external failed: {_err()}")
+            sem = ExternalSemaphore(self, ptr, timeline=timeline, fd=-1)
+            self._live_semaphores.add(sem)
+        return sem
+
+    def flush_sync(
+        self,
+        *,
+        wait_sem: Optional[ExternalSemaphore] = None,
+        wait_value: int = 0,
+        signal_sem: Optional[ExternalSemaphore] = None,
+        signal_value: int = 0,
+    ) -> None:
+        """Flush queued dispatches with optional external semaphore wait/signal synchronization."""
+        if not self._ptr:
+            raise RuntimeError("Device is closed")
+        if wait_sem is not None:
+            if not wait_sem._ptr:
+                raise RuntimeError("wait_sem is closed")
+            if wait_sem._device is not self:
+                raise ValueError("wait_sem belongs to a different Device")
+        if signal_sem is not None:
+            if not signal_sem._ptr:
+                raise RuntimeError("signal_sem is closed")
+            if signal_sem._device is not self:
+                raise ValueError("signal_sem belongs to a different Device")
+        with self._lock:
+            rc = _lib().pahoe_flush_sync(
+                self._ptr,
+                wait_sem._ptr if wait_sem is not None else None,
+                int(wait_value),
+                signal_sem._ptr if signal_sem is not None else None,
+                int(signal_value),
+            )
+            if rc == 0:
+                self._record("syncs", 0, "flush_sync")
+        if rc != 0:
+            raise RuntimeError(f"pahoe_flush_sync failed: {_err()}")
+
+    def buffer(
+        self,
+        shape: Tuple[int, ...],
+        dtype: object = np.float32,
+        *,
+        shareable: bool = False,
+        handle_type: str = "auto",
+    ) -> Buffer:
         dt = np.dtype(dtype)
         shp = (int(shape),) if isinstance(shape, int) else tuple(int(d) for d in shape)
         nbytes = (int(np.prod(shp)) if shp else 1) * dt.itemsize
         with self._lock:
-            ptr = _lib().pahoe_buf_create(self._ptr, nbytes)
-            if not ptr:
-                raise RuntimeError(f"pahoe_buf_create({nbytes}) failed: {_err()}")
+            if shareable:
+                ht_code = _normalize_handle_type_code(handle_type)
+                ptr = _lib().pahoe_buf_create_external(self._ptr, nbytes, ht_code)
+                if not ptr:
+                    raise RuntimeError(f"pahoe_buf_create_external({nbytes}) failed: {_err()}")
+            else:
+                ptr = _lib().pahoe_buf_create(self._ptr, nbytes)
+                if not ptr:
+                    raise RuntimeError(f"pahoe_buf_create({nbytes}) failed: {_err()}")
             buf = Buffer(self, shp, dt, ptr)
             self._live_buffers.add(buf)
         return buf
@@ -826,6 +1138,9 @@ class Device:
                 for buf in list(self._live_buffers):
                     buf.close()
                 self._live_buffers.clear()
+                for sem in list(self._live_semaphores):
+                    sem.close()
+                self._live_semaphores.clear()
                 for kern in list(self._kernel_cache.values()):
                     kern.close()
                 self._kernel_cache.clear()

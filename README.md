@@ -5,7 +5,7 @@
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, CPU Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=2" alt="One pahoe.Array Vulkan buffer exposed through four standards-based conformance surfaces" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=3" alt="One pahoe.Array Vulkan buffer exposed through four standards-based conformance surfaces" width="480" />
 </p>
 
 ## Four conformance surfaces, one core
@@ -13,18 +13,18 @@
 One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability surfaces so optional downstream libraries plug in lazily without separate repos.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=4" alt="pahoehoe architecture" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=5" alt="pahoehoe architecture" width="480" />
 </p>
 
 | Surface | Entry point | Status | Spec |
 | --- | --- | --- | --- |
 | **Array API 2023.12** | `pahoe.array_api` | `1278 pass / 0 fail / 58 skip` | [`array-api.md`](docs/standards/array-api.md) |
-| **DLPack** | `pahoe.dlpack` | CPU-staged (`kDLVulkan` next) | [`dlpack.md`](docs/standards/dlpack.md) |
+| **DLPack** | `pahoe.dlpack` | `kDLVulkan` + `vkshare` (CPU default) | [`dlpack.md`](docs/standards/dlpack.md) |
 | **Arrow C Data** | `pahoe.arrow` | Tested (`tests/conformance/arrow/`) | [`arrow-c-data.md`](docs/standards/arrow-c-data.md) |
 | **NumPy NEP-13/18** | `__array_ufunc__` / `__array_function__` | Tested (`tests/conformance/numpy_protocol/`) | [`numpy-protocol.md`](docs/standards/numpy-protocol.md) |
 
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=3" alt="pahoehoe roadmap and conformance status" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=4" alt="pahoehoe roadmap and conformance status" width="480" /></a>
 </p>
 
 Full vertical matrix & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · Run repo checks: `pytest tests/conformance/`.
