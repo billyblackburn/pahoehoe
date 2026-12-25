@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Service
-ServiceTypes=Krita/PythonPlugin
-X-KDE-Library=pahoehoe_krita
-X-Python-2-Compatible=false
-Name=pahoehoe GPU filters
-Comment=Apply pahoehoe Vulkan/Slang image filters to the active paint layer.

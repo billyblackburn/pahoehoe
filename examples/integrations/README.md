@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 34 tools & guides, 4 conformance surfaces
+# pahoehoe integration guide — 32 tools & guides, 4 conformance surfaces
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -49,8 +49,6 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load/metadata I/O
 
 ### Notebooks & Live Slang
-- [`numpy_plugin_tour.py`](numpy_plugin_tour.py) — interactive marimo notebook touring NumPy/float64 GPU parity, `Device.stats()` zero-transfer residency, and Arrow/Polars/DuckDB plugins
-- [`krita_plugin/`](krita_plugin/) — Krita Python plugin: GPU Gaussian blur and unsharp mask on the active paint layer
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 - [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
@@ -682,28 +680,6 @@ The runnable [`pillow_example.py`](pillow_example.py) draws a synthetic RGB PNG 
 runs luminance + Gaussian blur + Sobel edges on Vulkan, writes an `"L"` PNG with text
 metadata, reopens it, and checks parity against a NumPy FFT reference plus exact lossless
 pixel round-trip.
-
----
-
-## Krita plugin (paint-layer GPU filters)
-
-**Stepping in for:** CPU/GEGL pixel-filter loops on the active paint layer (here Gaussian blur
-and unsharp mask). Krita keeps the document, UI, layers, selection, and undo behavior;
-`pahoehoe` runs the FFT convolution and unsharp masking on Vulkan through Krita's stable
-`Node.pixelData` / `Node.setPixelData` host-buffer API.
-
-Requires Krita with Python plugin support and `pahoehoe` importable from Krita's Python
-interpreter. The plugin lives in [`krita_plugin/`](krita_plugin/):
-
-1. Copy `pahoehoe_krita/` and `pahoehoe_krita.desktop` into Krita's `resources/pykrita/`.
-2. Enable **pahoehoe GPU filters** in **Configure Krita > Python Plugin Manager**.
-3. On an unlocked 8-bit RGBA paint layer, use **Tools > Scripts > pahoehoe: Gaussian Blur
-   Layer** or **pahoehoe: Unsharp Mask Layer**.
-
-The filters preserve alpha and write back only the active layer bounds. See
-[`krita_plugin/README.md`](krita_plugin/README.md) for install notes and headless filter
-verification. Zero-copy in-canvas Vulkan texture sharing is left to a separate app-specific
-bridge rather than this core plugin.
 
 ---
 

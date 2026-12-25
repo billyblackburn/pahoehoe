@@ -3,7 +3,7 @@
 > Bridge-first Slang + Vulkan compute runtime for Python. Only 1 required dependency (`numpy`) — Array API, DLPack, Arrow C Data & NumPy NEP-13/18 on one core.
 > Stay in the Python tools you already use (`scipy`, `polars`, `duckdb`, `pandas`, `pyarrow`, `sklearn`, `arviz`) — offload only the hot inner kernels that benefit from the GPU.
 > Runs on AMD/Steam Deck, NVIDIA (incl. Blackwell), Intel, and headless CPU Mesa Lavapipe.
-> Full copy-paste recipes and runnable per-package scripts for every integration (NumPy, SciPy, Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance, PyArrow/GeoArrow, Rasterio/COG, Pandas, Pillow, Krita plugin, scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn handoff/preprocessing, ArviZ, GeoPandas/Lonboard, IPython, marimo, HuggingFace `.safetensors`): `examples/integrations/` (guide `examples/integrations/README.md`).
+> Full copy-paste recipes and runnable per-package scripts for every integration (NumPy, SciPy, Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance, PyArrow/GeoArrow, Rasterio/COG, Pandas, Pillow, scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn handoff/preprocessing, ArviZ, GeoPandas/Lonboard, IPython, marimo, HuggingFace `.safetensors`): `examples/integrations/` (guide `examples/integrations/README.md`).
 
 ## Install & Agent CLI
 ```bash

@@ -42,9 +42,6 @@ dev = [
     "marimo>=0.20",
     "pillow>=10.0",
 ]
-exploratory = [
-    "slangpy>=0.30",
-]
 arrow = [
     "pyarrow>=14.0",
     "polars>=1.0",
@@ -56,6 +53,7 @@ cmake.source-dir = "csrc"
 wheel.packages = ["python/pahoe"]
 wheel.py-api = "py3"
 build-dir = "build/{wheel_tag}"
+sdist.exclude = ["docs/assets/*.mp4", "docs/assets/*.gif", "docs/assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

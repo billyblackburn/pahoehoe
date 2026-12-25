@@ -13,10 +13,9 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`chunked_budget.py`](chunked_budget.py) — VRAM-budgeted streaming reduction: sizes chunks from `Device.memory_info()` and profiles the block with `pahoe.advised()` (CI-tested).
 
 Full recipes and runnable per-package scripts live in [`integrations/`](integrations/) — see the
-[`integration guide`](integrations/README.md) for 34 tools grouped by conformance surface: NumPy, SciPy,
+[`integration guide`](integrations/README.md) for 32 tools grouped by conformance surface: NumPy, SciPy,
 Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance,
-PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow, Krita plugin,
-scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn
+PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow, scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn
 handoff/preprocessing, ArviZ, IPython, marimo, and HuggingFace `.safetensors`.
 
 ## Out of scope — leave domain runtimes and solvers upstream
