@@ -42,8 +42,13 @@ from .array import (
     int32,
     log,
     matmul,
+    moveaxis,
+    multiply,
+    permute_dims,
+    reshape,
     sqrt,
     squeeze,
+    stack,
     tril,
     triu,
     where,
@@ -865,6 +870,104 @@ def cond(x: Any, p: Any = None, *, device: Optional[Device] = None) -> Array:
     if p == "fro":
         return norm(x, ord="fro", axis=(-2, -1)) * norm(inv(x, device=device), ord="fro", axis=(-2, -1))
     return norm(x, ord=p, axis=(-2, -1)) * norm(inv(x, device=device), ord=p, axis=(-2, -1))
+
+
+# ---------------------------------------------------------------------------
+# Array API linalg helpers: tensordot, cross, matrix_power
+# ---------------------------------------------------------------------------
+
+def tensordot(x1: Any, x2: Any, /, *, axes: Any = 2) -> Array:
+    """Array API ``linalg.tensordot(x1, x2, *, axes=2)`` on GPU."""
+    a = _as_gpu(x1)
+    b = _as_gpu(x2, device=a.device)
+    if isinstance(axes, (int, np.integer)) and not isinstance(axes, (builtins.bool, np.bool_)):
+        n = int(axes)
+        if n < 0:
+            raise ValueError(f"axes must be non-negative, got {n}")
+        if n > a.ndim or n > b.ndim:
+            raise ValueError(f"axes={n} exceeds input dimensions ({a.ndim}, {b.ndim})")
+        axes_a = list(range(a.ndim - n, a.ndim)) if n else []
+        axes_b = list(range(n)) if n else []
+    else:
+        try:
+            axes_a_raw, axes_b_raw = axes
+        except Exception as exc:
+            raise ValueError("axes must be an int or a tuple of two sequences of ints") from exc
+        axes_a = [_normalize_axis(ax, a.ndim) for ax in axes_a_raw]
+        axes_b = [_normalize_axis(ax, b.ndim) for ax in axes_b_raw]
+    if len(axes_a) != len(axes_b):
+        raise ValueError("axes_a and axes_b must have the same length")
+    if len(set(axes_a)) != len(axes_a) or len(set(axes_b)) != len(axes_b):
+        raise ValueError("axes must not contain duplicate axes")
+    for ax, bx in zip(axes_a, axes_b):
+        if a.shape[ax] != b.shape[bx]:
+            raise ValueError(
+                f"contracted axes have mismatched sizes: {a.shape[ax]} vs {b.shape[bx]}"
+            )
+    free_a = [i for i in range(a.ndim) if i not in axes_a]
+    free_b = [i for i in range(b.ndim) if i not in axes_b]
+    if not axes_a:
+        aa = reshape(a, a.shape + (1,) * b.ndim)
+        bb = reshape(b, (1,) * a.ndim + b.shape)
+        return multiply(aa, bb)
+    ap = permute_dims(a, tuple(free_a + axes_a))
+    bp = permute_dims(b, tuple(axes_b + free_b))
+    m = _prod(tuple(a.shape[i] for i in free_a))
+    k = _prod(tuple(a.shape[i] for i in axes_a))
+    n_out = _prod(tuple(b.shape[i] for i in free_b))
+    out = matmul(reshape(ap, (m, k)), reshape(bp, (k, n_out)))
+    return reshape(out, tuple(a.shape[i] for i in free_a) + tuple(b.shape[i] for i in free_b))
+
+
+def cross(x1: Any, x2: Any, /, *, axis: int = -1) -> Array:
+    """Array API ``linalg.cross(x1, x2, *, axis=-1)`` for 3-component vectors on GPU."""
+    a = _as_gpu(x1)
+    b = _as_gpu(x2, device=a.device)
+    if a.shape != b.shape:
+        raise ValueError(f"cross requires equal shapes, got {a.shape} and {b.shape}")
+    if a.ndim == 0:
+        raise ValueError("cross requires at least one dimension")
+    ax = _normalize_axis(axis, a.ndim)
+    if a.shape[ax] != 3:
+        raise ValueError(f"cross requires size 3 along axis {ax}, got {a.shape[ax]}")
+    ap = moveaxis(a, ax, -1)
+    bp = moveaxis(b, ax, -1)
+    a0, a1, a2 = ap[..., 0], ap[..., 1], ap[..., 2]
+    b0, b1, b2 = bp[..., 0], bp[..., 1], bp[..., 2]
+    out = stack((a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0), axis=-1)
+    return moveaxis(out, -1, ax)
+
+
+def matrix_power(x: Any, n: int, /) -> Array:
+    """Array API ``linalg.matrix_power(x, n)`` for square matrices/batches on GPU."""
+    if isinstance(n, (builtins.bool, np.bool_)) or not isinstance(n, (int, np.integer)):
+        raise TypeError(f"matrix_power requires an integer exponent, got {type(n).__name__}")
+    n = int(n)
+    a = _as_gpu(x)
+    if a.ndim < 2:
+        raise ValueError(f"matrix_power requires at least 2 dimensions, got shape {a.shape}")
+    if a.shape[-2] != a.shape[-1]:
+        raise ValueError(f"matrix_power requires square matrices, got shape {a.shape[-2:]}")
+    size = a.shape[-1]
+    if a.ndim > 2 and n == 0:
+        ident = eye(size, dtype=a.dtype, device=a.device)
+        ident = reshape(ident, (1,) * (a.ndim - 2) + (size, size))
+        return broadcast_to(ident, a.shape)
+    if n == 0:
+        return eye(size, dtype=a.dtype, device=a.device)
+    if n < 0:
+        a = inv(a)
+        n = -n
+    result: Optional[Array] = None
+    base = a
+    while n:
+        if n & 1:
+            result = base if result is None else matmul(result, base)
+        n >>= 1
+        if n:
+            base = matmul(base, base)
+    assert result is not None
+    return result
 
 
 # ---------------------------------------------------------------------------

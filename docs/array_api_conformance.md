@@ -1,0 +1,85 @@
+# Array API conformance — baseline & gap checklist
+
+**Target standard version:** `2023.12` (matches `pahoe.array_api.__array_api_version__`).
+Keep 2023.12 as the green baseline before considering `2024.12` / `2025.12`; mixing
+new-spec features with existing gaps makes triage noisy.
+
+**Module under test:** `pahoe.array_api` (`xp = x.__array_namespace__("2023.12")`),
+backed by the same Vulkan/Slang runtime and `pahoe.Array` used by the NumPy
+NEP-13/NEP-18 bridge.
+
+## Reproduce
+
+```bash
+scripts/run_array_api_tests.sh
+# or a focused module:
+scripts/run_array_api_tests.sh array_api_tests/test_has_names.py array_api_tests/test_signatures.py
+```
+
+The script clones `data-apis/array-api-tests` (with its `array-api` spec submodule) and
+installs `hypothesis`, `ndindex`, and `pytest-json-report` into a temp target — no
+runtime dependency changes to `pahoehoe`.
+
+## Baseline progress (max-examples=2)
+
+| Run | Modules | Result |
+| --- | --- | --- |
+| Initial (before namespace patch) | `test_has_names.py` | **165 passed, 41 failed** |
+| Initial (before namespace patch) | `test_array_object.py`, `test_signatures.py`, `test_data_type_functions.py` | **173 passed, 18 failed, 48 skipped** |
+| After namespace + method patch | `test_has_names.py`, `test_array_object.py`, `test_signatures.py`, `test_data_type_functions.py` | **425 passed, 9 failed, 11 skipped** |
+| After patch | `test_has_names.py` | **206 passed, 0 failed** |
+
+The full `array_api_tests/` suite (operators, creation/manipulation, searching/sorting,
+set ops, statistics, linalg, fft, special cases, dlpack, …) has **not** been run yet;
+only the smoke/signature/dtype/array-object modules above are recorded.
+
+## Gap buckets
+
+### A. Missing API / signatures — fixed in this pass
+- [x] Expose `xp.linalg` extension namespace (`cholesky`, `cross`, `det`, `diagonal`,
+      `eigh`, `eigvalsh`, `inv`, `matmul`, `matrix_norm`, `matrix_power`,
+      `matrix_rank`, `matrix_transpose`, `outer`, `pinv`, `qr`, `slogdet`, `solve`,
+      `svd`, `svdvals`, `tensordot`, `trace`, `vecdot`, `vector_norm`).
+- [x] Expose `xp.fft` extension namespace (`fft`, `ifft`, `fftn`, `ifftn`, `rfft`,
+      `irfft`, `rfftn`, `irfftn`, `hfft`, `ihfft`, `fftfreq`, `rfftfreq`,
+      `fftshift`, `ifftshift`).
+- [x] Add `tensordot` to the main namespace; implement GPU `cross`, `tensordot`,
+      `matrix_power`.
+- [x] Add `Array.to_device`, `Array.__complex__`, `Array.__index__`.
+- [x] Add `__array_namespace_info__().default_device()`; report
+      `boolean indexing: True` (it is implemented); keep `data-dependent shapes: True`.
+- [x] Signature fixes: `reshape(..., *, copy=None)`, `astype(..., device=None)`,
+      `from_dlpack(..., copy=None)`, `linspace(..., /, num, *, endpoint=True)`.
+- [x] `finfo()` returns Python `float` scalar fields (`eps`, `max`, `min`,
+      `smallest_normal`) and integer `bits`; still delegates extra fields to NumPy.
+- [x] Scalar `result_type()` accepts Python/NumPy scalars (needed by SciPy 2.0's
+      Array API promotion helpers).
+
+### B. Missing dtype / hardware capability — tracked separately
+These are the remaining failures in the smoke modules; keep them out of the
+"missing API" bucket:
+- [ ] Missing standard integer dtypes: `int8`, `int16`, `int64`, `uint8`, `uint16`,
+      `uint32`, `uint64`. `pahoe.Array` currently supports `bool`, `int32`,
+      `float32`, `float64`, `complex64`, `complex128`; narrow ints upcast to `int32`.
+      Decide whether to implement natively (shader + buffer dtype support) or leave
+      honestly absent via `__array_namespace_info__().dtypes()`.
+- [ ] `complex128` indexing/slicing/`__getitem__`/`__setitem__` paths (tests fail
+      during hypothesis data generation with `NotImplementedError: slicing is not
+      implemented for dtype complex128`).
+- [ ] `astype` to unsupported integer dtypes (cascade from missing dtypes).
+- [ ] `test_signatures` `KeyError: 'self'` for `__index__`/`__int__`/`__lshift__`/
+      `__rshift__` is an `array-api-tests` setup cascade when no fallback integer
+      dtype (`xp.int64`) exists — re-check after dtype decision.
+
+### C. Next steps
+- [ ] Run the full suite (`scripts/run_array_api_tests.sh` with no module args,
+      `--max-examples=2`) and record per-module pass/fail/skip counts.
+- [ ] Group failures into **API/signature** vs **dtype/capability** (update this doc).
+- [ ] Decide integer-dtype strategy; implement or document capability limits.
+- [ ] Fix `complex128` indexing/slicing and any remaining signature mismatches.
+- [ ] Add an opt-in CI job / scheduled report for `array-api-tests` against `2023.12`.
+- [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
+- [ ] Keep branding/packaging lightweight: same repo/runtime; optional extra or thin
+      wrapper package later if a standalone Array API distribution is desired.
+- [ ] Share the green report as a concrete artifact (GPU MODE / Slang Discord) —
+      spec compliance + numbers, no hand-waving.

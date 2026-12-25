@@ -50,6 +50,8 @@
 | **GeoArrow / GeoParquet / Lonboard** | `points_from_lon_lat`, `to_geoparquet`, `to_geopandas`, `to_lonboard_layer` |
 | **Checkpoint formats** | Zero-dep `.safetensors` (F32/F16/BF16) and GGUF v2/v3 reader/writer + Slang quantized dequant/matmul kernels; full model runtimes stay upstream (PyTorch/Transformers, llama.cpp, ExecuTorch) |
 
+Array API 2023.12 conformance status and gap checklist: [`docs/array_api_conformance.md`](docs/array_api_conformance.md).
+
 ## Quickstart
 
 ```bash

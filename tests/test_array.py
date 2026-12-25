@@ -875,7 +875,8 @@ def test_array_api_namespace_info(dev):
     assert isinstance(hash(xp), int)
 
     info = xp.__array_namespace_info__()
-    assert info.capabilities() == {"boolean indexing": False, "data-dependent shapes": True}
+    assert info.capabilities() == {"boolean indexing": True, "data-dependent shapes": True}
+    assert isinstance(info.default_device(), pahoe.Device)
     assert info.default_dtypes(device=dev) == {
         "real floating": xp.float32,
         "complex floating": xp.complex64,

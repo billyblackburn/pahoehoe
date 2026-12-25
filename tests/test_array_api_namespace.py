@@ -1,0 +1,131 @@
+"""Array API 2023.12 namespace extensions and conformance helpers."""
+
+from __future__ import annotations
+
+import numpy as np
+import pahoe
+import pytest
+
+pytestmark = pytest.mark.vulkan
+
+
+@pytest.fixture(scope="module")
+def dev():
+    with pahoe.Device(0) as d:
+        yield d
+
+
+def test_array_api_namespace_info_and_extensions(dev):
+    xp = pahoe.array_api
+    assert xp.__name__ == "pahoe"
+    assert xp.__array_api_version__ == "2023.12"
+    assert xp is pahoe.asarray([1.0], device=dev).__array_namespace__("2023.12")
+
+    assert hasattr(xp, "linalg") and hasattr(xp, "fft")
+    assert hasattr(xp, "tensordot")
+
+    info = xp.__array_namespace_info__()
+    assert info.capabilities() == {"boolean indexing": True, "data-dependent shapes": True}
+    assert isinstance(info.default_device(), pahoe.Device)
+    assert info.default_dtypes()["indexing"] == np.int32
+    assert "float32" in info.dtypes()
+    assert "bool" in info.dtypes(kind="bool")
+
+    fi = xp.finfo(xp.float32)
+    assert isinstance(fi.bits, int) and fi.bits == 32
+    assert isinstance(fi.eps, float) and fi.eps > 0.0
+    assert all(isinstance(getattr(fi, k), float) for k in ("max", "min", "smallest_normal"))
+    assert fi.dtype == np.float32
+
+
+def test_array_api_linalg_extensions(dev):
+    xp = pahoe.array_api
+
+    a_np = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    b_np = np.arange(40, dtype=np.float32).reshape(4, 2, 5)
+    a = pahoe.asarray(a_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+    got = xp.linalg.tensordot(a, b, axes=([2], [0]))
+    assert isinstance(got, pahoe.Array)
+    np.testing.assert_allclose(got.to_numpy(), np.tensordot(a_np, b_np, axes=([2], [0])), rtol=1e-5, atol=1e-6)
+
+    v1_np = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    v2_np = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    cross = xp.linalg.cross(pahoe.asarray(v1_np, device=dev), pahoe.asarray(v2_np, device=dev))
+    assert isinstance(cross, pahoe.Array)
+    np.testing.assert_allclose(cross.to_numpy(), np.cross(v1_np, v2_np), rtol=1e-6, atol=1e-6)
+
+    m_np = np.array([[2.0, 0.0], [0.0, 3.0]], dtype=np.float32)
+    m = pahoe.asarray(m_np, device=dev)
+    for exponent in (0, 2, 3, -2):
+        got_pow = xp.linalg.matrix_power(m, exponent)
+        assert isinstance(got_pow, pahoe.Array)
+        np.testing.assert_allclose(
+            got_pow.to_numpy(), np.linalg.matrix_power(m_np, exponent), rtol=1e-5, atol=1e-5
+        )
+
+    batch_np = np.broadcast_to(m_np, (2, 2, 2)).copy()
+    batch = pahoe.asarray(batch_np, device=dev)
+    got_batch = xp.linalg.matrix_power(batch, 0)
+    assert isinstance(got_batch, pahoe.Array)
+    np.testing.assert_allclose(got_batch.to_numpy(), np.linalg.matrix_power(batch_np, 0), rtol=1e-6)
+
+    # Core linalg functions route through the namespace extension.
+    cholesky = xp.linalg.cholesky(pahoe.asarray(np.eye(3, dtype=np.float32) * 4, device=dev))
+    np.testing.assert_allclose(cholesky.to_numpy(), np.eye(3, dtype=np.float32) * 2, rtol=1e-5, atol=1e-6)
+    vec = pahoe.asarray([3.0, 4.0], dtype=np.float32, device=dev)
+    assert float(xp.linalg.vector_norm(vec).to_numpy()) == pytest.approx(5.0)
+
+
+def test_array_api_fft_extension(dev):
+    xp = pahoe.array_api
+    x_np = np.arange(8, dtype=np.float32)
+    x = pahoe.asarray(x_np, device=dev)
+
+    out = xp.fft.fft(x)
+    assert isinstance(out, pahoe.Array)
+    np.testing.assert_allclose(out.to_numpy(), np.fft.fft(x_np), rtol=1e-5, atol=1e-5)
+
+    rout = xp.fft.rfft(x)
+    assert isinstance(rout, pahoe.Array)
+    np.testing.assert_allclose(rout.to_numpy(), np.fft.rfft(x_np), rtol=1e-5, atol=1e-5)
+
+    freq = xp.fft.rfftfreq(8, d=0.5)
+    assert isinstance(freq, pahoe.Array)
+    np.testing.assert_allclose(freq.to_numpy(), np.fft.rfftfreq(8, d=0.5), rtol=1e-6, atol=1e-6)
+
+    shifted = xp.fft.fftshift(x)
+    assert isinstance(shifted, pahoe.Array)
+    np.testing.assert_allclose(shifted.to_numpy(), np.fft.fftshift(x_np))
+
+
+def test_array_api_scalar_methods_and_helpers(dev):
+    xp = pahoe.array_api
+
+    assert complex(pahoe.asarray(np.array(2 + 3j, dtype=np.complex64), device=dev)) == complex(2, 3)
+    assert pahoe.asarray(np.array(7, dtype=np.int32), device=dev).__index__() == 7
+    with pytest.raises(TypeError):
+        pahoe.asarray(np.array(1.5, dtype=np.float32), device=dev).__index__()
+
+    g = pahoe.asarray(np.arange(6, dtype=np.float32), device=dev)
+    assert g.to_device(dev) is g
+    with pytest.raises(TypeError):
+        g.to_device("cuda")  # type: ignore[arg-type]
+    with pytest.raises(NotImplementedError):
+        g.to_device(dev, stream=0)
+
+    # reshape copy semantics and astype/from_dlpack signature extras.
+    r = xp.reshape(g, (2, 3))
+    assert r.buffer is g.buffer
+    rc = xp.reshape(g, (2, 3), copy=True)
+    assert rc.buffer is not g.buffer
+    g32 = xp.astype(g, xp.float32, copy=False, device=dev)
+    assert isinstance(g32, pahoe.Array) and g32.dtype == np.float32
+    dl = xp.from_dlpack(g, copy=True, device=dev)
+    assert isinstance(dl, pahoe.Array) and dl.buffer is not g.buffer
+
+    # linspace endpoint kwarg.
+    ls = xp.linspace(0.0, 1.0, 5, endpoint=False)
+    np.testing.assert_allclose(ls.to_numpy(), np.linspace(0.0, 1.0, 5, endpoint=False), rtol=1e-6, atol=1e-6)
+    ls_kw = pahoe.linspace(0.0, 1.0, num=5)
+    np.testing.assert_allclose(ls_kw.to_numpy(), np.linspace(0.0, 1.0, 5), rtol=1e-6, atol=1e-6)

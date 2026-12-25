@@ -542,6 +542,28 @@ class Array:
             raise TypeError("only length-1 arrays can be converted to Python scalars")
         return int(self.to_numpy().reshape(()))
 
+    def __complex__(self) -> complex:
+        if self.size != 1:
+            raise TypeError("only length-1 arrays can be converted to Python scalars")
+        return complex(self.to_numpy().reshape(()))
+
+    def __index__(self) -> int:
+        if self.size != 1:
+            raise TypeError("only length-1 arrays can be converted to Python scalars")
+        if self.dtype not in (int32, bool_):
+            raise TypeError("only integer arrays can be converted to a scalar index")
+        return int(self.to_numpy().reshape(()))
+
+    def to_device(self, device: Device, /, *, stream: Optional[Any] = None):
+        """Return an array on ``device`` (Array API 2023.12 ``to_device``)."""
+        if stream is not None:
+            raise NotImplementedError("pahoe.Array.to_device does not support stream yet")
+        if not isinstance(device, Device):
+            raise TypeError(f"device must be a pahoe.Device, got {type(device).__name__}")
+        if self.device is device:
+            return self
+        return asarray(self.to_numpy(), dtype=self.dtype, device=device)
+
     def __repr__(self) -> str:
         return f"pahoe.Array(shape={self._shape}, dtype={self.dtype}, device={self.device.name!r})"
 
@@ -900,10 +922,12 @@ def arange(
 def linspace(
     start: float,
     stop: float,
+    /,
     num: int,
     *,
     dtype: Optional[object] = None,
     device: Optional[Device] = None,
+    endpoint: builtins.bool = True,
 ) -> Array:
     sem = _normalize_dtype(dtype, default=float32)
     if sem not in (float32, float64):
@@ -913,7 +937,8 @@ def linspace(
         _require_float64(dev, "float64 linspace")
     if num <= 1:
         return full((builtins.max(0, int(num)),), start, dtype=sem, device=dev)
-    step = (float(stop) - float(start)) / float(num - 1)
+    denom = float(num - 1) if endpoint else float(num)
+    step = (float(stop) - float(start)) / denom
     if sem == float64:
         out_buf = _alloc_out(dev, (num,), float64)
         kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
@@ -923,8 +948,10 @@ def linspace(
             push=struct.pack("<4I2d", num, 13, 0, 0, float(start), float(step)),
         )
         out = Array(out_buf, (num,), dtype=float64)
-        idx = arange(0, num, dtype=int32, device=dev)
-        return where(idx == (num - 1), float(stop), out)
+        if endpoint:
+            idx = arange(0, num, dtype=int32, device=dev)
+            return where(idx == (num - 1), float(stop), out)
+        return out
     out_buf = _alloc_out(dev, (num,), float32)
     kern = dev.cached_kernel("array/unary.slang", entry="unary_arange", num_buffers=2, push_bytes=12)
     kern.dispatch(
@@ -932,7 +959,10 @@ def linspace(
         ((num + 1023) // 1024, 1, 1),
         push=struct.pack("<Iff", num, float(start), float(step)),
     )
-    return Array(out_buf, (num,), dtype=float32)
+    out = Array(out_buf, (num,), dtype=float32)
+    if endpoint:
+        out = where(arange(0, num, dtype=int32, device=dev) == (num - 1), float(stop), out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1582,8 +1612,9 @@ right_shift = bitwise_right_shift
 # Shape, manipulation & Linear Algebra ops
 # ---------------------------------------------------------------------------
 
-def reshape(x: Array, shape: Tuple[int, ...]) -> Array:
-    return _as_gpu(x).reshape(shape)
+def reshape(x: Array, /, shape: Tuple[int, ...], *, copy: Optional[builtins.bool] = None) -> Array:
+    out = _as_gpu(x).reshape(shape)
+    return out.copy() if copy is True else out
 
 
 def ravel(x: Array) -> Array:
@@ -3480,19 +3511,35 @@ def array_equal(a: Array, b: Array, equal_nan: builtins.bool = False) -> builtin
 # DLPack & Array API 2023.12 helpers
 # ---------------------------------------------------------------------------
 
-def from_dlpack(x: Any, *, device: Optional[Device] = None) -> Array:
+def from_dlpack(x: Any, /, *, device: Optional[Device] = None, copy: Optional[builtins.bool] = None) -> Array:
     """Import any object implementing the Python DLPack protocol (`__dlpack__`) into a GPU `pahoe.Array`."""
     if isinstance(x, Array):
-        if device is None or x.device is device:
-            return x
-        return asarray(x.to_numpy(), dtype=x.dtype, device=device)
+        if copy is True:
+            out = x.copy()
+        else:
+            out = x
+        if device is None or out.device is device:
+            return out
+        return asarray(out.to_numpy(), dtype=out.dtype, device=device)
     arr = np.from_dlpack(x)
+    if copy is True:
+        arr = np.array(arr, copy=True)
     return asarray(arr, device=device)
 
 
-def astype(x: Array, dtype: object, *, copy: builtins.bool = True) -> Array:
-    """Array API 2023.12 free-function `astype(x, dtype)`."""
-    return _as_gpu(x).astype(dtype, copy=copy)
+def astype(
+    x: Array,
+    dtype: object,
+    /,
+    *,
+    copy: builtins.bool = True,
+    device: Optional[Device] = None,
+) -> Array:
+    """Array API 2023.12 free-function `astype(x, dtype, *, copy=True, device=None)`."""
+    out = _as_gpu(x).astype(dtype, copy=copy)
+    if device is not None and out.device is not device:
+        out = out.to_device(device)
+    return out
 
 
 def isdtype(dtype: object, kind: Any) -> builtins.bool:
@@ -3551,11 +3598,27 @@ def result_type(*arrays_and_dtypes: object) -> np.dtype:
     return _promote(*dts)
 
 
-def finfo(type_: object) -> np.finfo:
+class _Finfo:
+    """Array API ``finfo`` result with Python scalar fields (delegates extras to NumPy)."""
+
+    def __init__(self, info: np.finfo) -> None:
+        self._info = info
+        self.bits = int(info.bits)
+        self.eps = float(info.eps)
+        self.max = float(info.max)
+        self.min = float(info.min)
+        self.smallest_normal = float(info.smallest_normal)
+        self.dtype = info.dtype
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._info, name)
+
+
+def finfo(type_: object) -> _Finfo:
     dt = type_.dtype if isinstance(type_, Array) else _normalize_dtype(type_)
     if dt not in (float32, float64, complex64, complex128):
         raise ValueError(f"finfo requires a floating-point dtype, got {dt}")
-    return np.finfo(dt)
+    return _Finfo(np.finfo(dt))
 
 
 def iinfo(type_: object) -> np.iinfo:
@@ -6297,8 +6360,8 @@ class _ArrayNamespaceInfo:
     """Array API 2023.12 namespace introspection (``__array_namespace_info__``)."""
 
     def capabilities(self) -> Dict[str, builtins.bool]:
-        # ``unique_*`` return data-sized outputs; boolean-array indexing is unsupported.
-        return {"boolean indexing": False, "data-dependent shapes": True}
+        # ``unique_*`` and boolean-array indexing return data-sized outputs.
+        return {"boolean indexing": True, "data-dependent shapes": True}
 
     def default_dtypes(self, *, device: Optional[Device] = None) -> Dict[str, np.dtype]:
         _namespace_device(device)
@@ -6330,6 +6393,9 @@ class _ArrayNamespaceInfo:
         # Arrays carry explicit Device handles; enumerate the process-wide default.
         return (default_device(),)
 
+    def default_device(self) -> Device:
+        return default_device()
+
 
 _ARRAY_NAMESPACE_INFO = _ArrayNamespaceInfo()
 
@@ -6338,6 +6404,181 @@ def __array_namespace_info__() -> _ArrayNamespaceInfo:
     """Return Array API 2023.12 namespace info (capabilities, dtypes, devices)."""
     return _ARRAY_NAMESPACE_INFO
 
+
+def _array_api_linalg_namespace() -> _ArrayNamespace:
+    def _la():
+        from . import linalg as mod
+
+        return mod
+
+    def cholesky(x, /, *, upper=False):
+        return _la().cholesky(x, upper=upper)
+
+    def cross(x1, x2, /, *, axis=-1):
+        return _la().cross(x1, x2, axis=axis)
+
+    def det(x, /):
+        return _la().det(x)
+
+    def diagonal(x, /, *, offset=0):
+        return diagonal_fn(x, offset=offset)
+
+    def eigh(x, /):
+        return _la().eigh(x)
+
+    def eigvalsh(x, /):
+        return _la().eigvalsh(x)
+
+    def inv(x, /):
+        return _la().inv(x)
+
+    def matmul(x1, x2, /):
+        return matmul_fn(x1, x2)
+
+    def matrix_norm(x, /, *, keepdims=False, ord="fro"):
+        return _la().matrix_norm(x, keepdims=keepdims, ord=ord)
+
+    def matrix_power(x, n, /):
+        return _la().matrix_power(x, n)
+
+    def matrix_rank(x, /, *, rtol=None):
+        return _la().matrix_rank(x, rtol=rtol)
+
+    def matrix_transpose(x, /):
+        return matrix_transpose_fn(x)
+
+    def outer(x1, x2, /):
+        return outer_fn(x1, x2)
+
+    def pinv(x, /, *, rtol=None):
+        return _la().pinv(x, rtol=rtol)
+
+    def qr(x, /, *, mode="reduced"):
+        return _la().qr(x, mode=mode)
+
+    def slogdet(x, /):
+        return _la().slogdet(x)
+
+    def solve(x1, x2, /):
+        return _la().solve(x1, x2)
+
+    def svd(x, /, *, full_matrices=True):
+        return _la().svd(x, full_matrices=full_matrices)
+
+    def svdvals(x, /):
+        return _la().svdvals(x)
+
+    def tensordot(x1, x2, /, *, axes=2):
+        return _la().tensordot(x1, x2, axes=axes)
+
+    def trace(x, /, *, offset=0, dtype=None):
+        return trace_fn(x, offset=offset, dtype=dtype)
+
+    def vecdot(x1, x2, /, *, axis=-1):
+        return vecdot_fn(x1, x2, axis=axis)
+
+    def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):
+        return _la().vector_norm(x, axis=axis, keepdims=keepdims, ord=ord)
+
+    diagonal_fn, matmul_fn, matrix_transpose_fn, outer_fn = diagonal, matmul, matrix_transpose, outer
+    trace_fn, vecdot_fn = trace, vecdot
+    return _ArrayNamespace(
+        "pahoe.linalg",
+        cholesky=cholesky,
+        cross=cross,
+        det=det,
+        diagonal=diagonal,
+        eigh=eigh,
+        eigvalsh=eigvalsh,
+        inv=inv,
+        matmul=matmul,
+        matrix_norm=matrix_norm,
+        matrix_power=matrix_power,
+        matrix_rank=matrix_rank,
+        matrix_transpose=matrix_transpose,
+        outer=outer,
+        pinv=pinv,
+        qr=qr,
+        slogdet=slogdet,
+        solve=solve,
+        svd=svd,
+        svdvals=svdvals,
+        tensordot=tensordot,
+        trace=trace,
+        vecdot=vecdot,
+        vector_norm=vector_norm,
+    )
+
+
+def _array_api_fft_namespace() -> _ArrayNamespace:
+    def _fft():
+        from . import fft as mod
+
+        return mod
+
+    def fft(x, /, *, n=None, axis=-1, norm="backward"):
+        return _fft().fft(x, n=n, axis=axis, norm=norm)
+
+    def ifft(x, /, *, n=None, axis=-1, norm="backward"):
+        return _fft().ifft(x, n=n, axis=axis, norm=norm)
+
+    def fftn(x, /, *, s=None, axes=None, norm="backward"):
+        return _fft().fftn(x, s=s, axes=axes, norm=norm)
+
+    def ifftn(x, /, *, s=None, axes=None, norm="backward"):
+        return _fft().ifftn(x, s=s, axes=axes, norm=norm)
+
+    def rfft(x, /, *, n=None, axis=-1, norm="backward"):
+        return _fft().rfft(x, n=n, axis=axis, norm=norm)
+
+    def irfft(x, /, *, n=None, axis=-1, norm="backward"):
+        return _fft().irfft(x, n=n, axis=axis, norm=norm)
+
+    def rfftn(x, /, *, s=None, axes=None, norm="backward"):
+        return _fft().rfftn(x, s=s, axes=axes, norm=norm)
+
+    def irfftn(x, /, *, s=None, axes=None, norm="backward"):
+        return _fft().irfftn(x, s=s, axes=axes, norm=norm)
+
+    def hfft(x, /, *, n=None, axis=-1, norm="backward"):
+        return _fft().hfft(x, n=n, axis=axis, norm=norm)
+
+    def ihfft(x, /, *, n=None, axis=-1, norm="backward"):
+        return _fft().ihfft(x, n=n, axis=axis, norm=norm)
+
+    def fftfreq(n, /, *, d=1.0, device=None):
+        return _fft().fftfreq(n, d=d, device=device)
+
+    def rfftfreq(n, /, *, d=1.0, device=None):
+        return _fft().rfftfreq(n, d=d, device=device)
+
+    def fftshift(x, /, *, axes=None):
+        return _fft().fftshift(x, axes=axes)
+
+    def ifftshift(x, /, *, axes=None):
+        return _fft().ifftshift(x, axes=axes)
+
+    return _ArrayNamespace(
+        "pahoe.fft",
+        fft=fft,
+        ifft=ifft,
+        fftn=fftn,
+        ifftn=ifftn,
+        rfft=rfft,
+        irfft=irfft,
+        rfftn=rfftn,
+        irfftn=irfftn,
+        hfft=hfft,
+        ihfft=ihfft,
+        fftfreq=fftfreq,
+        rfftfreq=rfftfreq,
+        fftshift=fftshift,
+        ifftshift=ifftshift,
+    )
+
+
+ArrayApiLinalgNamespace = _array_api_linalg_namespace()
+ArrayApiFftNamespace = _array_api_fft_namespace()
 
 array_api = _ArrayNamespace(
     "pahoe",
@@ -6479,6 +6720,9 @@ array_api = _ArrayNamespace(
     # Linear algebra & reductions
     matmul=matmul,
     vecdot=vecdot,
+    tensordot=ArrayApiLinalgNamespace.tensordot,
+    linalg=ArrayApiLinalgNamespace,
+    fft=ArrayApiFftNamespace,
     sum=sum,
     prod=prod,
     all=all,
