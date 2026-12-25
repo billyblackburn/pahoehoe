@@ -35,18 +35,20 @@ runtime dependency changes to `pahoehoe`.
 | Batch 2 (initial) | `test_creation_functions.py`, `test_manipulation_functions.py`, `test_inspection_functions.py`, `test_utility_functions.py`, `test_constants.py` | **29 passed, 10 failed, 3 skipped** |
 | Batch 2 (after complex64/128 fixes) | same modules | **37 passed, 2 failed, 3 skipped** |
 | Batch 2 (after repeat/nonzero fixes) | same modules | **38 passed, 1 failed, 3 skipped** |
+| Batch 2 (after >4D shape fallback) | same modules | **39 passed, 0 failed, 3 skipped** |
 | Batch 3 | `test_dlpack.py`, `test_sorting_functions.py`, `test_searching_functions.py`, `test_set_functions.py`, `test_statistical_functions.py`, `test_utility_functions.py` | **25 passed, 0 failed, 7 skipped** |
-| Batch 4 | `test_linalg.py`, `test_fft.py`, `test_operators_and_elementwise_functions.py` (max-examples=1) | **200 passed, 4 failed, 38 skipped** |
+| Batch 4 (after >4D fallback + complex pow) | `test_linalg.py`, `test_fft.py`, `test_operators_and_elementwise_functions.py` (max-examples=1) | **204 passed, 0 failed, 38 skipped** |
+| Batch 5 | `test_array_object.py`, `test_data_type_functions.py`, `test_signatures.py` (max-examples=2) | **224 passed, 4 failed, 11 skipped** |
 
-Remaining failures in the modules above:
-- Batch 2: `meshgrid` with >4D shapes (`_pad4` 4D limit).
-- Batch 4: `floor_divide` with 5D arrays (same 4D limit) and `__rpow__` for
-  complex64/128 (complex `pow` not implemented).
-
-The full `array_api_tests/` suite (special cases, array object edge cases, …) has **not**
-been run to completion yet. `test_special_cases.py` has many complex64/128 transcendental
-special-case failures (`exp`/`log`/`sin`/`cos`/`sinh`/`sqrt`/`tanh` masks and complex
-`pow`); those are tracked as a separate complex-math tranche.
+Remaining failures / gaps:
+- Batch 5's 4 failures are all `array-api-tests` signature-setup `KeyError: 'self'` cascades
+  for `__index__`/`__int__`/`__lshift__`/`__rshift__` because no fallback integer dtype
+  (`xp.int64`) exists — tracked under the integer-dtype decision.
+- `test_special_cases.py`: **336 passed, 136 failed** (max-examples=1) — complex64/128
+  transcendental functions (`exp`/`log`/`sin`/`cos`/`sinh`/`sqrt`/`tanh` masks, complex
+  `pow`) plus a handful of IEEE divide-by-infinity rounding cases; tracked as a separate
+  complex-math tranche.
+- The full `array_api_tests/` suite still has not been run end-to-end in one pass.
 
 ## Gap buckets
 
@@ -79,6 +81,12 @@ special-case failures (`exp`/`log`/`sin`/`cos`/`sinh`/`sqrt`/`tanh` masks and co
       `trace`/`vecdot`), `cross` broadcasting, `vecdot` complex-first-arg conjugation,
       `tensordot` empty/int32 handling.
 - [x] `repeat` supports vector `repeats`; `nonzero` raises on 0-D input.
+- [x] >4D shape fallback (host-staged) for elementwise binary broadcast, `broadcast_to`,
+      `permute_dims`, and basic slicing (clears 5D `floor_divide`/`meshgrid`/`tensordot`).
+- [x] Complex64/128 `pow`/`__rpow__` via NumPy IEEE complex power path.
+- [x] `asarray` preserves 0-D shape for complex/Python scalars and 0-D ndarrays.
+- [x] Basic indexing assignment (`x[()] = ...`, slices, tuples, Ellipsis) via host-staged
+      `__setitem__`; `broadcast_arrays` returns a `list` for 2023.12.
 - [x] Scalar `result_type()` accepts Python/NumPy scalars (needed by SciPy 2.0's
       Array API promotion helpers).
 
@@ -102,11 +110,11 @@ These are the remaining failures in the smoke modules; keep them out of the
 - [ ] Run the full suite (`scripts/run_array_api_tests.sh` with no module args,
       `--max-examples=2`) and record per-module pass/fail/skip counts.
 - [ ] Group failures into **API/signature** vs **dtype/capability** (update this doc).
-- [ ] Decide integer-dtype strategy; implement or document capability limits.
-- [ ] Fix 5D+ shape ops (`_pad4` limit: meshgrid/squeeze/broadcast/floor_divide) and
-      remaining `array_object` getitem/setitem gaps.
-- [ ] Add complex64/128 transcendental functions and `pow`/`__rpow__` (clears the
-      remaining `test_special_cases` cluster).
+- [ ] Decide integer-dtype strategy; implement or document capability limits (clears the
+      4 signature-setup `KeyError` cascades).
+- [ ] Add complex64/128 transcendental functions (exp/log/sin/cos/sinh/sqrt/tanh and
+      special-case masks) to clear `test_special_cases.py`.
+- [ ] Consider native kernels for the >4D host fallback paths and basic slice assignment.
 - [ ] Add an opt-in CI job / scheduled report for `array-api-tests` against `2023.12`.
 - [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
 - [ ] Keep branding/packaging lightweight: same repo/runtime; optional extra or thin

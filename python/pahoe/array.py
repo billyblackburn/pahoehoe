@@ -162,7 +162,7 @@ def _normalize_axes(axis: AxisArg, ndim: int) -> Optional[Tuple[int, ...]]:
 
 
 def _is_scalar(x: object) -> bool:
-    return isinstance(x, (int, float, bool, np.number, np.bool_))
+    return isinstance(x, (int, float, bool, complex, np.number, np.bool_))
 
 
 def _as_gpu(x: Any, device: Optional[Device] = None) -> "Array":
@@ -736,6 +736,8 @@ def asarray(
             return full((), obj, dtype=sem, device=dev)
     sem_arr = np.asarray(arr, dtype=sem)
     storage_arr = np.ascontiguousarray(sem_arr.astype(_storage_dtype(sem)))
+    if storage_arr.shape != sem_arr.shape:
+        storage_arr = storage_arr.reshape(sem_arr.shape)
     buf_shape = _pad_buffer_shape(storage_arr.shape)
     buf = dev.buffer(buf_shape, _storage_dtype(sem))
     if storage_arr.size > 0:
@@ -1405,6 +1407,40 @@ _FLOAT_ONLY_OPS = {"atan2", "hypot", "copysign", "logaddexp", "nextafter"}
 _F64_BINARY_UNSUPPORTED: set[str] = set()
 _INT_PROMOTE_BOOL_OPS = {"add", "subtract", "multiply", "pow", "floor_divide", "remainder", "fmod"}
 
+_NP_BINARY_FUNCS: Dict[str, Any] = {
+    "add": np.add,
+    "subtract": np.subtract,
+    "multiply": np.multiply,
+    "divide": np.true_divide,
+    "floor_divide": np.floor_divide,
+    "remainder": np.remainder,
+    "fmod": np.fmod,
+    "pow": np.power,
+    "maximum": np.maximum,
+    "minimum": np.minimum,
+    "fmax": np.fmax,
+    "fmin": np.fmin,
+    "atan2": np.arctan2,
+    "hypot": np.hypot,
+    "copysign": np.copysign,
+    "logaddexp": np.logaddexp,
+    "nextafter": np.nextafter,
+    "equal": np.equal,
+    "not_equal": np.not_equal,
+    "less": np.less,
+    "less_equal": np.less_equal,
+    "greater": np.greater,
+    "greater_equal": np.greater_equal,
+    "logical_and": np.logical_and,
+    "logical_or": np.logical_or,
+    "logical_xor": np.logical_xor,
+    "bitwise_and": np.bitwise_and,
+    "bitwise_or": np.bitwise_or,
+    "bitwise_xor": np.bitwise_xor,
+    "bitwise_left_shift": getattr(np, "bitwise_left_shift", np.left_shift),
+    "bitwise_right_shift": getattr(np, "bitwise_right_shift", np.right_shift),
+}
+
 _F32_BINARY_ENTRIES = {
     "add": "binary_add",
     "subtract": "binary_sub",
@@ -1479,6 +1515,22 @@ def _binary(a, b, op_name: str) -> Array:
             out_sem = common
         else:
             out_sem = common
+
+    # Fallback for >4D broadcast shapes (GPU kernels are 4D) and complex powers
+    # (NumPy's IEEE complex pow covers both complex64 and complex128).
+    shapes = []
+    if isinstance(a, Array):
+        shapes.append(a.shape)
+    if isinstance(b, Array):
+        shapes.append(b.shape)
+    op_ndim = len(_broadcast_shapes(*shapes)) if len(shapes) == 2 else (len(shapes[0]) if shapes else 0)
+    if op_ndim > 4 or (op_name == "pow" and common in (complex64, complex128)):
+        dev = _peer_device(a, b)
+        av = a.to_numpy() if isinstance(a, Array) else a
+        bv = b.to_numpy() if isinstance(b, Array) else b
+        with np.errstate(all="ignore"):
+            res = _NP_BINARY_FUNCS[op_name](av, bv)
+        return asarray(np.asarray(res), dtype=out_sem, device=dev)
 
     if common == complex64:
         c64_ops = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3, "equal": 4, "not_equal": 5}
@@ -1740,6 +1792,8 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
     ax = tuple(_normalize_axis(int(a), x.ndim) for a in axes)
     if len(ax) != x.ndim or len(set(ax)) != x.ndim:
         raise ValueError(f"Invalid permutation {axes} for {x.ndim}D array")
+    if x.ndim > 4:
+        return asarray(np.ascontiguousarray(np.transpose(x.to_numpy(), ax)), dtype=x.dtype, device=x.device)
     in_strides = _row_major_strides(x.shape)
     out_shape = tuple(x.shape[a] for a in ax)
     perm_strides = tuple(in_strides[a] for a in ax)
@@ -1829,6 +1883,9 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
     for src_d, dst_d in zip(pad, target):
         if src_d != dst_d and src_d != 1:
             raise ValueError(f"Cannot broadcast shape {x.shape} to {target}")
+    if len(target) > 4 or x.ndim > 4:
+        out_np = np.array(np.broadcast_to(x.to_numpy(), target), copy=True, dtype=x.dtype)
+        return asarray(out_np, dtype=x.dtype, device=x.device)
     if x.shape == target:
         return copy(x)
     dev = x.device
@@ -1870,15 +1927,15 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
     return Array(out_buf, target, dtype=x.dtype)
 
 
-def broadcast_arrays(*arrays: Array) -> Tuple[Array, ...]:
+def broadcast_arrays(*arrays: Array) -> list[Array]:
     if not arrays:
-        return ()
+        return []
     dev = _peer_device(*arrays)
     arrs = [_as_gpu(a, device=dev) for a in arrays]
     shp = arrs[0].shape
     for a in arrs[1:]:
         shp = _broadcast_shapes(shp, a.shape)
-    return tuple(broadcast_to(a, shp) for a in arrs)
+    return [broadcast_to(a, shp) for a in arrs]
 
 
 def flip(x: Array, axis: AxisArg = None) -> Array:
@@ -3399,6 +3456,20 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         put(x, key, value, mode="raise")
         return
 
+    # Basic indexing assignment (ints, slices, Ellipsis, newaxis, tuples): stage through
+    # host NumPy for exact NumPy-compatible shape/broadcast/casting semantics.
+    def _is_basic_key(k: Any) -> builtins.bool:
+        if isinstance(k, tuple):
+            return builtins.all(_is_basic_key(item) for item in k)
+        return k is Ellipsis or k is None or isinstance(k, (int, np.integer, slice))
+
+    if _is_basic_key(key):
+        arr_np = x.to_numpy()
+        val_np = value.to_numpy() if isinstance(value, Array) else value
+        arr_np[key] = val_np
+        uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
+        x.buffer.upload(uploaded)
+        return
     raise TypeError(f"Unsupported __setitem__ key type: {type(key).__name__}")
 
 
@@ -3422,6 +3493,8 @@ def _slice_array(x: Array, key) -> Array:
         if np.issubdtype(k_np.dtype, np.integer):
             return take(x, asarray(k_np.astype(np.int32), dtype=int32, device=x.device), axis=0)
         raise TypeError(f"Unsupported index type: {type(key).__name__}")
+    if x.ndim > 4:
+        return asarray(np.asarray(x.to_numpy()[key]), dtype=x.dtype, device=x.device)
     if not isinstance(key, tuple):
         key = (key,)
     # Count non-newaxis entries for Ellipsis expansion. Compare by identity only:
