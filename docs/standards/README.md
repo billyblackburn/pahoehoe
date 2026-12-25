@@ -2,7 +2,7 @@
 
 `pahoehoe` has **one horizontal core, four conformance surfaces, and lazy vertical adapters** — not separate repos. Every bridge shares one `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime with `numpy` as the only required dependency. **Each adapter uses only the surface(s) it needs — none requires all four.**
 
-![Three-layer pahoehoe architecture: optional lazy vertical adapters over four conformance surfaces (Array API, DLPack, Arrow C Data, NumPy NEP-13/18) and one Vulkan/Slang core runtime](../assets/architecture.svg)
+![Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack) and one shared Vulkan + Slang core](../assets/architecture.svg)
 
 ## Per-surface docs
 
