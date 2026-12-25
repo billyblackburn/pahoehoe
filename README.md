@@ -5,7 +5,7 @@
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, CPU Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=7" alt="One pahoe.Array GPU buffer shared through four open interfaces" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=8" alt="One pahoe.Array GPU buffer shared through four open interfaces" width="480" />
 </p>
 
 ## Four conformance surfaces, one core
@@ -24,6 +24,16 @@ One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — expo
 | [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — GPU hot paths (`tests/conformance/numpy_protocol/`) |
 
 Full surface matrix & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
+
+## What makes pahoe different
+
+- **Familiar calls, real GPU dispatch.** Ordinary `np.*` and Array API calls on a `pahoe.Array` dispatch through NumPy's official protocols instead of running on the host.
+- **Residency by default.** Upload once with `pahoe.asarray`; results remain a GPU-backed `pahoe.Array` until you explicitly call `.to_numpy()` or move it with `.to_device()`.
+- **Explicit device ownership.** Every array belongs to a `pahoe.Device`; incompatible devices fail loudly rather than triggering hidden copies.
+- **Honest fallbacks.** Where a native kernel isn't available, host-staged paths still return a GPU array on the input device and never overstate what is GPU-native.
+- **A small, strict kernel ABI.** Custom Slang kernels use fixed descriptor bindings and a bounded push-constant block, with reflected descriptions (`.describe()`) and deterministic compile caching.
+
+Together these form the pahoe programming model: NumPy and Array API syntax on top of a Vulkan/Slang runtime, with explicit residency and device ownership.
 
 <details>
 <summary>Roadmap &amp; conformance snapshot (6 / 11 done — expand visual)</summary>
@@ -71,6 +81,8 @@ X   = np.fft.rfft2(x)                 # complex64 GPU FFT
 
 np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
+
+Only `pahoe.asarray(...)` uploads and `.to_numpy()` downloads; every `np.*` call in between keeps its result on the GPU as a `pahoe.Array`.
 
 ```python
 # Optional SciPy (pip install scipy): SciPy owns the solver; pahoehoe evaluates on Vulkan.

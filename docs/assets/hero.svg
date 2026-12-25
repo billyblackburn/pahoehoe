@@ -43,7 +43,7 @@
   <!-- Center Core: One Vulkan/Slang Buffer -->
   <rect x="76" y="156" width="328" height="58" rx="12" fill="url(#coreGrad)" stroke="#f97316" stroke-width="2"/>
   <text x="240" y="180" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#fff7ed">One pahoe.Array · Vulkan + Slang</text>
-  <text x="240" y="199" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" fill="#fed7aa">one GPU buffer · shared everywhere</text>
+  <text x="240" y="199" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" fill="#fed7aa">Write NumPy · run on GPU · stay there</text>
 
   <!-- Bottom-Left Surface: Apache Arrow -->
   <rect x="22" y="228" width="212" height="86" rx="10" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.4"/>
