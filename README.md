@@ -1,58 +1,29 @@
 # pahoehoe (`import pahoe`)
 
-**The 1-dep (`numpy`) Vulkan + Slang GPU bridge for Python — stay in NumPy, SciPy, PyTorch, Polars, DuckDB, pandas, sklearn & ArviZ, and offload only the hot kernels that benefit from the GPU. Zero CUDA, zero LLVM, zero rewrite.**
+**The 1-dep (`numpy`) Vulkan + Slang GPU runtime for Python — one horizontal core, four conformance surfaces. Zero CUDA, zero LLVM, zero rewrite.**
 
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
-<p align="center">
-  <a href="docs/assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_loop.gif?v=5" alt="Watch the 30-second pahoehoe GPU demo" width="640" /></a>
-</p>
-<p align="center">
-  <a href="docs/assets/promo.mp4"><b>▶ Watch the 30-second demo</b></a> · <a href="docs/showcase.md">Showcase &amp; two tiny code examples</a>
-</p>
+## Four conformance surfaces, one core
 
-| Gray-Scott Reaction-Diffusion (`2.05 GPix/s` on Steam Deck) |
-| :---: |
-| ![Gray-Scott Turing patterns](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/gray_scott.png) |
-| `pixi run app-gray-scott` ([`apps/gray_scott.py`](apps/gray_scott.py)) — 60 FPS reaction-diffusion stencil ping-pong with live `(f, k)` phase sweeps & colormaps. |
-
-| Tiled N-Body Galaxy Merger (`326.2 GInt/s` on RTX 5090 · `8,192` stars · GPU AA Starfield) |
-| :---: |
-| ![Tiled N-Body galaxy merger](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/nbody_galaxy.png) |
-| `pixi run app-nbody` ([`apps/nbody.py`](apps/nbody.py)) — 60 FPS tiled $O(N^2)$ gravity + GPU AA starfield, live quarter-res bloom & ACES tonemapping. |
-
-| WRI Global Power Plants (`34,936` real plants · GeoArrow + Vulkan Slang Capacity-Factor Audit) |
-| :---: |
-| ![WRI Global Power Plants (34,936 real plants) — GeoArrow + Vulkan Slang GPU Map](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/wri_power_plants_map.png) |
-| `pixi run app-power-map` ([`apps/power_plants_map.py`](apps/power_plants_map.py)) — 60 FPS GPU glow map of 34,936 WRI plants with timeline, fuel/MW filters, zoom, and anomaly rings. |
-
-| Parallel-Chain Bayesian HMC (`6.41M draws/s` on RTX 5090 · Slang `bwd_diff` + ArviZ) |
-| :---: |
-| ![Parallel-Chain Bayesian HMC on Vulkan — Linear Regression Uncertainty Fan and 2D Banana Posterior](https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/bayesian_hmc.png) |
-| `pixi run app-hmc` ([`apps/bayesian_hmc.py`](apps/bayesian_hmc.py)) — parallel-chain GPU Hamiltonian Monte Carlo via Slang `bwd_diff` with ArviZ export. |
-
-## Where `pahoehoe` sits — the 1-dep bridge
-
-One Vulkan/Slang core, four conformance surfaces, optional lazy bridges — keep your Python stack and offload only the hot kernels.
+One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability surfaces so optional downstream libraries plug in lazily without separate repos.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=4" alt="pahoehoe architecture" width="480" />
 </p>
 
-| Package | Bridge in `pahoehoe` |
-| --- | --- |
-| **NumPy** | `__array_ufunc__` / `__array_function__`, Array API 2023.12 (`1278/0/58`), `float64`, DLPack |
-| **SciPy** | SciPy 2.0 Array API + `scipy_objective`, `scipy_residuals`, `linear_operator`, `ode_rhs`, `fft.scipy_backend()` |
-| **PyTorch** | `torch_slang_op` (`bwd_diff`), `RMSNorm` / `LayerNorm` / `FusedAttention` |
-| **Polars / DuckDB / pandas / PyArrow** | Arrow C Data, Kleene nulls, `register_duckdb_udf`, `polars_expr`, `pandas_apply` |
-| **scikit-learn** | `pahoe.sklearn` GPU estimators + leakage-safe `FeaturePipeline` |
-| **ArviZ / Geo / Checkpoints** | Parallel-chain HMC → `.to_arviz()`, GeoArrow/GeoParquet/Lonboard, `.safetensors` & GGUF I/O + kernels |
+| Surface | Entry point | Status | Spec |
+| --- | --- | --- | --- |
+| **Array API 2023.12** | `pahoe.array_api` | `1278 pass / 0 fail / 58 skip` | [`array-api.md`](docs/standards/array-api.md) |
+| **DLPack** | `pahoe.dlpack` | CPU-staged (`kDLVulkan` next) | [`dlpack.md`](docs/standards/dlpack.md) |
+| **Arrow C Data** | `pahoe.arrow` | Tested (`tests/conformance/arrow/`) | [`arrow-c-data.md`](docs/standards/arrow-c-data.md) |
+| **NumPy NEP-13/18** | `__array_ufunc__` / `__array_function__` | Tested (`tests/conformance/numpy_protocol/`) | [`numpy-protocol.md`](docs/standards/numpy-protocol.md) |
 
 <p align="center">
   <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=3" alt="pahoehoe roadmap and conformance status" width="480" /></a>
 </p>
 
-Details & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · [`array-api.md`](docs/standards/array-api.md) · [`dlpack.md`](docs/standards/dlpack.md) · [`arrow-c-data.md`](docs/standards/arrow-c-data.md) · [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
+Full vertical matrix & live checklist: [`docs/standards/README.md`](docs/standards/README.md) · Run repo checks: `pytest tests/conformance/`.
 
 ## Quickstart
 
@@ -104,25 +75,9 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for a minimal standard
 `scipy.optimize.minimize` example.
 
-## Plugin examples — stay in your existing Python tooling
+## Examples & reference demos
 
-Per-package runnable examples live in [`examples/plugins/`](examples/plugins/): NumPy, SciPy,
-Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance,
-PyArrow/GeoArrow, Rasterio/COG, Pandas, scikit-learn, PyTorch, ArviZ, Jupyter/IPython, marimo,
-HuggingFace `.safetensors`, Pillow, Krita plugin, scikit-image, soundfile, laspy, trimesh,
-py-pde, and PyVista. See
-[`examples/plugins/README.md`](examples/plugins/README.md) for the full guide and
-[`examples/python_tooling.py`](examples/python_tooling.py) for the combined CI-tested demo.
-
-## More Reactive marimo Apps & Examples
-
-Every app in [`apps/`](apps/) is plain, git-diffable Python — run headless (`python apps/nbody.py`), edit (`marimo edit`), or serve as a web app (`marimo run`):
-
-- **Live Slang Studio** (`pixi run app-slang`, [`apps/slang_studio.py`](apps/slang_studio.py)) — 60 FPS interactive shader editor with auto-reflected UI sliders and live SPIR-V hot-reload.
-
-CI-tested headless scripts live in [`examples/`](examples/):
-
-- **Existing-library drop-ins:** `quickstart.py` (plain NumPy ufuncs / `np.fft` / sort / scan / quantile), `scipy_quickstart.py` (standard `scipy.optimize.minimize` + Slang `bwd_diff`).
+Runnable integration scripts grouped by conformance surface live in [`examples/plugins/README.md`](examples/plugins/README.md), with the combined CI-tested demo in [`examples/python_tooling.py`](examples/python_tooling.py). Visual and interactive reference apps (Gray-Scott, N-body, WRI power map, Bayesian HMC, Live Slang Studio) remain in [`apps/`](apps/) and [`docs/showcase.md`](docs/showcase.md) — intentionally off the hero page while the README stays focused on the four standards surfaces.
 
 **Out of scope — leave domain runtimes and solvers upstream:** photonics FDTD/inverse design belongs to FDTDX/Tidy3D/Meep; Llama training/inference belongs to PyTorch/Transformers, llama.cpp, or ExecuTorch; EDA belongs to Polars/DuckDB over Parquet; custom shader tooling belongs to Slang/SlangPy. `pahoehoe` stays lean and bridge-first; remaining kernel workloads (`pahoe.mini_llama`, `pahoe.photonic_fdtd`, `pahoe.eda`) are internal reference tests/optional CLI helpers, not competing replacement APIs.
 
