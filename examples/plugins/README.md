@@ -1,40 +1,51 @@
-# pahoehoe plugin guide — stay in your existing Python tooling
+# pahoehoe plugin guide — 33 tools, 4 conformance surfaces
 
-`pahoehoe` has one required dependency (`numpy`) and pluggable, lazily-imported bridges for
-the tools you already use. Each plugin has a runnable or copy-paste example in this folder:
+`pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
+and plugs into one of the **four conformance surfaces** documented in
+[`docs/standards/README.md`](../../docs/standards/README.md) — pick your tool by name, or see
+which standard carries it:
 
-- [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
-- [`numpy_plugin_tour.py`](numpy_plugin_tour.py) — interactive marimo notebook touring NumPy/float64 GPU parity, `Device.stats()` zero-transfer residency, and Arrow/Polars/DuckDB plugins
-- [`scipy_example.py`](scipy_example.py) — `scipy.optimize.minimize` over a GPU objective
+### Array API 2023.12 (`pahoe.array_api`)
+- [`scipy_example.py`](scipy_example.py) — SciPy 2.0 Array API dispatch + `scipy.optimize.minimize` over a GPU objective
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
-- [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
-- [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
 - [`dask_example.py`](dask_example.py) — `map_blocks` chunk-by-chunk Vulkan compute for out-of-core arrays
+- [`pypde_example.py`](pypde_example.py) — py-pde periodic diffusion parity check against GPU finite differences
+
+### Arrow C Data & Stream (`pahoe.arrow`)
+- [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
+- [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
 - [`narwhals_example.py`](narwhals_example.py) — dataframe-agnostic GPU pipeline for pandas / Polars / PyArrow
 - [`ibis_example.py`](ibis_example.py) — Ibis join/group_by on DuckDB, GPU Arrow math, memtable + Parquet
 - [`datafusion_example.py`](datafusion_example.py) — DataFusion SQL plans over Arrow, GPU column math, Parquet
 - [`lance_example.py`](lance_example.py) — versioned Lance dataset scan, GPU column math, overwrite + time travel
-- [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
 - [`geoarrow_example.py`](geoarrow_example.py) — GeoArrow points and GeoParquet export
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
+
+### DLPack (`pahoe.dlpack`)
+- [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
+
+### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
+- [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
+- [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
+- [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
 - [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
 - [`pillow_example.py`](pillow_example.py) — PNG load/save with GPU luminance, FFT blur, and Sobel edges
-- [`krita_plugin/`](krita_plugin/) — Krita Python plugin: GPU Gaussian blur and unsharp mask on the active paint layer
 - [`skimage_example.py`](skimage_example.py) — scikit-image camera/Otsu/labeling + GPU FFT blur and Sobel edges
 - [`soundfile_example.py`](soundfile_example.py) — WAV I/O with GPU FFT low-pass filtering
 - [`laspy_example.py`](laspy_example.py) — LAS point-cloud I/O with GPU radial coordinate math
 - [`trimesh_example.py`](trimesh_example.py) — GPU vertex normalization on a trimesh mesh + PLY round-trip
-- [`pypde_example.py`](pypde_example.py) — py-pde periodic diffusion parity check against GPU finite differences
 - [`pyvista_example.py`](pyvista_example.py) — GPU height field + PyVista headless offscreen render
-- [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
-- [`torch_example.py`](torch_example.py) — `torch_rmsnorm_module` and `torch_fused_attention_module`
 - [`sklearn_example.py`](sklearn_example.py) — GPU FFT features → NumPy handoff → native sklearn estimator
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load/metadata I/O
+
+### Notebooks & Live Slang
+- [`numpy_plugin_tour.py`](numpy_plugin_tour.py) — interactive marimo notebook touring NumPy/float64 GPU parity, `Device.stats()` zero-transfer residency, and Arrow/Polars/DuckDB plugins
+- [`krita_plugin/`](krita_plugin/) — Krita Python plugin: GPU Gaussian blur and unsharp mask on the active paint layer
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 - [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
