@@ -50,9 +50,13 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
 ## Known limitations
 
 - **`bool_` is rejected on the Vulkan zero-copy path:** `pahoe` stores `bool_` as 32-bit `int32` in Vulkan SSBOs, whereas DLPack `kDLBool` is 8-bit. Export/import raises `NotImplementedError` loudly; cast to `uint8`/`int32` or use CPU-staged `__dlpack__()`.
+  - *Why:* Zero-copy aliasing cannot bridge 4-byte and 1-byte element layouts, and rewriting every boolean Slang shader to 8-bit SSBO storage isn't worth the portability/complexity trade-off while explicit `uint8`/`int32` casts work zero-copy.
 - **Non-contiguous strides / non-zero `byte_offset`:** rejected loudly on Vulkan import.
+  - *Why:* `pahoe.Array` is intentionally a contiguous, zero-offset `VkBuffer` model so every Slang kernel stays simple without strided-view dispatch, and Vulkan SSBO offsets have hardware alignment constraints (`minStorageBufferOffsetAlignment`).
 - **External semaphore availability:** Mesa Lavapipe supports `OPAQUE_FD` buffers (`buf_opaque=1`) but does not advertise `OPAQUE_FD` semaphores (`sem_opaque=0`) or `DMA_BUF` buffers (`dma_buf=0`). Tests gate those paths honestly via `capabilities(dev)`.
+  - *Why:* Upstream limitation in Mesa's CPU software renderer — hardware drivers (AMD RADV, NVIDIA) advertise and pass both. `capabilities(dev)` probes dynamically, so Lavapipe support activates automatically if Mesa adds those extensions.
 - **PyTorch / ExecuTorch scope:** PyTorch and ExecuTorch stay out of scope as custom wrappers inside `pahoehoe` — standard CPU-staged DLPack (`torch.from_dlpack(x)` / `pahoe.from_dlpack(t)`) works out of the box. Cross-API zero-copy interop examples (Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus ROCm/HIP and Level Zero scaffolds; see [`docs/vendors.md`](https://github.com/billyblackburn/vkshare/blob/main/docs/vendors.md)) live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare), and `pahoehoe` exposes `export_external_buffer` / `export_semaphore` FDs for external consumers.
+  - *Why:* Deliberate scope boundary — keeping `pahoehoe` framework-agnostic with `numpy` as its sole dependency while letting cross-API zero-copy bridges evolve independently in `vkshare`.
 
 ## Verification
 
