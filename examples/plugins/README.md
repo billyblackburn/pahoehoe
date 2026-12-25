@@ -68,7 +68,7 @@ Install only the packages you actually use:
 
 ```bash
 pip install pahoehoe                 # numpy + Vulkan/Slang runtime
-pip install scipy torch pandas       # optional bridges
+pip install scipy pandas             # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
 pip install marimo                   # optional reactive notebook app / guide

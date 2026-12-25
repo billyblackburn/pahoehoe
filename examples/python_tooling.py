@@ -12,7 +12,7 @@ ordinary PyArrow, Polars, and DuckDB APIs; the NumPy section uses stock NumPy fu
 a Vulkan-backed ``pahoe.Array``. PyArrow/Polars/DuckDB are optional and imported only here,
 never by top-level ``import pahoe``.
 
-SciPy, pandas, PyTorch, ArviZ, GeoPandas, Lonboard, and IPython recipes live in
+SciPy, pandas, DLPack, ArviZ, GeoPandas, Lonboard, and IPython recipes live in
 ``examples/plugins/`` (their packages are optional and lazy-imported).
 
 Run:

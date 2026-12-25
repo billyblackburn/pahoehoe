@@ -16,7 +16,7 @@ Full recipes and runnable per-package scripts live in [`plugins/`](plugins/) —
 [`plugin guide`](plugins/README.md) for 34 tools grouped by conformance surface: NumPy, SciPy,
 Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance,
 PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow, Krita plugin,
-scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, PyTorch, scikit-learn
+scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn
 handoff/preprocessing, ArviZ, IPython, marimo, and HuggingFace `.safetensors`.
 
 ## Out of scope — leave domain runtimes and solvers upstream
