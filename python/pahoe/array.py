@@ -1118,16 +1118,26 @@ _F64_PRED_OPS = {
 
 def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
     x = _as_gpu(x)
-    if x.dtype == complex64:
-        if entry == "unary_neg":
+    if _is_complex_dtype(x.dtype):
+        if x.dtype == complex64 and entry == "unary_neg":
             out_buf = _alloc_out(x.device, x.shape, complex64)
             _c64_dispatch(x.device, "c64_neg", x.buffer, x.buffer, out_buf, x.size)
             return Array(out_buf, x.shape, dtype=complex64)
-        if entry == "unary_abs":
+        if x.dtype == complex64 and entry == "unary_abs":
             out_buf = _alloc_out(x.device, x.shape, float32)
             _c64_dispatch(x.device, "c64_abs", x.buffer, x.buffer, out_buf, x.size)
             return Array(out_buf, x.shape, dtype=float32)
-        raise NotImplementedError(f"Unary op {entry!r} is not implemented for complex64")
+        fn = _NP_UNARY_COMPLEX_FUNCS.get(entry)
+        if fn is not None:
+            try:
+                z_np = x.to_numpy()
+                with np.errstate(all="ignore"):
+                    res = np.asarray(fn(z_np))
+                res = _complex_unary_special_cases(z_np, entry, res)
+            except Exception as exc:
+                raise NotImplementedError(f"Unary op {entry!r} is not implemented for {x.dtype}") from exc
+            return asarray(res, dtype=x.dtype, device=x.device)
+        raise NotImplementedError(f"Unary op {entry!r} is not implemented for {x.dtype}")
     if x.dtype == float64:
         _require_float64(x.device, f"float64 unary {entry!r}")
         op = _F64_UNARY_OPS.get(entry)
@@ -1440,6 +1450,59 @@ _NP_BINARY_FUNCS: Dict[str, Any] = {
     "bitwise_left_shift": getattr(np, "bitwise_left_shift", np.left_shift),
     "bitwise_right_shift": getattr(np, "bitwise_right_shift", np.right_shift),
 }
+
+_NP_UNARY_COMPLEX_FUNCS: Dict[str, Any] = {
+    "unary_neg": np.negative,
+    "unary_abs": np.abs,
+    "unary_exp": np.exp,
+    "unary_exp2": np.exp2,
+    "unary_expm1": np.expm1,
+    "unary_log": np.log,
+    "unary_log2": np.log2,
+    "unary_log10": np.log10,
+    "unary_log1p": np.log1p,
+    "unary_sqrt": np.sqrt,
+    "unary_sin": np.sin,
+    "unary_cos": np.cos,
+    "unary_tan": np.tan,
+    "unary_sinh": np.sinh,
+    "unary_cosh": np.cosh,
+    "unary_tanh": np.tanh,
+    "unary_asin": np.arcsin,
+    "unary_acos": np.arccos,
+    "unary_atan": np.arctan,
+    "unary_asinh": np.arcsinh,
+    "unary_acosh": np.arccosh,
+    "unary_atanh": np.arctanh,
+    "unary_square": np.square,
+    "unary_recip": np.reciprocal,
+    "unary_sign": np.sign,
+}
+
+def _complex_unary_special_cases(z_np: np.ndarray, entry: str, out: np.ndarray) -> np.ndarray:
+    """Apply Array API / C99 complex special-value masks that NumPy leaves NaN."""
+    out_dt = z_np.dtype
+    re = np.real(z_np)
+    im = np.imag(z_np)
+
+    def put(mask: Any, value: Any) -> None:
+        nonlocal out
+        out = np.where(mask, np.asarray(value, dtype=out_dt), out)
+
+    if entry == "unary_expm1":
+        put((re == 0) & (im == 0), 0j)
+        put(np.isposinf(re) & (im == 0), complex(float("inf"), 0.0))
+        put(np.isposinf(re) & np.isposinf(im), complex(float("inf"), float("nan")))
+        put(np.isposinf(re) & np.isnan(im), complex(float("inf"), float("nan")))
+        put(np.isneginf(re) & np.isposinf(im), complex(-1.0, 0.0))
+        put(np.isneginf(re) & np.isnan(im), complex(-1.0, 0.0))
+        put(np.isnan(re) & (im == 0), complex(float("nan"), 0.0))
+    elif entry == "unary_acosh":
+        put((re == 0) & np.isnan(im), complex(float("nan"), np.pi / 2.0))
+    elif entry == "unary_tanh":
+        put(np.isposinf(re) & np.isfinite(im) & (im > 0), complex(1.0, 0.0))
+    return out.astype(out_dt, copy=False)
+
 
 _F32_BINARY_ENTRIES = {
     "add": "binary_add",
@@ -2596,6 +2659,10 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
             kern.dispatch([a.buffer, a.buffer, out_buf], (od * ind, 1, 1), push=push)
             return Array(out_buf, oshp, dtype=complex64)
         return _apply_multi_axis(x, axis, keepdims, c_step)
+    if x.dtype == complex128:
+        _require_float64(x.device, "complex128 sum")
+        res_np = np.sum(x.to_numpy(), axis=axis, keepdims=keepdims)
+        return asarray(np.asarray(res_np, dtype=np.complex128), dtype=complex128, device=x.device)
     if x.dtype == float64:
         return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _reduce_f64(a, "sum", ax, kd))
     if _is_64bit_dtype(x.dtype):
@@ -6769,11 +6836,11 @@ def _array_api_fft_namespace() -> _ArrayNamespace:
     def ihfft(x, /, *, n=None, axis=-1, norm="backward"):
         return _fft().ihfft(x, n=n, axis=axis, norm=norm)
 
-    def fftfreq(n, /, *, d=1.0, device=None):
-        return _fft().fftfreq(n, d=d, device=device)
+    def fftfreq(n, /, *, d=1.0, device=None, dtype=None):
+        return _fft().fftfreq(n, d=d, device=device, dtype=dtype)
 
-    def rfftfreq(n, /, *, d=1.0, device=None):
-        return _fft().rfftfreq(n, d=d, device=device)
+    def rfftfreq(n, /, *, d=1.0, device=None, dtype=None):
+        return _fft().rfftfreq(n, d=d, device=device, dtype=dtype)
 
     def fftshift(x, /, *, axes=None):
         return _fft().fftshift(x, axes=axes)

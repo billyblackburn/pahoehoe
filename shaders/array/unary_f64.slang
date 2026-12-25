@@ -480,7 +480,11 @@ void unary_f64(uint3 tid : SV_DispatchThreadID) {
     uint op = pc.op;
     if (op == 0u) r = -x;
     else if (op == 1u) r = abs(x);
-    else if (op == 2u) r = sqrt(x);
+    else if (op == 2u) {
+        if (isnan(x) || x < 0.0lf) r = _u64_qnan();
+        else if (x == 0.0lf) r = x;
+        else r = sqrt(x);
+    }
     else if (op == 3u) r = floor(x);
     else if (op == 4u) r = ceil(x);
     else if (op == 5u) r = trunc(x);

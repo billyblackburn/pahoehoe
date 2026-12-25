@@ -32,6 +32,7 @@ from .array import (
     argsort,
     asarray,
     broadcast_to,
+    complex128,
     concat,
     copy,
     default_device,
@@ -784,6 +785,17 @@ def pinv(
     """Compute the Moore-Penrose pseudoinverse of matrix/batch ``a`` on GPU."""
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        if arr.dtype == complex128:
+            _require_float64(dev, "complex128 pinv")
+        x_np = arr.to_numpy()
+        if rtol is not None:
+            res = np.linalg.pinv(x_np, rtol=rtol)
+        elif rcond is not None:
+            res = np.linalg.pinv(x_np, rcond=rcond)
+        else:
+            res = np.linalg.pinv(x_np)
+        return asarray(res, dtype=arr.dtype, device=dev)
     arr, dt, _, _ = _linalg_dtype(arr, dev, "pinv")
     if arr.ndim < 2:
         raise ValueError(f"pinv requires at least 2D input (got shape {arr.shape})")

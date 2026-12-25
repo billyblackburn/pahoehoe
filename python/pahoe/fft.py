@@ -790,12 +790,26 @@ def irfft2(
 # Frequency & shift helpers
 # ---------------------------------------------------------------------------
 
-def fftfreq(n: int, d: float = 1.0, *, device: Optional[Device] = None) -> Array:
-    return asarray(np.fft.fftfreq(int(n), d=float(d)).astype(np.float32), dtype=float32, device=device)
+def fftfreq(
+    n: int,
+    d: float = 1.0,
+    *,
+    device: Optional[Device] = None,
+    dtype: Optional[object] = None,
+) -> Array:
+    values = np.fft.fftfreq(int(n), d=float(d))
+    return asarray(values, dtype=dtype if dtype is not None else float32, device=device)
 
 
-def rfftfreq(n: int, d: float = 1.0, *, device: Optional[Device] = None) -> Array:
-    return asarray(np.fft.rfftfreq(int(n), d=float(d)).astype(np.float32), dtype=float32, device=device)
+def rfftfreq(
+    n: int,
+    d: float = 1.0,
+    *,
+    device: Optional[Device] = None,
+    dtype: Optional[object] = None,
+) -> Array:
+    values = np.fft.rfftfreq(int(n), d=float(d))
+    return asarray(values, dtype=dtype if dtype is not None else float32, device=device)
 
 
 def _shift_impl(x: Any, axes: Optional[Union[int, Sequence[int]]], sign: int) -> Array:

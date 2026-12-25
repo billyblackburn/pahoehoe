@@ -39,16 +39,18 @@ runtime dependency changes to `pahoehoe`.
 | Batch 3 | `test_dlpack.py`, `test_sorting_functions.py`, `test_searching_functions.py`, `test_set_functions.py`, `test_statistical_functions.py`, `test_utility_functions.py` | **25 passed, 0 failed, 7 skipped** |
 | Batch 4 (after >4D fallback + complex pow) | `test_linalg.py`, `test_fft.py`, `test_operators_and_elementwise_functions.py` (max-examples=1) | **204 passed, 0 failed, 38 skipped** |
 | Batch 5 | `test_array_object.py`, `test_data_type_functions.py`, `test_signatures.py` (max-examples=2) | **224 passed, 4 failed, 11 skipped** |
+| Special cases | `test_special_cases.py` (max-examples=1) | **472 passed, 0 failed** |
+| **Full suite** | all `array_api_tests/` modules (max-examples=2) | **1169 passed, 4 failed, 58 skipped** |
 
 Remaining failures / gaps:
-- Batch 5's 4 failures are all `array-api-tests` signature-setup `KeyError: 'self'` cascades
-  for `__index__`/`__int__`/`__lshift__`/`__rshift__` because no fallback integer dtype
-  (`xp.int64`) exists — tracked under the integer-dtype decision.
-- `test_special_cases.py`: **336 passed, 136 failed** (max-examples=1) — complex64/128
-  transcendental functions (`exp`/`log`/`sin`/`cos`/`sinh`/`sqrt`/`tanh` masks, complex
-  `pow`) plus a handful of IEEE divide-by-infinity rounding cases; tracked as a separate
-  complex-math tranche.
-- The full `array_api_tests/` suite still has not been run end-to-end in one pass.
+- The only full-suite failures are 4 `array-api-tests` signature-setup `KeyError: 'self'`
+  cascades for `__index__`/`__int__`/`__lshift__`/`__rshift__` because no fallback integer
+  dtype (`xp.int64`) exists — tracked under the integer-dtype decision. All other
+  2023.12 tests in the current suite pass (including `test_dlpack.py`, `test_fft.py`,
+  `test_linalg.py`, `test_operators_and_elementwise_functions.py`, `test_special_cases.py`).
+- Complex64/128 transcendentals and `pow` currently use host-staged NumPy fallbacks for
+  conformance; native GPU shaders are a later performance optimization.
+- >4D shape ops and basic slice assignment also have host-staged fallbacks for conformance.
 
 ## Gap buckets
 
@@ -87,6 +89,13 @@ Remaining failures / gaps:
 - [x] `asarray` preserves 0-D shape for complex/Python scalars and 0-D ndarrays.
 - [x] Basic indexing assignment (`x[()] = ...`, slices, tuples, Ellipsis) via host-staged
       `__setitem__`; `broadcast_arrays` returns a `list` for 2023.12.
+- [x] Complex64/128 transcendental unary functions (`exp`, `expm1`, `log`, `log1p`,
+      `log2`, `log10`, trig/hyperbolic/inverse, `sqrt`, `square`, `reciprocal`, `sign`)
+      and complex special-value masks; `fftfreq`/`rfftfreq` dtype kwarg; complex `pinv`;
+      complex128 `sum`.
+- [x] IEEE float64 `sqrt` negative/-0 and division signed-zero fixes in shaders.
+- [x] Full `array-api-tests` run recorded (1169 passed, 4 signature-cascade failures,
+      58 skipped).
 - [x] Scalar `result_type()` accepts Python/NumPy scalars (needed by SciPy 2.0's
       Array API promotion helpers).
 
@@ -112,9 +121,10 @@ These are the remaining failures in the smoke modules; keep them out of the
 - [ ] Group failures into **API/signature** vs **dtype/capability** (update this doc).
 - [ ] Decide integer-dtype strategy; implement or document capability limits (clears the
       4 signature-setup `KeyError` cascades).
-- [ ] Add complex64/128 transcendental functions (exp/log/sin/cos/sinh/sqrt/tanh and
-      special-case masks) to clear `test_special_cases.py`.
-- [ ] Consider native kernels for the >4D host fallback paths and basic slice assignment.
+- [ ] Add an opt-in CI job / scheduled report for the full `array-api-tests` suite.
+- [ ] Consider native kernels for complex transcendentals, >4D host fallback paths, and
+      basic slice assignment (performance work after conformance).
+- [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
 - [ ] Add an opt-in CI job / scheduled report for `array-api-tests` against `2023.12`.
 - [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
 - [ ] Keep branding/packaging lightweight: same repo/runtime; optional extra or thin

@@ -22,7 +22,7 @@ struct Neg : IUnaryOp     { static float apply(float x, uint i, float p0, float 
 struct Abs : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return abs(x); } }
 struct Exp : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return exp(x); } }
 struct Log : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return log(x); } }
-struct Sqrt : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return sqrt(x); } }
+struct Sqrt : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return (isnan(x) || x < 0.0f) ? asfloat(0x7FC00000u) : ((x == 0.0f) ? x : sqrt(x)); } }
 struct Sin : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return sin(x); } }
 struct Cos : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return cos(x); } }
 struct Tanh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return tanh(x); } }
