@@ -4,6 +4,10 @@
 
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, zero-CUDA Lavapipe CI, and `pahoe doctor --json`. (See [AGENTS.md](AGENTS.md) & [llms.txt](llms.txt).)*
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=1" alt="One pahoe.Array Vulkan buffer exposed through four standards-based conformance surfaces" width="480" />
+</p>
+
 ## Four conformance surfaces, one core
 
 One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability surfaces so optional downstream libraries plug in lazily without separate repos.

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 356" width="480" height="356" role="img" aria-label="One pahoe.Array Vulkan buffer exposed through four standards-based conformance surfaces: Array API 2023.12, NumPy NEP-13/18, Arrow C Data, and DLPack">
+  <defs>
+    <linearGradient id="coreGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9a3412"/>
+      <stop offset="100%" stop-color="#7c2d12"/>
+    </linearGradient>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer card (theme-safe dark frame) -->
+  <rect x="4" y="4" width="472" height="348" rx="14" fill="url(#bgGrad)" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Top Eyebrow Badges -->
+  <text x="24" y="34" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" fill="#fb923c">import pahoe</text>
+  <rect x="272" y="18" width="90" height="22" rx="11" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+  <text x="317" y="33" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle" fill="#e2e8f0">1 dep: numpy</text>
+  <rect x="370" y="18" width="86" height="22" rx="11" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+  <text x="413" y="33" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle" fill="#e2e8f0">Zero CUDA</text>
+
+  <!-- Connector lines from 4 surfaces to central Vulkan core -->
+  <line x1="128" y1="142" x2="178" y2="164" stroke="#22c55e" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+  <line x1="352" y1="142" x2="302" y2="164" stroke="#22c55e" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+  <line x1="128" y1="226" x2="178" y2="206" stroke="#22c55e" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+  <line x1="352" y1="226" x2="302" y2="206" stroke="#fbbf24" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round" opacity="0.9"/>
+
+  <!-- Top-Left Surface: Array API 2023.12 -->
+  <rect x="22" y="54" width="212" height="86" rx="10" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.4"/>
+  <text x="36" y="77" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#f8fafc">Array API 2023.12</text>
+  <text x="36" y="96" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" fill="#94a3b8">x.__array_namespace__()</text>
+  <rect x="36" y="108" width="96" height="20" rx="10" fill="#052e16" stroke="#22c55e" stroke-width="1"/>
+  <text x="84" y="122" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle" fill="#4ade80">1278 / 0 pass</text>
+
+  <!-- Top-Right Surface: NumPy NEP-13/18 -->
+  <rect x="246" y="54" width="212" height="86" rx="10" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.4"/>
+  <text x="260" y="77" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#f8fafc">NumPy NEP-13/18</text>
+  <text x="260" y="96" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" fill="#94a3b8">np.exp(x) · np.cumsum(x)</text>
+  <rect x="260" y="108" width="110" height="20" rx="10" fill="#052e16" stroke="#22c55e" stroke-width="1"/>
+  <text x="315" y="122" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle" fill="#4ade80">0 host copies</text>
+
+  <!-- Center Core: One Vulkan/Slang Buffer -->
+  <rect x="76" y="156" width="328" height="58" rx="12" fill="url(#coreGrad)" stroke="#f97316" stroke-width="2"/>
+  <text x="240" y="180" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#fff7ed">One pahoe.Array · Vulkan + Slang</text>
+  <text x="240" y="199" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" fill="#fed7aa">single GPU buffer · SHA-256 SPIR-V cache</text>
+
+  <!-- Bottom-Left Surface: Arrow C Data -->
+  <rect x="22" y="228" width="212" height="86" rx="10" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.4"/>
+  <text x="36" y="251" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#f8fafc">Arrow C Data</text>
+  <text x="36" y="270" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" fill="#94a3b8">__arrow_c_array__()</text>
+  <rect x="36" y="282" width="112" height="20" rx="10" fill="#052e16" stroke="#22c55e" stroke-width="1"/>
+  <text x="92" y="296" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle" fill="#4ade80">Kleene + tested</text>
+
+  <!-- Bottom-Right Surface: DLPack -->
+  <rect x="246" y="228" width="212" height="86" rx="10" fill="#1e293b" stroke="#fbbf24" stroke-width="1.4"/>
+  <text x="260" y="251" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#f8fafc">DLPack</text>
+  <text x="260" y="270" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" fill="#94a3b8">x.__dlpack__()</text>
+  <rect x="260" y="282" width="150" height="20" rx="10" fill="#451a03" stroke="#fbbf24" stroke-width="1"/>
+  <text x="335" y="296" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" font-weight="700" text-anchor="middle" fill="#fde68a">CPU-staged · vk next</text>
+
+  <!-- Footer proof strip -->
+  <text x="24" y="337" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" fill="#4ade80">56 pass · 1 skip</text>
+  <text x="456" y="337" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="end" fill="#94a3b8">RADV · NVIDIA (x86_64/GB10) · Intel · Lavapipe</text>
+</svg>
