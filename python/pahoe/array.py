@@ -17,10 +17,25 @@ from .runtime import Buffer, Device
 __array_api_version__ = "2023.12"
 float32 = np.dtype(np.float32)
 float64 = np.dtype(np.float64)
+int8 = np.dtype(np.int8)
+int16 = np.dtype(np.int16)
 int32 = np.dtype(np.int32)
+int64 = np.dtype(np.int64)
+uint8 = np.dtype(np.uint8)
+uint16 = np.dtype(np.uint16)
+uint32 = np.dtype(np.uint32)
+uint64 = np.dtype(np.uint64)
 bool_ = np.dtype(np.bool_)
 complex64 = np.dtype(np.complex64)
 complex128 = np.dtype(np.complex128)
+
+_SIGNED_INT_DTYPES = (int8, int16, int32, int64)
+_UNSIGNED_INT_DTYPES = (uint8, uint16, uint32, uint64)
+_ALL_INT_DTYPES = _SIGNED_INT_DTYPES + _UNSIGNED_INT_DTYPES
+_INT_BITS = {int8: 8, int16: 16, int32: 32, int64: 64, uint8: 8, uint16: 16, uint32: 32, uint64: 64}
+_ALL_DTYPES = (bool_,) + _SIGNED_INT_DTYPES + _UNSIGNED_INT_DTYPES + (float32, float64, complex64, complex128)
+# Integer dtypes that use host-staged fallbacks (native GPU kernels cover int32 today).
+_HOST_INT_DTYPES = frozenset(dt for dt in _ALL_INT_DTYPES if dt != int32)
 
 # Array API 2023.12 constants
 pi = math.pi
@@ -34,11 +49,12 @@ _DTYPE_CODES_64 = {float32: 0, int32: 1, bool_: 2, float64: 3}
 _STORAGE_DTYPES = {
     float32: np.dtype(np.float32),
     float64: np.dtype(np.float64),
-    int32: np.dtype(np.int32),
     bool_: np.dtype(np.int32),
     complex64: np.dtype(np.complex64),
     complex128: np.dtype(np.complex128),
 }
+for _dt in _ALL_INT_DTYPES:
+    _STORAGE_DTYPES[_dt] = _dt
 _NO_VALUE: Any = getattr(np, "_NoValue", object())
 
 _DEFAULT_DEVICE: Optional[Device] = None
@@ -58,6 +74,38 @@ def _is_complex_dtype(dt: np.dtype) -> builtins.bool:
 
 def _is_64bit_dtype(dt: np.dtype) -> builtins.bool:
     return dt in (float64, complex128)
+
+
+def _is_integer_dtype(dt: np.dtype) -> builtins.bool:
+    return dt in _ALL_INT_DTYPES
+
+
+def _is_signed_int_dtype(dt: np.dtype) -> builtins.bool:
+    return dt in _SIGNED_INT_DTYPES
+
+
+def _is_host_int_dtype(dt: np.dtype) -> builtins.bool:
+    return dt in _HOST_INT_DTYPES
+
+
+def _array_from_numpy(value: Any, dtype: np.dtype, device: Device) -> "Array":
+    dt = _normalize_dtype(dtype)
+    # Note: np.ascontiguousarray() promotes 0-D values to shape (1,), so use
+    # np.array(..., order="C") to preserve scalar shapes.
+    arr = np.array(value, dtype=dt, copy=True, order="C")
+    return asarray(arr, dtype=dt, device=device)
+
+
+def _accum_dtype(x_dtype: np.dtype, dtype_kwarg: Optional[object]) -> np.dtype:
+    """Array API 2023.12 accumulation result dtype for sum/prod/scans."""
+    if dtype_kwarg is not None:
+        return _normalize_dtype(dtype_kwarg)
+    if x_dtype in _UNSIGNED_INT_DTYPES:
+        return uint32 if _INT_BITS[x_dtype] <= 32 else uint64
+    if x_dtype in _SIGNED_INT_DTYPES:
+        return int32 if _INT_BITS[x_dtype] <= 32 else int64
+    return x_dtype
+
 
 AxisArg = Optional[Union[int, Tuple[int, ...]]]
 
@@ -189,26 +237,27 @@ def _normalize_dtype(dtype: object, *, default: Optional[np.dtype] = None) -> np
         return float32
     if dtype is builtins.complex:
         return complex64
-    if isinstance(dtype, np.dtype) and dtype in (bool_, int32, float32, float64, complex64, complex128):
+    if isinstance(dtype, np.dtype) and dtype in _ALL_DTYPES:
         return dtype
     try:
         dt = np.dtype(dtype)
     except TypeError as exc:
         raise TypeError(f"Unsupported pahoe.Array dtype {dtype!r}") from exc
-    if dt in (bool_, int32, float32, float64, complex64, complex128):
+    if dt in _ALL_DTYPES:
         return dt
-    if dt in (np.dtype(np.int8), np.dtype(np.int16), np.dtype(np.uint8), np.dtype(np.uint16)):
-        return int32
     raise NotImplementedError(
-        f"pahoe.Array supports float32, float64, int32, bool, complex64, and complex128 dtypes; got {dt}."
+        "pahoe.Array supports bool, int8/16/32/64, uint8/16/32/64, float32/64, "
+        f"complex64/128 dtypes; got {dt}."
     )
 
 
-def _infer_dtype(arr: np.ndarray) -> np.dtype:
-    dt = arr.dtype
-    if dt == np.bool_:
+def _infer_dtype(arr: np.ndarray, *, preserve_int: builtins.bool = False) -> np.dtype:
+    dt = np.dtype(arr.dtype)
+    if dt == bool_:
         return bool_
     if np.issubdtype(dt, np.integer):
+        if preserve_int and dt in _ALL_INT_DTYPES:
+            return dt
         return int32
     if np.issubdtype(dt, np.floating):
         # Preserve backwards-compatible float32 default; pass dtype=pahoe.float64 explicitly.
@@ -217,14 +266,18 @@ def _infer_dtype(arr: np.ndarray) -> np.dtype:
         # Default complex to complex64; pass dtype=pahoe.complex128 explicitly.
         return complex64
     raise NotImplementedError(
-        f"pahoe.Array supports float32, float64, int32, bool, complex64, and complex128; cannot infer from {dt}"
+        "pahoe.Array supports bool, int8/16/32/64, uint8/16/32/64, float32/64, "
+        f"complex64/128; cannot infer from {dt}"
     )
 
 
 def _scalar_dtype(value: object) -> np.dtype:
     if isinstance(value, (builtins.bool, np.bool_)):
         return bool_
-    if isinstance(value, (builtins.int, np.integer)):
+    if isinstance(value, np.integer):
+        dt = np.dtype(value.dtype)
+        return dt if dt in _ALL_INT_DTYPES else int32
+    if isinstance(value, builtins.int):
         return int32
     if isinstance(value, (builtins.float, np.floating)):
         return float32
@@ -251,18 +304,49 @@ def _dtype_code64(dtype: np.dtype) -> int:
     return _DTYPE_CODES_64[dt]
 
 
+def _promote_int(a: np.dtype, b: np.dtype) -> np.dtype:
+    if a == b:
+        return a
+    if _is_signed_int_dtype(a) and _is_signed_int_dtype(b):
+        return a if _INT_BITS[a] >= _INT_BITS[b] else b
+    if not _is_signed_int_dtype(a) and not _is_signed_int_dtype(b):
+        return a if _INT_BITS[a] >= _INT_BITS[b] else b
+    signed = a if _is_signed_int_dtype(a) else b
+    unsigned = b if _is_signed_int_dtype(a) else a
+    s_bits, u_bits = _INT_BITS[signed], _INT_BITS[unsigned]
+    if s_bits > u_bits:
+        return signed
+    if s_bits == u_bits:
+        return int64 if s_bits >= 32 else (int32 if s_bits == 16 else int16)
+    # signed is narrower than unsigned: need a signed type holding both ranges
+    if u_bits * 2 <= 16:
+        return int16
+    if u_bits * 2 <= 32:
+        return int32
+    if u_bits * 2 <= 64:
+        return int64
+    return float64
+
+
 def _promote(*dtypes: np.dtype) -> np.dtype:
     dts = [_normalize_dtype(d) for d in dtypes]
-    has_64 = builtins.any(d in (float64, complex128) for d in dts)
+    if not dts:
+        return bool_
     has_c = builtins.any(d in (complex64, complex128) for d in dts)
     has_f = builtins.any(d in (float32, float64) for d in dts)
     if has_c:
+        has_64 = builtins.any(d in (float64, complex128) for d in dts)
         return complex128 if has_64 else complex64
     if has_f:
+        has_64 = builtins.any(d == float64 for d in dts)
         return float64 if has_64 else float32
-    if builtins.any(d == int32 for d in dts):
-        return int32
-    return bool_
+    ints = [d for d in dts if d in _ALL_INT_DTYPES]
+    if not ints:
+        return bool_
+    result = ints[0]
+    for dt in ints[1:]:
+        result = _promote_int(result, dt)
+    return result
 
 
 def _pad_buffer_shape(shape: Tuple[int, ...]) -> Tuple[int, ...]:
@@ -275,7 +359,8 @@ def _alloc_out(dev: Device, shape: Tuple[int, ...], dtype: np.dtype) -> Buffer:
 
 def _fill_bits(value: object, dtype: np.dtype) -> int:
     storage = np.asarray(value, dtype=dtype).astype(_storage_dtype(dtype)).reshape(1)
-    return int(storage.view(np.uint32)[0])
+    raw = storage.tobytes()
+    return int.from_bytes(raw[:4].ljust(4, b"\0"), byteorder="little")
 
 
 def _cast(x: "Array", dtype: object) -> "Array":
@@ -284,6 +369,9 @@ def _cast(x: "Array", dtype: object) -> "Array":
         return x
     dev = x.device
     n = x.size
+    if _is_host_int_dtype(x.dtype) or _is_host_int_dtype(target):
+        res_np = x.to_numpy().astype(target, copy=False)
+        return asarray(res_np, dtype=target, device=dev)
     if _is_64bit_dtype(target):
         _require_float64(dev, f"cast to {target}")
     if x.dtype == complex64 and target == float32:
@@ -307,6 +395,8 @@ def _cast(x: "Array", dtype: object) -> "Array":
                 kern = dev.cached_kernel("fft/fft_f64_real.slang", entry="f64_to_c128", num_buffers=4, push_bytes=16)
                 kern.dispatch([x.buffer, out_buf, out_buf, x.buffer], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", 1, n, n, 0))
             return Array(out_buf, x.shape, dtype=complex128)
+        if x.dtype == float64 and target == complex64:
+            return _cast(_cast(x, float32), complex64)
         if x.dtype == complex128 and target == float64:
             out_buf = _alloc_out(dev, x.shape, float64)
             if n > 0:
@@ -546,7 +636,7 @@ class Array:
     def __index__(self) -> int:
         if self.size != 1:
             raise TypeError("only length-1 arrays can be converted to Python scalars")
-        if self.dtype not in (int32, bool_):
+        if self.dtype not in _ALL_INT_DTYPES and self.dtype != bool_:
             raise TypeError("only integer arrays can be converted to a scalar index")
         return int(self.to_numpy().reshape(()))
 
@@ -725,7 +815,8 @@ def asarray(
         if copy is False:
             raise ValueError("asarray(copy=False) requires an existing pahoe.Array")
         np_arr = np.asarray(obj)
-        sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np_arr)
+        preserve_int = isinstance(obj, (np.ndarray, np.generic))
+        sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np_arr, preserve_int=preserve_int)
         arr = np_arr
         dev = device or default_device()
         if _is_64bit_dtype(sem):
@@ -749,6 +840,8 @@ def copy(x: Array) -> Array:
     """Return a deep GPU copy of ``x``."""
     x = _as_gpu(x)
     dev = x.device
+    if _is_host_int_dtype(x.dtype):
+        return asarray(x.to_numpy().copy(), dtype=x.dtype, device=dev)
     n = x.size
     out_buf = _alloc_out(dev, x.shape, x.dtype)
     if n > 0:
@@ -793,6 +886,8 @@ def full(
     shp = _normalize_shape(shape)
     n = _prod(shp)
     sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np.asarray(fill_value))
+    if _is_host_int_dtype(sem):
+        return asarray(np.full(shp, fill_value, dtype=sem), dtype=sem, device=dev)
     if sem == float64:
         _require_float64(dev, str(sem))
         out_buf = _alloc_out(dev, shp, sem)
@@ -853,6 +948,8 @@ def eye(
     if _is_complex_dtype(sem):
         real_sem = float64 if sem == complex128 else float32
         return _cast(eye(rows, cols, k, dtype=real_sem, device=dev), sem)
+    if _is_host_int_dtype(sem):
+        return asarray(np.eye(rows, cols, k=k, dtype=sem), dtype=sem, device=dev)
     out_shape = (rows, cols)
     n = rows * cols
     if sem == float64:
@@ -898,6 +995,9 @@ def arange(
     if sem == bool_ or _is_complex_dtype(sem):
         raise NotImplementedError(f"arange is not implemented for dtype {sem}")
     dev = device or default_device()
+    if _is_host_int_dtype(sem):
+        arr_np = np.arange(start, stop, step, dtype=sem)
+        return asarray(arr_np, dtype=sem, device=dev)
     if sem == float32:
         out_buf = _alloc_out(dev, (n,), float32)
         if n > 0:
@@ -1138,6 +1238,14 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
                 raise NotImplementedError(f"Unary op {entry!r} is not implemented for {x.dtype}") from exc
             return asarray(res, dtype=x.dtype, device=x.device)
         raise NotImplementedError(f"Unary op {entry!r} is not implemented for {x.dtype}")
+    if _is_host_int_dtype(x.dtype):
+        if entry in ("unary_neg", "unary_abs", "unary_square", "unary_sign"):
+            fn = _NP_UNARY_COMPLEX_FUNCS[entry]
+            res_np = fn(x.to_numpy())
+            return _array_from_numpy(res_np, x.dtype, x.device)
+        if entry == "unary_relu":
+            return maximum(x, 0)
+        x = _cast(x, float32)
     if x.dtype == float64:
         _require_float64(x.device, f"float64 unary {entry!r}")
         op = _F64_UNARY_OPS.get(entry)
@@ -1182,6 +1290,25 @@ def _typed_unary(
     p2: float = 0.0,
 ) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        if entry in ("unary_isnan", "unary_isinf"):
+            res = np.zeros(arr.shape, dtype=np.bool_)
+        elif entry == "unary_isfinite":
+            res = np.ones(arr.shape, dtype=np.bool_)
+        elif entry == "unary_signbit":
+            res = np.signbit(arr)
+        elif entry == "unary_logical_not":
+            res = np.logical_not(arr)
+        elif entry == "unary_bitwise_invert":
+            res = np.invert(arr)
+        elif entry == "unary_sign_i32":
+            res = np.sign(arr)
+        elif entry == "unary_nan_to_num":
+            res = arr.copy()
+        else:
+            raise NotImplementedError(f"Unary op {entry!r} is not implemented for dtype {x.dtype}")
+        return asarray(np.asarray(res), dtype=out_dtype, device=x.device)
     if x.dtype == float64:
         _require_float64(x.device, f"float64 unary {entry!r}")
         op = _F64_PRED_OPS.get(entry)
@@ -1258,28 +1385,28 @@ arctanh = atanh
 
 def floor(x: Array) -> Array:
     x = _as_gpu(x)
-    return copy(x) if x.dtype == int32 else _unary(x, "unary_floor")
+    return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_floor")
 
 
 def ceil(x: Array) -> Array:
     x = _as_gpu(x)
-    return copy(x) if x.dtype == int32 else _unary(x, "unary_ceil")
+    return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_ceil")
 
 
 def trunc(x: Array) -> Array:
     x = _as_gpu(x)
-    return copy(x) if x.dtype == int32 else _unary(x, "unary_trunc")
+    return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_trunc")
 
 
 def rint(x: Array) -> Array:
     x = _as_gpu(x)
-    return copy(x) if x.dtype == int32 else _unary(x, "unary_round")
+    return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_round")
 
 
 def round(x: Array, decimals: int = 0) -> Array:
     x = _as_gpu(x)
     dec = int(decimals)
-    if dec == 0 or x.dtype == int32:
+    if dec == 0 or _is_integer_dtype(x.dtype):
         return rint(x)
     scale = 10.0 ** dec
     return rint(x * scale) / scale
@@ -1323,8 +1450,8 @@ def logical_not(x: Array) -> Array:
 
 def bitwise_invert(x: Array) -> Array:
     x = _as_gpu(x)
-    if x.dtype not in (int32, bool_):
-        raise TypeError(f"bitwise_invert is only supported for int32 and bool arrays (got {x.dtype})")
+    if x.dtype not in _ALL_INT_DTYPES and x.dtype != bool_:
+        raise TypeError(f"bitwise_invert is only supported for integer and bool arrays (got {x.dtype})")
     return _typed_unary(x, "unary_bitwise_invert", x.dtype)
 
 
@@ -1553,21 +1680,28 @@ def _binary(a, b, op_name: str) -> Array:
 
     dt_a = _scalar_dtype(a) if a_scalar else a.dtype
     dt_b = _scalar_dtype(b) if b_scalar else b.dtype
+    # Integer/boolean Python scalars are weakly promoted to the array operand's
+    # dtype (Array API 2023.12). Floating/complex Python scalars still promote a
+    # lower-precision integer/bool array to the scalar's kind (e.g. int32 + 0.5
+    # -> float32), preserving pahoehoe's historical Python-float behavior.
+    float_complex_dtypes = (float32, float64, complex64, complex128)
+    prom_dt_a = dt_b if (a_scalar and not b_scalar and dt_a not in float_complex_dtypes) else dt_a
+    prom_dt_b = dt_a if (b_scalar and not a_scalar and dt_b not in float_complex_dtypes) else dt_b
 
     common_code = -1
     if is_bit:
         if dt_a in (float32, float64, complex64, complex128) or dt_b in (float32, float64, complex64, complex128):
             raise TypeError(f"{op_name} is only supported for int32 and bool arrays (got {dt_a}, {dt_b})")
         if op_name in ("bitwise_left_shift", "bitwise_right_shift"):
-            common = int32
+            common = _promote(prom_dt_a, prom_dt_b)
         else:
-            common = bool_ if (dt_a == bool_ and dt_b == bool_) else int32
+            common = bool_ if (prom_dt_a == bool_ and prom_dt_b == bool_) else _promote(prom_dt_a, prom_dt_b)
         out_sem = common
     elif is_cmp or is_log:
-        common = _promote(dt_a, dt_b)
+        common = _promote(prom_dt_a, prom_dt_b)
         out_sem = bool_
     else:
-        common = _promote(dt_a, dt_b)
+        common = _promote(prom_dt_a, prom_dt_b)
         if _is_complex_dtype(common):
             out_sem = common
         elif op_name == "divide" or op_name in _FLOAT_ONLY_OPS:
@@ -1587,10 +1721,22 @@ def _binary(a, b, op_name: str) -> Array:
     if isinstance(b, Array):
         shapes.append(b.shape)
     op_ndim = len(_broadcast_shapes(*shapes)) if len(shapes) == 2 else (len(shapes[0]) if shapes else 0)
-    if op_ndim > 4 or (op_name == "pow" and common in (complex64, complex128)):
+    use_host_fallback = (
+        op_ndim > 4
+        or (op_name == "pow" and common in (complex64, complex128))
+        or builtins.any(_is_host_int_dtype(d) for d in (dt_a, dt_b, common, out_sem))
+    )
+    if use_host_fallback:
         dev = _peer_device(a, b)
-        av = a.to_numpy() if isinstance(a, Array) else a
-        bv = b.to_numpy() if isinstance(b, Array) else b
+
+        def _to_np(v: Any) -> Any:
+            if isinstance(v, Array):
+                arr_np = v.to_numpy()
+                return arr_np if arr_np.dtype == common else arr_np.astype(common, copy=False)
+            return np.asarray(v).astype(common, copy=False)
+
+        av = _to_np(a)
+        bv = _to_np(b)
         with np.errstate(all="ignore"):
             res = _NP_BINARY_FUNCS[op_name](av, bv)
         return asarray(np.asarray(res), dtype=out_sem, device=dev)
@@ -1631,11 +1777,11 @@ def _binary(a, b, op_name: str) -> Array:
         _require_float64(dev, f"complex128 binary {op_name!r}")
         if op_name in ("equal", "not_equal"):
             if a_scalar:
-                aa = _cast(asarray(a, device=dev), complex128)
+                aa = asarray(a, dtype=complex128, device=dev)
             else:
                 aa = _cast(a, complex128)
             if b_scalar:
-                bb = _cast(asarray(b, device=dev), complex128)
+                bb = asarray(b, dtype=complex128, device=dev)
             else:
                 bb = _cast(b, complex128)
             eq = logical_and(equal(real(aa), real(bb)), equal(imag(aa), imag(bb)))
@@ -1855,8 +2001,8 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
     ax = tuple(_normalize_axis(int(a), x.ndim) for a in axes)
     if len(ax) != x.ndim or len(set(ax)) != x.ndim:
         raise ValueError(f"Invalid permutation {axes} for {x.ndim}D array")
-    if x.ndim > 4:
-        return asarray(np.ascontiguousarray(np.transpose(x.to_numpy(), ax)), dtype=x.dtype, device=x.device)
+    if x.ndim > 4 or _is_host_int_dtype(x.dtype):
+        return _array_from_numpy(np.transpose(x.to_numpy(), ax), x.dtype, x.device)
     in_strides = _row_major_strides(x.shape)
     out_shape = tuple(x.shape[a] for a in ax)
     perm_strides = tuple(in_strides[a] for a in ax)
@@ -1946,9 +2092,9 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
     for src_d, dst_d in zip(pad, target):
         if src_d != dst_d and src_d != 1:
             raise ValueError(f"Cannot broadcast shape {x.shape} to {target}")
-    if len(target) > 4 or x.ndim > 4:
+    if len(target) > 4 or x.ndim > 4 or _is_host_int_dtype(x.dtype):
         out_np = np.array(np.broadcast_to(x.to_numpy(), target), copy=True, dtype=x.dtype)
-        return asarray(out_np, dtype=x.dtype, device=x.device)
+        return _array_from_numpy(out_np, x.dtype, x.device)
     if x.shape == target:
         return copy(x)
     dev = x.device
@@ -2018,6 +2164,8 @@ def flip(x: Array, axis: AxisArg = None) -> Array:
 def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Array:
     """Roll array elements along one or more axes on GPU."""
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        return _array_from_numpy(np.roll(x.to_numpy(), shift, axis=axis), x.dtype, x.device)
     if axis is None:
         sh = int(shift[0]) if isinstance(shift, (tuple, list)) else int(shift)
         flat = x.reshape((-1,))
@@ -2062,6 +2210,8 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
 def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
     """Repeat ``x`` according to ``reps`` along each axis on GPU (up to 4D)."""
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        return _array_from_numpy(np.tile(x.to_numpy(), reps), x.dtype, x.device)
     reps_t = (int(reps),) if isinstance(reps, (int, np.integer)) else tuple(int(r) for r in reps)
     if builtins.any(r < 0 for r in reps_t):
         raise ValueError(f"tile repetitions must be non-negative (got {reps_t})")
@@ -2100,6 +2250,19 @@ def repeat(x: Array, repeats: Union[int, Array], /, *, axis: Optional[int] = Non
     """Repeat each element of ``x`` ``repeats`` times along ``axis`` on GPU."""
     x = _as_gpu(x)
     dev = x.device
+    if _is_host_int_dtype(x.dtype):
+        if isinstance(repeats, (bool, np.bool_)):
+            raise TypeError("repeats must have an integer dtype, got bool")
+        rep = repeats.to_numpy() if isinstance(repeats, Array) else repeats
+        if isinstance(repeats, Array) and (
+            repeats.dtype == bool_ or not np.issubdtype(repeats.dtype, np.integer)
+        ):
+            raise TypeError(f"repeats must have an integer dtype, got {repeats.dtype}")
+        if not isinstance(rep, (int, np.integer)) and not isinstance(repeats, Array):
+            rep_np = np.asarray(rep)
+            if rep_np.dtype == np.bool_ or not np.issubdtype(rep_np.dtype, np.integer):
+                raise TypeError(f"repeats must have an integer dtype, got {rep_np.dtype}")
+        return _array_from_numpy(np.repeat(x.to_numpy(), rep, axis=axis), x.dtype, dev)
     if not isinstance(repeats, (int, np.integer)) or isinstance(repeats, (bool, np.bool_)):
         if isinstance(repeats, Array):
             if repeats.dtype == bool_ or not np.issubdtype(repeats.dtype, np.integer):
@@ -2174,6 +2337,9 @@ def _tri(x: Array, k: int, mode: int) -> Array:
     x = _as_gpu(x)
     if x.ndim < 2:
         raise ValueError(f"{'tril' if mode == 0 else 'triu'} requires >= 2D array (got {x.ndim}D)")
+    if _is_host_int_dtype(x.dtype):
+        res = np.triu(x.to_numpy(), k=k) if mode == 1 else np.tril(x.to_numpy(), k=k)
+        return _array_from_numpy(res, x.dtype, x.device)
     M, N = x.shape[-2], x.shape[-1]
     dev = x.device
     n = x.size
@@ -2216,6 +2382,10 @@ def diagonal(x: Array, offset: int = 0, axis1: int = -2, axis2: int = -1) -> Arr
         raise NotImplementedError(f"diagonal is not implemented for dtype {x.dtype}")
     if x.ndim < 2:
         raise ValueError(f"diagonal requires >= 2D array (got {x.ndim}D)")
+    if _is_host_int_dtype(x.dtype):
+        return _array_from_numpy(
+            np.diagonal(x.to_numpy(), offset=offset, axis1=axis1, axis2=axis2), x.dtype, x.device
+        )
     a1 = _normalize_axis(axis1, x.ndim)
     a2 = _normalize_axis(axis2, x.ndim)
     if a1 == a2:
@@ -2248,6 +2418,8 @@ def diagonal(x: Array, offset: int = 0, axis1: int = -2, axis2: int = -1) -> Arr
 
 def diag(v: Array, k: int = 0) -> Array:
     v = _as_gpu(v)
+    if _is_host_int_dtype(v.dtype):
+        return _array_from_numpy(np.diag(v.to_numpy(), k=k), v.dtype, v.device)
     if v.ndim == 2:
         return diagonal(v, offset=k, axis1=0, axis2=1)
     if v.ndim != 1:
@@ -2360,8 +2532,17 @@ def matmul(a: Array, b: Array) -> Array:
     dev = _peer_device(a, b)
     a = _as_gpu(a, device=dev)
     b = _as_gpu(b, device=dev)
+    result_dtype = _promote(a.dtype, b.dtype)
     if a.dtype not in (float32, float64) or b.dtype not in (float32, float64):
-        raise TypeError("matmul currently supports float32 and float64 arrays (use .astype(float32) to cast)")
+        if result_dtype in _ALL_INT_DTYPES or result_dtype == bool_:
+            if a.ndim == 0 or b.ndim == 0:
+                raise ValueError("matmul does not support 0D scalar inputs")
+            res = np.matmul(
+                np.asarray(a.to_numpy(), dtype=result_dtype),
+                np.asarray(b.to_numpy(), dtype=result_dtype),
+            )
+            return _array_from_numpy(res, result_dtype, dev)
+        raise TypeError("matmul currently supports real numeric arrays (use .astype(float32) to cast)")
     work_dtype = float64 if (a.dtype == float64 or b.dtype == float64) else float32
     if work_dtype == float64:
         _require_float64(dev, "float64 matmul")
@@ -2421,16 +2602,23 @@ def vecdot(x1: Array, x2: Array, *, axis: int = -1) -> Array:
     b = _as_gpu(x2, device=dev)
     if a.ndim == 0 or b.ndim == 0:
         raise ValueError("vecdot requires >= 1D arrays")
-    # Array API vecdot conjugates the first argument for complex dtypes.
-    a_orig = conj(a) if _is_complex_dtype(a.dtype) else a
-    nd = builtins.max(a_orig.ndim, b.ndim)
+    # Array API vecdot broadcasts all non-contracted axes and requires the
+    # contracted axis sizes to match (no broadcasting along that axis).
+    bshape = _broadcast_shapes(a.shape, b.shape)
+    nd = len(bshape)
     ax = _normalize_axis(axis, nd)
-    a = moveaxis(a_orig, _normalize_axis(axis, a_orig.ndim), -1) if a_orig.ndim == nd else a_orig
-    b = moveaxis(b, _normalize_axis(axis, b.ndim), -1) if b.ndim == nd else b
-    if ax != nd - 1:
-        # Handle mismatched ndims by broadcasting first along canonical axis order
-        return sum(a_orig * _as_gpu(x2, device=dev), axis=ax)
-    return sum(a * b, axis=-1)
+    a_shape = (1,) * (nd - a.ndim) + a.shape
+    b_shape = (1,) * (nd - b.ndim) + b.shape
+    if a_shape[ax] != b_shape[ax]:
+        raise ValueError(
+            f"vecdot contracted axis {axis} has mismatched sizes {a_shape[ax]} and {b_shape[ax]}"
+        )
+    # Array API vecdot conjugates the first argument for complex dtypes.
+    a_b = broadcast_to(conj(a) if _is_complex_dtype(a.dtype) else a, bshape)
+    b_b = broadcast_to(b, bshape)
+    prod = moveaxis(a_b, ax, -1) * moveaxis(b_b, ax, -1)
+    result_dtype = _promote(a.dtype, b.dtype)
+    return sum(prod, axis=-1, dtype=result_dtype)
 
 
 def outer(a: Array, b: Array) -> Array:
@@ -2644,8 +2832,13 @@ def _apply_multi_axis(
 
 def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
-    if dtype is not None:
-        x = _cast(x, dtype)
+    requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
+    if requested_dtype is not None:
+        x = _cast(x, requested_dtype)
+    if _is_host_int_dtype(x.dtype):
+        out_dt = requested_dtype if requested_dtype is not None else _accum_dtype(x.dtype, None)
+        res = np.sum(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=out_dt)
+        return _array_from_numpy(res, out_dt, x.device)
     if x.dtype == complex64:
         def c_step(a: Array, ax: Optional[int], kd: bool) -> Array:
             od, rl, ind, oshp = _reduction_geometry(a, ax, kd)
@@ -2677,8 +2870,13 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
 
 def prod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
-    if dtype is not None:
-        x = _cast(x, dtype)
+    requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
+    if requested_dtype is not None:
+        x = _cast(x, requested_dtype)
+    if _is_host_int_dtype(x.dtype):
+        out_dt = requested_dtype if requested_dtype is not None else _accum_dtype(x.dtype, None)
+        res = np.prod(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=out_dt)
+        return _array_from_numpy(res, out_dt, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float64:
             return _reduce_f64(a, "prod", ax, kd)
@@ -2688,6 +2886,9 @@ def prod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
 
 def all(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        res = np.all(x.to_numpy(), axis=axis, keepdims=keepdims)
+        return _array_from_numpy(res, bool_, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float64:
             return _reduce_f64(a, "all", ax, kd)
@@ -2697,6 +2898,9 @@ def all(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def any(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        res = np.any(x.to_numpy(), axis=axis, keepdims=keepdims)
+        return _array_from_numpy(res, bool_, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float64:
             return _reduce_f64(a, "any", ax, kd)
@@ -2744,6 +2948,8 @@ def mean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
 
 def max(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        return _array_from_numpy(np.max(x.to_numpy(), axis=axis, keepdims=keepdims), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
             return _reduce(a, "reduce_max", "max", ax, kd, divide_by_len=False)
@@ -2755,6 +2961,8 @@ def max(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def min(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        return _array_from_numpy(np.min(x.to_numpy(), axis=axis, keepdims=keepdims), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
             return _reduce(a, "reduce_min", "min", ax, kd, divide_by_len=False)
@@ -2766,6 +2974,9 @@ def min(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def argmax(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        res = np.argmax(x.to_numpy(), axis=axis, keepdims=keepdims)
+        return _array_from_numpy(res, int32, x.device)
     if x.dtype == float64:
         return _reduce_f64(x, "argmax", axis, keepdims)
     return _typed_reduce(x, 6, "argmax", axis, keepdims, int32)
@@ -2773,13 +2984,20 @@ def argmax(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Arra
 
 def argmin(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        res = np.argmin(x.to_numpy(), axis=axis, keepdims=keepdims)
+        return _array_from_numpy(res, int32, x.device)
     if x.dtype == float64:
         return _reduce_f64(x, "argmin", axis, keepdims)
     return _typed_reduce(x, 7, "argmin", axis, keepdims, int32)
 
 
 def count_nonzero(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
-    return sum(_as_gpu(x) != 0, axis=axis, keepdims=keepdims)
+    x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        res = np.count_nonzero(x.to_numpy(), axis=axis, keepdims=keepdims)
+        return _array_from_numpy(res, int32, x.device)
+    return sum(x != 0, axis=axis, keepdims=keepdims)
 
 
 def _axis_count(shape: Tuple[int, ...], axis: AxisArg) -> int:
@@ -2888,6 +3106,13 @@ def where(condition, x, y) -> Array:
 
     out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
     n = _prod(out_shape)
+    if _is_host_int_dtype(result_dtype) or _is_host_int_dtype(c_arr.dtype):
+        res = np.where(
+            c_arr.to_numpy().astype(np.bool_, copy=False),
+            x_arr.to_numpy(),
+            y_arr.to_numpy(),
+        )
+        return _array_from_numpy(res, result_dtype, dev)
     if result_dtype == float64:
         _require_float64(dev, "float64 where")
         if c_arr.dtype != bool_:
@@ -3027,6 +3252,23 @@ def _check_index_bounds(idx: Array, axis_len: int, mode: str) -> None:
         raise IndexError(f"index out of bounds for axis with size {axis_len}")
 
 
+def _host_normalize_indices(idx: Any, axis_len: int, mode: str) -> np.ndarray:
+    arr = np.asarray(idx)
+    if arr.size == 0:
+        return arr.astype(np.int64, copy=False)
+    if axis_len == 0:
+        raise IndexError("cannot do a non-empty take/put from an empty axis")
+    if mode == "raise":
+        if bool(np.any(arr < -axis_len)) or bool(np.any(arr >= axis_len)):
+            raise IndexError(f"index out of bounds for axis with size {axis_len}")
+        return np.where(arr < 0, arr + axis_len, arr).astype(np.int64, copy=False)
+    if mode == "wrap":
+        return np.mod(arr, axis_len).astype(np.int64, copy=False)
+    if mode == "clip":
+        return np.clip(arr, 0, axis_len - 1).astype(np.int64, copy=False)
+    raise ValueError(f"mode must be 'raise', 'wrap', or 'clip', got {mode!r}")
+
+
 def _normalize_indices_gpu(idx: Array, axis_len: int, mode: str) -> Array:
     dev = idx.device
     if mode == "clip":
@@ -3049,6 +3291,15 @@ def take(
     dev = a.device if isinstance(a, Array) else (indices.device if isinstance(indices, Array) else default_device())
     arr = _as_gpu(a, device=dev)
     idx = _as_index_array(indices, dev, "indices")
+    if _is_host_int_dtype(arr.dtype):
+        arr_np = arr.to_numpy()
+        idx_np = idx.to_numpy()
+        if axis is None:
+            norm = _host_normalize_indices(idx_np, arr.size, mode)
+            return _array_from_numpy(np.take(arr_np.reshape((-1,)), norm), arr.dtype, dev)
+        ax = _normalize_axis(axis, arr.ndim)
+        norm = _host_normalize_indices(idx_np, arr.shape[ax], mode)
+        return _array_from_numpy(np.take(arr_np, norm, axis=ax), arr.dtype, dev)
     shader, suffix = _index_shader_and_suffix(arr.dtype, "take")
 
     if axis is None:
@@ -3093,6 +3344,25 @@ def take_along_axis(arr: Any, indices: Any, axis: Optional[int]) -> Array:
     dev = arr.device if isinstance(arr, Array) else (indices.device if isinstance(indices, Array) else default_device())
     x = _as_gpu(arr, device=dev)
     idx = _as_index_array(indices, dev, "indices")
+    if _is_host_int_dtype(x.dtype):
+        if axis is None:
+            if idx.ndim != 1:
+                raise ValueError("indices must be 1D when axis=None")
+            return take(x, idx, axis=None, mode="raise")
+        if idx.ndim != x.ndim:
+            raise ValueError(f"indices and arr must have the same number of dimensions ({idx.ndim} vs {x.ndim})")
+        ax = _normalize_axis(axis, x.ndim)
+        idx_np = idx.to_numpy()
+        x_np = x.to_numpy()
+        b_shape = tuple(
+            idx.shape[d] if d == ax else builtins.max(x.shape[d], idx.shape[d]) for d in range(x.ndim)
+        )
+        x_shape_b = tuple(x.shape[d] if d == ax else b_shape[d] for d in range(x.ndim))
+        x_b = np.broadcast_to(x_np, x_shape_b)
+        idx_b = np.broadcast_to(idx_np, b_shape)
+        idx_b = _host_normalize_indices(idx_b, x_b.shape[ax], "raise")
+        res = np.take_along_axis(x_b, idx_b, axis=ax)
+        return _array_from_numpy(res, x.dtype, dev)
     shader, suffix = _index_shader_and_suffix(x.dtype, "take_along_axis")
 
     if axis is None:
@@ -3138,6 +3408,19 @@ def put(a: Array, ind: Any, v: Any, mode: str = "raise") -> None:
     mode_code = _parse_index_mode(mode)
     dev = a.device
     idx = _as_index_array(ind, dev, "ind")
+    if _is_host_int_dtype(a.dtype):
+        if idx.size == 0:
+            return
+        arr_np = a.to_numpy().copy()
+        idx_np = _host_normalize_indices(idx.to_numpy(), a.size, mode)
+        vals_np = v.to_numpy() if isinstance(v, Array) else np.asarray(v)
+        vals_np = np.asarray(vals_np, dtype=a.dtype)
+        if vals_np.size == 0:
+            raise ValueError("cannot put from an empty values array")
+        np.put(arr_np.reshape((-1,)), idx_np, vals_np, mode="raise")
+        uploaded = np.ascontiguousarray(arr_np, dtype=a.dtype).reshape(_pad_buffer_shape(a.shape))
+        a.buffer.upload(uploaded)
+        return
     _check_index_bounds(idx, a.size, mode)
     if idx.size == 0:
         return
@@ -3163,6 +3446,27 @@ def put_along_axis(arr: Array, indices: Any, values: Any, axis: Optional[int]) -
         raise TypeError("put_along_axis requires a pahoe.Array target")
     dev = arr.device
     idx = _as_index_array(indices, dev, "indices")
+    if _is_host_int_dtype(arr.dtype):
+        if axis is None:
+            if idx.ndim != 1:
+                raise ValueError("indices must be 1D when axis=None")
+            put(arr, idx, values, mode="raise")
+            return
+        if idx.ndim != arr.ndim:
+            raise ValueError(f"indices and arr must have the same number of dimensions ({idx.ndim} vs {arr.ndim})")
+        ax = _normalize_axis(axis, arr.ndim)
+        idx_np = idx.to_numpy()
+        arr_np = arr.to_numpy().copy()
+        vals_np = values.to_numpy() if isinstance(values, Array) else np.asarray(values)
+        vals_np = np.asarray(vals_np, dtype=arr.dtype)
+        if vals_np.shape != idx.shape:
+            vals_np = np.broadcast_to(vals_np, idx.shape)
+        idx_np = _host_normalize_indices(idx_np, arr.shape[ax], "raise")
+        if idx_np.size > 0:
+            np.put_along_axis(arr_np, idx_np, vals_np, axis=ax)
+        uploaded = np.ascontiguousarray(arr_np, dtype=arr.dtype).reshape(_pad_buffer_shape(arr.shape))
+        arr.buffer.upload(uploaded)
+        return
     vals = values if isinstance(values, Array) else asarray(np.asarray(values), dtype=arr.dtype, device=dev)
     if vals.dtype != arr.dtype:
         vals = vals.astype(arr.dtype)
@@ -3215,6 +3519,32 @@ def scatter_add(
     if vals.dtype != out.dtype:
         vals = vals.astype(out.dtype)
     if idx.size == 0:
+        return out
+
+    if _is_host_int_dtype(out.dtype):
+        out_np = out.to_numpy().copy()
+        vals_np = vals.to_numpy()
+        idx_np = idx.to_numpy()
+        if axis is None:
+            norm = _host_normalize_indices(idx_np, out.size, mode)
+            m = norm.size
+            if vals_np.size == 1:
+                v_exp = np.full((m,), vals_np.reshape(()), dtype=out.dtype)
+            elif vals_np.size == m:
+                v_exp = vals_np.reshape((m,))
+            else:
+                v_exp = vals_np.reshape((-1,))[np.mod(np.arange(m), vals_np.size)]
+            np.add.at(out_np.reshape((-1,)), norm, v_exp)
+        else:
+            ax = _normalize_axis(axis, out.ndim)
+            norm = _host_normalize_indices(idx_np, out.shape[ax], mode)
+            expected_shape = out.shape[:ax] + idx.shape + out.shape[ax + 1 :]
+            vals_b = vals_np if vals_np.shape == expected_shape else np.broadcast_to(vals_np, expected_shape)
+            key = [slice(None)] * out.ndim
+            key[ax] = norm
+            np.add.at(out_np, tuple(key), vals_b)
+        uploaded = np.ascontiguousarray(out_np, dtype=out.dtype).reshape(_pad_buffer_shape(out.shape))
+        out.buffer.upload(uploaded)
         return out
 
     if out.dtype == float64:
@@ -3314,6 +3644,21 @@ def compress(condition: Any, a: Any, axis: Optional[int] = None) -> Array:
     if cond.ndim != 1:
         raise ValueError(f"condition must be a 1D array, got shape {cond.shape}")
     cond_b = cond if cond.dtype == bool_ else cond.astype(bool_)
+    if _is_host_int_dtype(arr.dtype):
+        cond_np = cond_b.to_numpy().astype(np.bool_, copy=False)
+        arr_np = arr.to_numpy()
+        if axis is None:
+            if cond_np.size > arr.size:
+                raise IndexError(f"condition length ({cond_np.size}) exceeds flattened array size ({arr.size})")
+            res = np.compress(cond_np, arr_np.reshape((-1,)))
+        else:
+            ax = _normalize_axis(axis, arr.ndim)
+            if cond_np.size > arr.shape[ax]:
+                raise IndexError(
+                    f"condition length ({cond_np.size}) exceeds axis {ax} size ({arr.shape[ax]})"
+                )
+            res = np.compress(cond_np, arr_np, axis=ax)
+        return _array_from_numpy(res, arr.dtype, dev)
     shader, suffix = _index_shader_and_suffix(arr.dtype, "compress")
 
     if axis is None:
@@ -3372,6 +3717,9 @@ def flatnonzero(a: Any) -> Array:
     """Return 1D ``int32`` indices of non-zero elements in flattened ``a``."""
     arr = _as_gpu(a)
     dev = arr.device
+    if _is_host_int_dtype(arr.dtype):
+        idx = np.flatnonzero(arr.to_numpy())
+        return _array_from_numpy(np.asarray(idx, dtype=int32), int32, dev)
     if arr.size == 0:
         return Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32)
     mask = (arr != 0) if arr.dtype != bool_ else arr
@@ -3397,6 +3745,11 @@ def nonzero(a: Any) -> Tuple[Array, ...]:
     dev = arr.device
     if arr.ndim == 0:
         raise ValueError("nonzero requires an array with at least one dimension")
+    if _is_host_int_dtype(arr.dtype):
+        return tuple(
+            _array_from_numpy(np.asarray(c, dtype=int32), int32, dev)
+            for c in np.nonzero(arr.to_numpy())
+        )
     if arr.ndim == 1:
         return (flatnonzero(arr),)
     if arr.ndim > 4:
@@ -3425,6 +3778,9 @@ def argwhere(a: Any) -> Array:
     if arr.ndim == 0:
         k = 1 if bool(arr.to_numpy()) else 0
         return Array(_alloc_out(dev, (k, 0), int32), (k, 0), dtype=int32)
+    if _is_host_int_dtype(arr.dtype):
+        res = np.argwhere(arr.to_numpy())
+        return _array_from_numpy(np.asarray(res, dtype=int32).reshape((-1, arr.ndim)), int32, dev)
     if arr.ndim > 4:
         raise NotImplementedError(f"argwhere currently supports up to 4D arrays (got {arr.ndim}D)")
     flat_idx = flatnonzero(arr)
@@ -3454,6 +3810,14 @@ def _bool_getitem(x: Array, mask: Array) -> Array:
 
 def _setitem_array(x: Array, key: Any, value: Any) -> None:
     dev = x.device
+    if _is_host_int_dtype(x.dtype):
+        arr_np = x.to_numpy()
+        key_np = _to_numpy_index_key(key)
+        val_np = value.to_numpy() if isinstance(value, Array) else value
+        arr_np[key_np] = val_np
+        uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
+        x.buffer.upload(uploaded)
+        return
     # Boolean mask write (in-place)
     is_bool_key = False
     mask: Optional[Array] = None
@@ -3540,7 +3904,18 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
     raise TypeError(f"Unsupported __setitem__ key type: {type(key).__name__}")
 
 
+def _to_numpy_index_key(key: Any) -> Any:
+    if isinstance(key, Array):
+        return key.to_numpy()
+    if isinstance(key, tuple):
+        return tuple(_to_numpy_index_key(k) for k in key)
+    return key
+
+
 def _slice_array(x: Array, key) -> Array:
+    if _is_host_int_dtype(x.dtype):
+        res_np = np.asarray(x.to_numpy()[_to_numpy_index_key(key)])
+        return asarray(res_np, dtype=x.dtype, device=x.device)
     if isinstance(key, Array):
         if key.dtype == bool_:
             return _bool_getitem(x, key)
@@ -3668,6 +4043,12 @@ def concat(arrays: Sequence[Array], axis: Optional[int] = 0) -> Array:
     dst_axis = builtins.sum(a.shape[ax] for a in arrs)
     out_shape = first.shape[:ax] + (dst_axis,) + first.shape[ax + 1 :]
     result_dtype = _promote(*[a.dtype for a in arrs])
+    if _is_host_int_dtype(result_dtype):
+        # Host-staged integer dtypes store narrow/wide elements natively; the GPU
+        # concat shader is currently 32-bit-slot only.
+        np_arrs = [np.asarray(a.to_numpy(), dtype=result_dtype) for a in arrs]
+        res = np.concatenate(np_arrs, axis=ax)
+        return _array_from_numpy(res, result_dtype, dev)
     arrs = [_cast(a, result_dtype) if a.dtype != result_dtype else a for a in arrs]
 
     out_buf = _alloc_out(dev, out_shape, result_dtype)
@@ -3828,41 +4209,47 @@ def astype(
 
 def isdtype(dtype: object, kind: Any) -> builtins.bool:
     """Array API 2023.12 `isdtype(dtype, kind)` used by scikit-learn & scipy array_api_dispatch."""
-    dt = _normalize_dtype(dtype)
+    dt = dtype.dtype if isinstance(dtype, Array) else _normalize_dtype(dtype)
     if isinstance(kind, tuple):
         return builtins.any(isdtype(dt, k) for k in kind)
     if isinstance(kind, str):
         if kind == "bool":
             return dt == bool_
-        if kind in ("signed integer", "integral"):
-            return dt == int32
+        if kind == "signed integer":
+            return dt in _SIGNED_INT_DTYPES
         if kind == "unsigned integer":
-            return False
+            return dt in _UNSIGNED_INT_DTYPES
+        if kind == "integral":
+            return dt in _ALL_INT_DTYPES
         if kind == "real floating":
             return dt in (float32, float64)
         if kind == "complex floating":
             return dt in (complex64, complex128)
         if kind == "numeric":
-            return dt in (int32, float32, float64, complex64, complex128)
+            return dt in _ALL_INT_DTYPES or dt in (float32, float64, complex64, complex128)
         raise ValueError(f"Unknown dtype kind {kind!r}")
     return dt == _normalize_dtype(kind)
 
 
 def can_cast(from_: object, to: object) -> builtins.bool:
-    """Array API 2023.12 ``can_cast(from_, to)`` over supported GPU dtypes."""
+    """Array API 2023.12 ``can_cast(from_, to)`` over supported dtypes."""
     src = from_.dtype if isinstance(from_, Array) else _normalize_dtype(from_)
     dst = _normalize_dtype(to)
     if src == dst:
         return True
-    allowed = {
-        bool_: (int32, float32, float64, complex64, complex128),
-        int32: (float32, float64, complex64, complex128),
-        float32: (float64, complex64, complex128),
-        float64: (complex128,),
-        complex64: (complex128,),
-        complex128: (),
-    }
-    return dst in allowed.get(src, ())
+    if src == bool_:
+        return dst in _ALL_DTYPES and dst != bool_
+    if src in _ALL_INT_DTYPES:
+        if dst in _ALL_INT_DTYPES:
+            return _promote_int(src, dst) == dst
+        return dst in (float32, float64, complex64, complex128)
+    if src == float32:
+        return dst in (float64, complex64, complex128)
+    if src == float64:
+        return dst == complex128
+    if src == complex64:
+        return dst == complex128
+    return False
 
 
 def result_type(*arrays_and_dtypes: object) -> np.dtype:
@@ -3905,11 +4292,25 @@ def finfo(type_: object) -> _Finfo:
     return _Finfo(np.finfo(dt))
 
 
-def iinfo(type_: object) -> np.iinfo:
+class _Iinfo:
+    """Array API ``iinfo`` result with Python int scalar fields."""
+
+    def __init__(self, info: np.iinfo) -> None:
+        self._info = info
+        self.bits = int(info.bits)
+        self.min = int(info.min)
+        self.max = int(info.max)
+        self.dtype = np.dtype(info.dtype)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._info, name)
+
+
+def iinfo(type_: object) -> _Iinfo:
     dt = type_.dtype if isinstance(type_, Array) else _normalize_dtype(type_)
-    if dt != int32:
+    if dt not in _ALL_INT_DTYPES:
         raise ValueError(f"iinfo requires an integer dtype, got {dt}")
-    return np.iinfo(np.int32)
+    return _Iinfo(np.iinfo(dt))
 
 
 def empty_like(x: Array, *, dtype: object = None, device: Optional[Device] = None) -> Array:
@@ -4071,6 +4472,50 @@ def _scan_impl(
     return res
 
 
+def _host_cumulative_np(
+    x: Array,
+    op: str,
+    axis: Optional[int],
+    requested_dtype: Optional[np.dtype],
+    include_initial: builtins.bool,
+) -> Array:
+    if op in ("add", "mul"):
+        out_dt = requested_dtype if requested_dtype is not None else _accum_dtype(x.dtype, None)
+        init_val: Any = 0 if op == "add" else 1
+    else:
+        out_dt = requested_dtype if requested_dtype is not None else x.dtype
+        init_val = None
+    arr = np.asarray(x.to_numpy(), dtype=out_dt)
+    if axis is None:
+        flat = arr.reshape((-1,))
+        if op == "add":
+            res = np.cumsum(flat, dtype=out_dt)
+        elif op == "mul":
+            res = np.cumprod(flat, dtype=out_dt)
+        elif op == "max":
+            res = np.maximum.accumulate(flat) if flat.size else flat.copy()
+        else:
+            res = np.minimum.accumulate(flat) if flat.size else flat.copy()
+        if include_initial:
+            res = np.concatenate([np.asarray([init_val if init_val is not None else 0], dtype=out_dt), res])
+        return _array_from_numpy(res, out_dt, x.device)
+    ax = _normalize_axis(axis, arr.ndim)
+    if op == "add":
+        res = np.cumsum(arr, axis=ax, dtype=out_dt)
+    elif op == "mul":
+        res = np.cumprod(arr, axis=ax, dtype=out_dt)
+    elif op == "max":
+        res = np.maximum.accumulate(arr, axis=ax) if arr.shape[ax] else arr.copy()
+    else:
+        res = np.minimum.accumulate(arr, axis=ax) if arr.shape[ax] else arr.copy()
+    if include_initial:
+        init_shape = list(res.shape)
+        init_shape[ax] = 1
+        init = np.full(tuple(init_shape), init_val if init_val is not None else 0, dtype=out_dt)
+        res = np.concatenate([init, res], axis=ax)
+    return _array_from_numpy(res, out_dt, x.device)
+
+
 def cumsum(
     x: Array,
     axis: Optional[int] = None,
@@ -4079,15 +4524,18 @@ def cumsum(
     include_initial: builtins.bool = False,
 ) -> Array:
     x = _as_gpu(x)
-    if dtype is not None:
-        out_dt = _normalize_dtype(dtype)
-        if out_dt != x.dtype:
-            x = _cast(x, out_dt)
+    requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
+    if requested_dtype is not None and requested_dtype != x.dtype:
+        x = _cast(x, requested_dtype)
+    if _is_host_int_dtype(x.dtype) or (requested_dtype is not None and _is_host_int_dtype(requested_dtype)):
+        return _host_cumulative_np(x, "add", axis, requested_dtype, include_initial)
+    if requested_dtype is not None:
+        out_dt = requested_dtype
     else:
         out_dt = float64 if x.dtype == float64 else (float32 if x.dtype == float32 else int32)
     if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"cumsum is not implemented for dtype {x.dtype}")
-    if dtype is not None and out_dt not in (float32, int32, float64):
+    if requested_dtype is not None and out_dt not in (float32, int32, float64):
         raise NotImplementedError(f"cumsum dtype {out_dt} is not supported")
     return _scan_impl(x, "add", axis, out_dt, include_initial=include_initial)
 
@@ -4100,15 +4548,18 @@ def cumprod(
     include_initial: builtins.bool = False,
 ) -> Array:
     x = _as_gpu(x)
-    if dtype is not None:
-        out_dt = _normalize_dtype(dtype)
-        if out_dt != x.dtype:
-            x = _cast(x, out_dt)
+    requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
+    if requested_dtype is not None and requested_dtype != x.dtype:
+        x = _cast(x, requested_dtype)
+    if _is_host_int_dtype(x.dtype) or (requested_dtype is not None and _is_host_int_dtype(requested_dtype)):
+        return _host_cumulative_np(x, "mul", axis, requested_dtype, include_initial)
+    if requested_dtype is not None:
+        out_dt = requested_dtype
     else:
         out_dt = float64 if x.dtype == float64 else (float32 if x.dtype == float32 else int32)
     if x.dtype not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"cumprod is not implemented for dtype {x.dtype}")
-    if dtype is not None and out_dt not in (float32, int32, float64):
+    if requested_dtype is not None and out_dt not in (float32, int32, float64):
         raise NotImplementedError(f"cumprod dtype {out_dt} is not supported")
     return _scan_impl(x, "mul", axis, out_dt, include_initial=include_initial)
 
@@ -4121,10 +4572,13 @@ def _cum_extremum(
     include_initial: builtins.bool,
 ) -> Array:
     x = _as_gpu(x)
-    if dtype is not None:
-        out_dt = _normalize_dtype(dtype)
-        if out_dt != x.dtype:
-            x = _cast(x, out_dt)
+    requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
+    if requested_dtype is not None and requested_dtype != x.dtype:
+        x = _cast(x, requested_dtype)
+    if _is_host_int_dtype(x.dtype) or (requested_dtype is not None and _is_host_int_dtype(requested_dtype)):
+        return _host_cumulative_np(x, op, axis, requested_dtype, include_initial)
+    if requested_dtype is not None:
+        out_dt = requested_dtype
     else:
         out_dt = x.dtype
     if x.dtype not in (float32, int32, bool_, float64):
@@ -4177,6 +4631,14 @@ def diff(
         raise ValueError("order must be non-negative but got negative value")
     if n == 0:
         return copy(x)
+    if _is_host_int_dtype(x.dtype):
+        kwargs: Dict[str, Any] = {}
+        if prepend is not _NO_VALUE:
+            kwargs["prepend"] = prepend.to_numpy() if isinstance(prepend, Array) else prepend
+        if append is not _NO_VALUE:
+            kwargs["append"] = append.to_numpy() if isinstance(append, Array) else append
+        res = np.diff(x.to_numpy(), n=n, axis=axis, **kwargs)
+        return _array_from_numpy(res, x.dtype, x.device)
     if x.dtype not in (float32, float64, int32):
         if x.dtype == bool_:
             raise TypeError("diff is not supported for boolean arrays")
@@ -4318,7 +4780,7 @@ def _gradient_axis(
 
 def gradient(f, *varargs, axis: Any = None, edge_order: int = 1) -> Any:
     f = _as_gpu(f)
-    if f.dtype not in (float32, float64, int32, bool_):
+    if f.dtype not in (float32, float64, int32, bool_) and not _is_host_int_dtype(f.dtype):
         raise NotImplementedError(f"gradient is not implemented for dtype {f.dtype}")
     if edge_order not in (1, 2):
         raise ValueError("'edge_order' must be 1 or 2")
@@ -4357,7 +4819,7 @@ def gradient(f, *varargs, axis: Any = None, edge_order: int = 1) -> Any:
 
 def trapezoid(y, x=None, dx: float = 1.0, axis: int = -1) -> Array:
     y = _as_gpu(y)
-    if y.dtype not in (float32, float64, int32, bool_):
+    if y.dtype not in (float32, float64, int32, bool_) and not _is_host_int_dtype(y.dtype):
         raise NotImplementedError(f"trapezoid is not implemented for dtype {y.dtype}")
     work_dtype = float64 if (y.dtype == float64 or (isinstance(x, Array) and x.dtype == float64)) else float32
     if work_dtype == float64:
@@ -4396,7 +4858,7 @@ def cumulative_trapezoid(
     initial: Optional[float] = None,
 ) -> Array:
     y = _as_gpu(y)
-    if y.dtype not in (float32, float64, int32, bool_):
+    if y.dtype not in (float32, float64, int32, bool_) and not _is_host_int_dtype(y.dtype):
         raise NotImplementedError(f"cumulative_trapezoid is not implemented for dtype {y.dtype}")
     work_dtype = float64 if (y.dtype == float64 or (isinstance(x, Array) and x.dtype == float64)) else float32
     if work_dtype == float64:
@@ -4723,6 +5185,21 @@ def _sort_axis_core(
     x: Array, axis: Optional[int], *, carry_indices: builtins.bool, want_values: builtins.bool = True
 ) -> Tuple[Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        if axis is None:
+            flat = arr.reshape((-1,))
+            vals_np = np.sort(flat, kind="stable") if want_values else None
+            idx_np = np.argsort(flat, kind="stable") if carry_indices else None
+            vals = _array_from_numpy(vals_np, x.dtype, x.device) if vals_np is not None else None
+            idxs = _array_from_numpy(idx_np, int32, x.device) if idx_np is not None else None
+            return vals, idxs
+        ax = _normalize_axis(axis, x.ndim)
+        vals_np = np.sort(arr, axis=ax, kind="stable") if want_values else None
+        idx_np = np.argsort(arr, axis=ax, kind="stable") if carry_indices else None
+        vals = _array_from_numpy(vals_np, x.dtype, x.device) if vals_np is not None else None
+        idxs = _array_from_numpy(idx_np, int32, x.device) if idx_np is not None else None
+        return vals, idxs
     if x.dtype not in _KEY_MAPS and x.dtype != float64:
         raise NotImplementedError(f"sorting is not implemented for dtype {x.dtype}")
     if x.dtype == float64:
@@ -4770,6 +5247,14 @@ def _sort_axis_core(
 def sort(x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = False, stable: builtins.bool = True) -> Array:
     """GPU sort along ``axis`` (flattened for ``axis=None``); stable on ties."""
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        kind = "stable" if stable else "quicksort"
+        key = np.invert(arr) if descending else arr
+        res = np.sort(key, axis=axis, kind=kind)
+        if descending:
+            res = np.invert(res)
+        return _array_from_numpy(res, x.dtype, x.device)
     vals, _ = _sort_axis_core(x, axis, carry_indices=False, want_values=True)
     assert vals is not None
     if descending:
@@ -4780,8 +5265,35 @@ def sort(x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = Fals
 def argsort(
     x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = False, stable: builtins.bool = True
 ) -> Array:
-    """GPU stable argsort along ``axis`` (flattened for ``axis=None``)."""
+    """GPU argsort along ``axis`` (flattened for ``axis=None``); stable on ties."""
     x = _as_gpu(x)
+    if descending and stable:
+        # Reversing an ascending order flips equal-element groups; instead sort
+        # by an order-reversing key so equal elements preserve original order.
+        if _is_host_int_dtype(x.dtype):
+            arr = x.to_numpy()
+            idx_np = np.argsort(np.invert(arr), axis=axis, kind="stable")
+            return _array_from_numpy(idx_np, int32, x.device)
+        if x.dtype in (float32, float64):
+            key = negative(x)
+            _, idxs = _sort_axis_core(key, axis, carry_indices=True, want_values=False)
+            assert idxs is not None
+            return idxs
+        if x.dtype in (int32, bool_):
+            key = bitwise_invert(x)
+            _, idxs = _sort_axis_core(key, axis, carry_indices=True, want_values=False)
+            assert idxs is not None
+            return idxs
+        arr = x.to_numpy()
+        key = -arr if np.issubdtype(arr.dtype, np.floating) else np.invert(arr)
+        idx_np = np.argsort(key, axis=axis, kind="stable")
+        return _array_from_numpy(idx_np, int32, x.device)
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        kind = "stable" if stable else "quicksort"
+        key = np.invert(arr) if descending else arr
+        idx_np = np.argsort(key, axis=axis, kind=kind)
+        return _array_from_numpy(idx_np, int32, x.device)
     _, idxs = _sort_axis_core(x, axis, carry_indices=True, want_values=False)
     assert idxs is not None
     if descending:
@@ -4858,13 +5370,22 @@ def isin(
     kind: Optional[str] = None,
 ) -> Array:
     """GPU ``np.isin``: test whether each element of ``element`` is in ``test_elements``."""
-    del assume_unique, kind
     dev = _peer_device(element, test_elements)
     el = _as_gpu(element, device=dev)
     te = _as_gpu(test_elements, device=dev)
-    if (el.dtype not in _KEY_MAPS and el.dtype != float64) or (te.dtype not in _KEY_MAPS and te.dtype != float64):
-        raise NotImplementedError(f"isin is not implemented for dtype {_promote(el.dtype, te.dtype)}")
     common = _promote(el.dtype, te.dtype)
+    if _is_host_int_dtype(el.dtype) or _is_host_int_dtype(te.dtype) or _is_host_int_dtype(common):
+        el_np = np.asarray(el.to_numpy(), dtype=common)
+        te_np = np.asarray(te.to_numpy(), dtype=common)
+        res = np.isin(
+            el_np,
+            te_np,
+            assume_unique=assume_unique,
+            invert=invert,
+        )
+        return _array_from_numpy(res, bool_, dev)
+    if (el.dtype not in _KEY_MAPS and el.dtype != float64) or (te.dtype not in _KEY_MAPS and te.dtype != float64):
+        raise NotImplementedError(f"isin is not implemented for dtype {common}")
     if common not in (float32, int32, bool_, float64):
         raise NotImplementedError(f"isin is not implemented for dtype {common}")
     if common == float64:
@@ -4919,6 +5440,27 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
         raise ValueError("searchsorted requires a 1-D sorted array")
     if side not in ("left", "right"):
         raise ValueError("side must be 'left' or 'right'")
+    if _is_host_int_dtype(a.dtype):
+        dev = a.device
+        a_np = a.to_numpy()
+        scalar_in = not isinstance(v, Array) and np.ndim(v) == 0
+        v_np = v.to_numpy() if isinstance(v, Array) else np.asarray(v)
+        v_np = np.asarray(v_np, dtype=a.dtype)
+        sorter_np = None
+        if sorter is not None:
+            sorter_np = sorter.to_numpy() if isinstance(sorter, Array) else np.asarray(sorter)
+            if not np.issubdtype(sorter_np.dtype, np.integer):
+                raise TypeError("sorter must contain integer indices")
+            if sorter_np.ndim != 1 or sorter_np.size != a_np.size:
+                raise ValueError("sorter must be 1-D with the same length as a")
+            if a_np.size > 0 and (
+                int(np.min(sorter_np)) < 0 or int(np.max(sorter_np)) >= a_np.size
+            ):
+                raise ValueError("sorter contains out-of-range indices")
+        res = np.searchsorted(a_np, v_np, side=side, sorter=sorter_np)
+        if scalar_in:
+            return _array_from_numpy(np.asarray(res).reshape(()), int32, dev)
+        return _array_from_numpy(res, int32, dev)
     if a.dtype not in _KEY_MAPS and a.dtype != float64:
         raise NotImplementedError(f"searchsorted is not implemented for dtype {a.dtype}")
     dev = a.device
@@ -5002,6 +5544,43 @@ def _unique_core(
     x: Array, *, want_counts: builtins.bool, want_indices: builtins.bool, want_inverse: builtins.bool
 ) -> Tuple[Array, Optional[Array], Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        res = np.unique(
+            arr,
+            return_index=want_indices,
+            return_inverse=want_inverse,
+            return_counts=want_counts,
+        )
+        if not (want_indices or want_inverse or want_counts):
+            return _array_from_numpy(res, x.dtype, x.device), None, None, None
+        pos = 1
+        idx_np = inv_np = cnt_np = None
+        if want_indices:
+            idx_np = res[pos]
+            pos += 1
+        if want_inverse:
+            inv_np = res[pos]
+            pos += 1
+        if want_counts:
+            cnt_np = res[pos]
+        values = _array_from_numpy(res[0], x.dtype, x.device)
+        counts = (
+            _array_from_numpy(np.asarray(cnt_np, dtype=int32), int32, x.device)
+            if want_counts
+            else None
+        )
+        indices = (
+            _array_from_numpy(np.asarray(idx_np, dtype=int32), int32, x.device)
+            if want_indices
+            else None
+        )
+        inverse = (
+            _array_from_numpy(np.asarray(inv_np, dtype=int32).reshape(x.shape), int32, x.device)
+            if want_inverse
+            else None
+        )
+        return values, counts, indices, inverse
     if x.dtype == float64:
         _require_float64(x.device, "float64 unique")
         n = x.size
@@ -5104,15 +5683,53 @@ def _unique_axis_core(
     want_inverse: builtins.bool,
 ) -> Tuple[Array, Optional[Array], Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
+    if not isinstance(axis, (int, np.integer)):
+        raise TypeError("axis must be an integer or None")
+    dev = x.device
+    ax = _normalize_axis(int(axis), x.ndim)
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        res = np.unique(
+            arr,
+            axis=ax,
+            return_index=want_indices,
+            return_inverse=want_inverse,
+            return_counts=want_counts,
+        )
+        if not (want_indices or want_inverse or want_counts):
+            return _array_from_numpy(res, x.dtype, dev), None, None, None
+        pos = 1
+        idx_np = inv_np = cnt_np = None
+        if want_indices:
+            idx_np = res[pos]
+            pos += 1
+        if want_inverse:
+            inv_np = res[pos]
+            pos += 1
+        if want_counts:
+            cnt_np = res[pos]
+        values = _array_from_numpy(res[0], x.dtype, dev)
+        counts = (
+            _array_from_numpy(np.asarray(cnt_np, dtype=int32), int32, dev)
+            if want_counts
+            else None
+        )
+        indices = (
+            _array_from_numpy(np.asarray(idx_np, dtype=int32), int32, dev)
+            if want_indices
+            else None
+        )
+        inverse = (
+            _array_from_numpy(np.asarray(inv_np, dtype=int32), int32, dev)
+            if want_inverse
+            else None
+        )
+        return values, counts, indices, inverse
     if x.dtype not in _KEY_MAPS and x.dtype != float64:
         raise NotImplementedError(f"unique is not implemented for dtype {x.dtype}")
     is_f64 = x.dtype == float64
     if is_f64:
         _require_float64(x.device, "float64 unique(axis=...)")
-    if not isinstance(axis, (int, np.integer)):
-        raise TypeError("axis must be an integer or None")
-    dev = x.device
-    ax = _normalize_axis(int(axis), x.ndim)
     L = x.shape[ax]
     rest_shape = x.shape[:ax] + x.shape[ax + 1 :]
     R = _prod(rest_shape)
@@ -5429,7 +6046,7 @@ def _quantile_impl(
 ) -> Array:
     x = _as_gpu(a)
     dev = x.device
-    if x.dtype not in (float32, int32, bool_, float64):
+    if x.dtype not in (float32, int32, bool_, float64) and not _is_host_int_dtype(x.dtype):
         raise NotImplementedError(f"quantile is not implemented for dtype {x.dtype}")
     is_f64 = x.dtype == float64
     if is_f64:
@@ -5622,7 +6239,7 @@ def nanmedian(a: Any, axis: Any = None, out: Any = None, overwrite_input: builti
 
 def bincount(x: Any, weights: Any = None, minlength: int = 0) -> Array:
     x = _as_gpu(x)
-    if x.dtype not in (int32, bool_):
+    if x.dtype not in (int32, bool_) and not _is_host_int_dtype(x.dtype):
         raise TypeError("bincount requires an integer or boolean array")
     if x.ndim != 1:
         raise ValueError("bincount requires a 1-D array")
@@ -5630,6 +6247,17 @@ def bincount(x: Any, weights: Any = None, minlength: int = 0) -> Array:
     minlength = int(minlength)
     if minlength < 0:
         raise ValueError("minlength must be non-negative")
+    if _is_host_int_dtype(x.dtype):
+        vals = x.to_numpy()
+        if vals.size and bool(np.any(vals < 0)):
+            raise ValueError("'list' argument must have no negative elements")
+        w_np = None
+        if weights is not None:
+            w_np = weights.to_numpy() if isinstance(weights, Array) else np.asarray(weights)
+            if np.asarray(w_np).shape != vals.shape:
+                raise ValueError("The weights and list don't have the same length.")
+        res = np.bincount(vals, weights=w_np, minlength=minlength)
+        return _array_from_numpy(res, float32 if weights is not None else int32, dev)
     x_int = x if x.dtype == int32 else _cast(x, int32)
     n = x_int.size
     weighted = weights is not None
@@ -5667,7 +6295,7 @@ def histogram(
     weights: Any = None,
 ) -> Tuple[Array, Array]:
     a = _as_gpu(a)
-    if a.dtype not in (float32, float64, int32, bool_):
+    if a.dtype not in (float32, float64, int32, bool_) and not _is_host_int_dtype(a.dtype):
         raise NotImplementedError(f"histogram is not implemented for dtype {a.dtype}")
     dev = a.device
     work_dtype = (
@@ -5841,9 +6469,46 @@ def rankdata(
         raise ValueError(f"unknown method {method!r}")
     if nan_policy not in ("propagate", "omit"):
         raise ValueError("nan_policy must be 'propagate' or 'omit'")
-    if x.dtype not in (float32, int32, bool_, float64):
+    if x.dtype not in (float32, int32, bool_, float64) and not _is_host_int_dtype(x.dtype):
         raise NotImplementedError(f"rankdata is not implemented for dtype {x.dtype}")
     dev = x.device
+    if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        if axis is None:
+            ax = None
+            moved = arr.reshape((1, arr.size))
+            out_shape = (arr.size,)
+        else:
+            ax = _normalize_axis(axis, arr.ndim)
+            moved = np.moveaxis(arr, ax, -1)
+            out_shape = arr.shape
+        rows = moved.reshape((-1, moved.shape[-1])) if moved.size else moved.reshape((0, moved.shape[-1]))
+        out_rows = np.empty(rows.shape, dtype=np.float32)
+        for i, row in enumerate(rows):
+            if row.size == 0:
+                continue
+            if method == "ordinal":
+                order = np.argsort(row, kind="stable")
+                ranks = np.empty(row.size, dtype=np.float32)
+                ranks[order] = np.arange(1, row.size + 1, dtype=np.float32)
+                out_rows[i] = ranks
+                continue
+            uniq, inverse, counts = np.unique(row, return_inverse=True, return_counts=True)
+            less = np.cumsum(counts) - counts
+            if method == "average":
+                ranks = (less + 1 + less + counts) * 0.5
+            elif method == "min":
+                ranks = less + 1
+            elif method == "max":
+                ranks = less + counts
+            else:
+                ranks = np.arange(1, uniq.size + 1, dtype=np.float32)
+            out_rows[i] = ranks[inverse].astype(np.float32)
+        if axis is None:
+            return _array_from_numpy(out_rows.reshape(out_shape), float32, dev)
+        res = out_rows.reshape(moved.shape)
+        res = np.moveaxis(res, -1, ax)
+        return _array_from_numpy(res, float32, dev)
     is_f64 = x.dtype == float64
     if is_f64:
         _require_float64(dev, "float64 rankdata")
@@ -6663,7 +7328,14 @@ class _ArrayNamespaceInfo:
         dev = _namespace_device(device)
         entries = [
             ("bool", bool_),
+            ("int8", int8),
+            ("int16", int16),
             ("int32", int32),
+            ("int64", int64),
+            ("uint8", uint8),
+            ("uint16", uint16),
+            ("uint32", uint32),
+            ("uint64", uint64),
             ("float32", float32),
             ("complex64", complex64),
         ]
@@ -6877,7 +7549,14 @@ array_api = _ArrayNamespace(
     # Dtypes & constants
     float32=float32,
     float64=float64,
+    int8=int8,
+    int16=int16,
     int32=int32,
+    int64=int64,
+    uint8=uint8,
+    uint16=uint16,
+    uint32=uint32,
+    uint64=uint64,
     bool=bool_,
     complex64=complex64,
     complex128=complex128,

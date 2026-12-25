@@ -39,7 +39,7 @@ def test_float64_unary_predicates_and_binary(dev):
         got = fn(x)
         assert got.dtype == pahoe.bool_
         np.testing.assert_array_equal(got.to_numpy(), ref)
-    with pytest.raises(TypeError, match="int32 and bool"):
+    with pytest.raises(TypeError, match="integer and bool"):
         pahoe.bitwise_invert(x)
 
     rng = np.random.default_rng(4101)

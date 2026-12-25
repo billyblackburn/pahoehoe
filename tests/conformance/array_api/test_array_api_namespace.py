@@ -31,6 +31,11 @@ def test_array_api_namespace_info_and_extensions(dev):
     assert info.default_dtypes()["indexing"] == np.int32
     assert "float32" in info.dtypes()
     assert "bool" in info.dtypes(kind="bool")
+    assert set(info.dtypes(kind="integral")) == {
+        "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+    }
+    assert set(info.dtypes(kind="signed integer")) == {"int8", "int16", "int32", "int64"}
+    assert set(info.dtypes(kind="unsigned integer")) == {"uint8", "uint16", "uint32", "uint64"}
 
     fi = xp.finfo(xp.float32)
     assert isinstance(fi.bits, int) and fi.bits == 32

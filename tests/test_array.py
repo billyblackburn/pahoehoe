@@ -886,7 +886,8 @@ def test_array_api_namespace_info(dev):
     }
 
     has_float64 = dev.info().has_float64
-    expected = {"bool", "int32", "float32", "complex64"}
+    expected_ints = {"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"}
+    expected = {"bool", "float32", "complex64"} | expected_ints
     if has_float64:
         expected |= {"float64", "complex128"}
     dtypes = info.dtypes(device=dev)
@@ -894,7 +895,9 @@ def test_array_api_namespace_info(dev):
     for name, dt in dtypes.items():
         assert dt == getattr(xp, name)
 
-    assert set(info.dtypes(device=dev, kind="integral")) == {"int32"}
+    assert set(info.dtypes(device=dev, kind="integral")) == expected_ints
+    assert set(info.dtypes(device=dev, kind="signed integer")) == {"int8", "int16", "int32", "int64"}
+    assert set(info.dtypes(device=dev, kind="unsigned integer")) == {"uint8", "uint16", "uint32", "uint64"}
     assert set(info.dtypes(device=dev, kind="bool")) == {"bool"}
     expected_real = {"float32", "float64"} if has_float64 else {"float32"}
     assert set(info.dtypes(device=dev, kind="real floating")) == expected_real

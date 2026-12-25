@@ -40,17 +40,24 @@ runtime dependency changes to `pahoehoe`.
 | Batch 4 (after >4D fallback + complex pow) | `test_linalg.py`, `test_fft.py`, `test_operators_and_elementwise_functions.py` (max-examples=1) | **204 passed, 0 failed, 38 skipped** |
 | Batch 5 | `test_array_object.py`, `test_data_type_functions.py`, `test_signatures.py` (max-examples=2) | **224 passed, 4 failed, 11 skipped** |
 | Special cases | `test_special_cases.py` (max-examples=1) | **472 passed, 0 failed** |
-| **Full suite** | all `array_api_tests/` modules (max-examples=2) | **1169 passed, 4 failed, 58 skipped** |
+| After native integer dtypes (host-staged) | all `array_api_tests/` modules (max-examples=2) | **1278 passed, 0 failed, 58 skipped** |
 
-Remaining failures / gaps:
-- The only full-suite failures are 4 `array-api-tests` signature-setup `KeyError: 'self'`
-  cascades for `__index__`/`__int__`/`__lshift__`/`__rshift__` because no fallback integer
-  dtype (`xp.int64`) exists — tracked under the integer-dtype decision. All other
-  2023.12 tests in the current suite pass (including `test_dlpack.py`, `test_fft.py`,
-  `test_linalg.py`, `test_operators_and_elementwise_functions.py`, `test_special_cases.py`).
+Current baseline: **all 2023.12 `array-api-tests` pass at the recorded `max-examples=2`
+baseline** (including `test_dlpack.py`, `test_fft.py`, `test_linalg.py`,
+`test_operators_and_elementwise_functions.py`, `test_special_cases.py`, and the
+`test_signatures.py` setup cases that previously cascaded on missing `xp.int64`).
+
+Known staged paths / remaining work:
+- All eight standard integer dtypes (`int8`, `int16`, `int32`, `int64`, `uint8`,
+  `uint16`, `uint32`, `uint64`) are exposed and buffer-stored natively. `int32` stays on
+  the GPU kernels; the other integer widths use host-staged NumPy fallbacks where
+  existing shaders assume 32-bit `int32` slots (promotion, reductions/scans,
+  sorting/searching/set ops, indexing/scatter, shape ops, and integer `matmul`).
+  Native GPU kernels for those widths are a later performance optimization.
 - Complex64/128 transcendentals and `pow` currently use host-staged NumPy fallbacks for
   conformance; native GPU shaders are a later performance optimization.
 - >4D shape ops and basic slice assignment also have host-staged fallbacks for conformance.
+- A deeper `max-examples=10` sweep also passed **1278 passed, 0 failed, 58 skipped**.
 
 ## Gap buckets
 
@@ -94,39 +101,38 @@ Remaining failures / gaps:
       and complex special-value masks; `fftfreq`/`rfftfreq` dtype kwarg; complex `pinv`;
       complex128 `sum`.
 - [x] IEEE float64 `sqrt` negative/-0 and division signed-zero fixes in shaders.
-- [x] Full `array-api-tests` run recorded (1169 passed, 4 signature-cascade failures,
-      58 skipped).
+- [x] Full `array-api-tests` run recorded (1278 passed, 0 failed, 58 skipped at
+      max-examples=2 and at max-examples=10).
 - [x] Scalar `result_type()` accepts Python/NumPy scalars (needed by SciPy 2.0's
       Array API promotion helpers).
+- [x] Stable descending `argsort` uses an order-reversing key (GPU-native for float32/
+      float64/int32/bool) so equal-element groups keep original order.
+- [x] `complex128` scalar equality constructs the scalar directly in complex128 (avoids
+      precision loss/overflow), `float64 -> complex64` casting works, and
+      `linalg.pinv`/`linalg.matrix_rank` support array-valued `rtol` broadcasts.
+- [x] Native integer dtype surface: expose `int8`, `int16`, `int64`, `uint8`, `uint16`,
+      `uint32`, `uint64` alongside `int32`, report all eight via namespace `dtypes()`,
+      preserve NumPy integer arrays/scalars in `asarray`/`_cast`, implement Array API
+      2023.12 integer promotion (`signed`/`unsigned` widening and mixed-sign rules),
+      scalar methods (`__index__`, `__int__`), `iinfo`, and host-staged fallbacks for
+      non-`int32` integer widths across elementwise ops, reductions/scans, cumulative
+      ops, sorting/searching/set ops, indexing/scatter, shape/manipulation, extension
+      helpers (`diff`/`gradient`/`trapezoid`/`quantile`/`bincount`/`histogram`/
+      `rankdata`), and integer `matmul`/`outer`/`vecdot`/`trace`/`vector_norm`.
 
-### B. Missing dtype / hardware capability — tracked separately
-These are the remaining failures in the smoke modules; keep them out of the
-"missing API" bucket:
-- [ ] Missing standard integer dtypes: `int8`, `int16`, `int64`, `uint8`, `uint16`,
-      `uint32`, `uint64`. `pahoe.Array` currently supports `bool`, `int32`,
-      `float32`, `float64`, `complex64`, `complex128`; narrow ints upcast to `int32`.
-      Decide whether to implement natively (shader + buffer dtype support) or leave
-      honestly absent via `__array_namespace_info__().dtypes()`.
-- [ ] `complex128` indexing/slicing/`__getitem__`/`__setitem__` paths (tests fail
-      during hypothesis data generation with `NotImplementedError: slicing is not
-      implemented for dtype complex128`).
-- [ ] `astype` to unsupported integer dtypes (cascade from missing dtypes).
-- [ ] `test_signatures` `KeyError: 'self'` for `__index__`/`__int__`/`__lshift__`/
-      `__rshift__` is an `array-api-tests` setup cascade when no fallback integer
-      dtype (`xp.int64`) exists — re-check after dtype decision.
+### B. Remaining dtype / hardware capability notes
+- [x] Standard integer dtypes are present (no more fallback `int64` signature cascade).
+- [ ] Native GPU kernels for non-`int32` integer widths (host-staged NumPy fallbacks
+      currently keep conformance green; 32-bit `int32` remains GPU-native).
 
 ### C. Next steps
-- [ ] Run the full suite (`scripts/run_array_api_tests.sh` with no module args,
-      `--max-examples=2`) and record per-module pass/fail/skip counts.
-- [ ] Group failures into **API/signature** vs **dtype/capability** (update this doc).
-- [ ] Decide integer-dtype strategy; implement or document capability limits (clears the
-      4 signature-setup `KeyError` cascades).
-- [ ] Add an opt-in CI job / scheduled report for the full `array-api-tests` suite.
-- [ ] Consider native kernels for complex transcendentals, >4D host fallback paths, and
-      basic slice assignment (performance work after conformance).
-- [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
-- [ ] Add an opt-in CI job / scheduled report for `array-api-tests` against `2023.12`.
-- [ ] Once 2023.12 is green, evaluate moving to `2024.12` / `2025.12`.
+- [ ] Add an opt-in CI job / scheduled report for the full `array-api-tests` suite
+      against `2023.12`.
+- [ ] Consider native kernels for non-`int32` integer widths, complex transcendentals,
+      >4D host fallback paths, and basic slice assignment (performance work after
+      conformance).
+- [ ] Once 2023.12 remains green across deeper example counts, evaluate moving to
+      `2024.12` / `2025.12`.
 - [ ] Keep branding/packaging lightweight: same repo/runtime; optional extra or thin
       wrapper package later if a standalone Array API distribution is desired.
 - [ ] Share the green report as a concrete artifact (GPU MODE / Slang Discord) —

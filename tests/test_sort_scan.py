@@ -386,7 +386,10 @@ def test_nep18_sort_partition_and_topk(dev):
     np.testing.assert_allclose(np.sort(x, axis=1).to_numpy(), np.sort(x_np, axis=1))
     np.testing.assert_array_equal(np.argsort(x, axis=1).to_numpy(), np.argsort(x_np, axis=1, kind="stable"))
     np.testing.assert_allclose(np.sort(x, axis=1, descending=True).to_numpy(), np.sort(x_np, axis=1)[:, ::-1])
-    np.testing.assert_array_equal(np.argsort(x, axis=1, descending=True).to_numpy(), np.argsort(x_np, axis=1, kind="stable")[:, ::-1])
+    np.testing.assert_array_equal(
+        np.argsort(x, axis=1, descending=True).to_numpy(),
+        np.argsort(-x_np, axis=1, kind="stable"),
+    )
 
     part = pahoe.partition(x, 3, axis=1).to_numpy()
     sorted_x = np.sort(x_np, axis=1)
@@ -701,7 +704,7 @@ def test_sort_argsort_float64(dev):
         ref_desc = ref_vals[::-1] if axis is None else np.flip(ref_vals, axis=_norm_axis_for_test(axis, len(shape)))
         np.testing.assert_array_equal(desc.to_numpy(), ref_desc)
         idx_desc = pahoe.argsort(x, axis=axis, descending=True)
-        ref_idx_desc = idxs.to_numpy()[::-1] if axis is None else np.flip(idxs.to_numpy(), axis=_norm_axis_for_test(axis, len(shape)))
+        ref_idx_desc = np.argsort(-a_np, axis=axis, kind="stable")
         np.testing.assert_array_equal(idx_desc.to_numpy(), ref_idx_desc)
 
     # NaN ordering, signed zero preservation, and NEP-18 sort dispatch.

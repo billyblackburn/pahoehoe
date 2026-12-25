@@ -23,6 +23,7 @@ from .array import (
     _alloc_out,
     _as_gpu,
     _broadcast_shapes,
+    _is_host_int_dtype,
     _normalize_axis,
     _peer_device,
     _prod,
@@ -101,7 +102,7 @@ def _linalg_dtype(arr: Array, dev: Device, op: str) -> Tuple[Array, np.dtype, st
         return arr, float64, "linalg/dense_f64.slang", "_f64"
     if arr.dtype == float32:
         return arr, float32, "linalg/dense.slang", "_f32"
-    if arr.dtype in (int32, np.dtype(np.bool_)):
+    if arr.dtype in (int32, np.dtype(np.bool_)) or _is_host_int_dtype(arr.dtype):
         return arr.astype(float32), float32, "linalg/dense.slang", "_f32"
     raise NotImplementedError(f"{op} is not implemented for dtype {arr.dtype}")
 
@@ -111,7 +112,7 @@ def _linalg_promote(a: Array, b: Array, dev: Device, op: str) -> Tuple[Array, Ar
     if dt == float64:
         _require_float64(dev, f"float64 {op}")
     for name, arr in (("a", a), ("b", b)):
-        if arr.dtype not in (float32, float64, int32, np.dtype(np.bool_)):
+        if arr.dtype not in (float32, float64, int32, np.dtype(np.bool_)) and not _is_host_int_dtype(arr.dtype):
             raise NotImplementedError(f"{op} is not implemented for {name}.dtype={arr.dtype}")
     aa = a if a.dtype == dt else a.astype(dt)
     bb = b if b.dtype == dt else b.astype(dt)
@@ -802,13 +803,13 @@ def pinv(
     u, s, vh = svd(arr, full_matrices=False, compute_uv=True, device=dev)
     M, N = arr.shape[-2], arr.shape[-1]
     if rtol is not None:
-        tol_scale = rtol
+        tol_scale: Any = expand_dims(rtol, -1) if isinstance(rtol, Array) else rtol
     elif rcond is not None:
         tol_scale = rcond
     else:
         tol_scale = float(np.finfo(dt).eps) * builtins.max(M, N)
     s_max = gpu_max(s, axis=-1, keepdims=True)
-    cutoff = s_max * float(tol_scale)
+    cutoff = s_max * tol_scale
     s_inv = where(s > cutoff, 1.0 / where(s > cutoff, s, 1.0), 0.0)
     return matmul(_mt(vh) * expand_dims(s_inv, -2), _mt(u))
 
@@ -865,9 +866,13 @@ def matrix_rank(
     if s.size == 0:
         return zeros(arr.shape[:-2], dtype=int32, device=dev)
     if tol is not None:
-        cutoff = float(tol)
+        cutoff: Any = tol if isinstance(tol, Array) else float(tol)
     else:
-        scale = float(np.finfo(dt).eps) * builtins.max(arr.shape[-2], arr.shape[-1]) if rtol is None else float(rtol)
+        scale: Any = (
+            float(np.finfo(dt).eps) * builtins.max(arr.shape[-2], arr.shape[-1])
+            if rtol is None
+            else (expand_dims(rtol, -1) if isinstance(rtol, Array) else float(rtol))
+        )
         cutoff = gpu_max(s, axis=-1, keepdims=True) * scale
     return gpu_sum((s > cutoff).astype(int32), axis=-1)
 

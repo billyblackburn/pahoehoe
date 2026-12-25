@@ -251,11 +251,14 @@ def test_nonzero_flatnonzero_argwhere(device):
     assert [a.shape for a in pahoe.nonzero(z)] == [(0,), (0,)]
     assert pahoe.argwhere(z).shape == (0, 2)
 
-    # 0D arrays
+    # 0D arrays: Array API 2023.12 nonzero() requires at least 1D, while argwhere
+    # retains the NumPy-compatible scalar coordinate shape.
     s1 = pahoe.asarray(True, device=device)
     s0 = pahoe.asarray(False, device=device)
-    assert pahoe.nonzero(s1)[0].shape == (1,)
-    assert pahoe.nonzero(s0)[0].shape == (0,)
+    with pytest.raises(ValueError, match="at least one dimension"):
+        pahoe.nonzero(s1)
+    with pytest.raises(ValueError, match="at least one dimension"):
+        pahoe.nonzero(s0)
     assert pahoe.argwhere(s1).shape == (1, 0)
     assert pahoe.argwhere(s0).shape == (0, 0)
 
