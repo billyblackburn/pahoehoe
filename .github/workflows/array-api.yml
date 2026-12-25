@@ -1,0 +1,69 @@
+name: Array API Conformance
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_examples:
+        description: "Hypothesis max-examples per official test"
+        required: false
+        default: "2"
+        type: string
+  schedule:
+    # Weekly Monday run so the 2023.12 baseline cannot silently drift.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  array-api-2023-12-lavapipe:
+    name: Array API 2023.12 (Lavapipe + VVL, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system Vulkan loader & Mesa Lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 libvulkan-dev mesa-vulkan-drivers python3-venv
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          pixi-version: latest
+          cache: true
+
+      - name: Build core runtime and install editable
+        run: |
+          pixi run build
+          pixi run install-editable
+
+      - name: Run official Array API 2023.12 suite
+        env:
+          ARRAY_API_MAX_EXAMPLES: ${{ github.event.inputs.max_examples || '2' }}
+        run: |
+          pixi run bash -c '
+            set -euo pipefail
+            LVP_ICD=$(ls "$CONDA_PREFIX/share/vulkan/icd.d"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
+            if [ -z "$LVP_ICD" ]; then
+              echo "ERROR: Lavapipe ICD not found" >&2
+              exit 1
+            fi
+            export VK_DRIVER_FILES="$LVP_ICD"
+            export VK_ICD_FILENAMES="$LVP_ICD"
+            export PAHOE_VALIDATION=1
+            export PAHOE_REQUIRE_VULKAN=1
+            export VK_ADD_LAYER_PATH="$CONDA_PREFIX/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
+            export PYTHON="$(command -v python)"
+            export ARRAY_API_TESTS_VERSION=2023.12
+            bash scripts/run_array_api_tests.sh array_api_tests \
+              --max-examples="$ARRAY_API_MAX_EXAMPLES" --disable-deadline -q
+          '

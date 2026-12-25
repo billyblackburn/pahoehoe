@@ -31,6 +31,13 @@ The runner needs no runtime dependency changes to `pahoehoe`; `hypothesis`, `ndi
 [`dlpack.md`](dlpack.md), [`arrow-c-data.md`](arrow-c-data.md),
 [`numpy-protocol.md`](numpy-protocol.md).
 
+### CI
+
+The opt-in [`.github/workflows/array-api.yml`](../../.github/workflows/array-api.yml) workflow
+runs the official 2023.12 suite on Mesa Lavapipe + VVL for both `x86_64` and `aarch64`. It runs
+weekly (Monday) and can be dispatched manually from **Actions → Array API Conformance → Run
+workflow**, with an optional `max_examples` input (default `2`).
+
 ## Coverage summary
 
 - **Namespace and introspection:** full 2023.12 function set, `__array_namespace_info__()`
@@ -77,8 +84,6 @@ These paths keep conformance green today and are candidates for native GPU kerne
 
 ## Remaining work
 
-- Add an opt-in CI job or scheduled report for the full official `array-api-tests` suite
-  against 2023.12.
 - Consider native GPU kernels for non-`int32` integer widths, complex transcendentals, >4D
   host fallback paths, and basic slice assignment (performance work after conformance).
 - Once 2023.12 stays green across deeper example counts, evaluate moving to `2024.12` /
