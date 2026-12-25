@@ -933,7 +933,9 @@ tensors, JAX, etc.) interoperates directly through `arr.__dlpack__()` / `pahoe.f
 PyTorch and ExecuTorch stay out of scope as custom wrappers — use standard DLPack (`torch.from_dlpack(x)`
 / `pahoe.from_dlpack(t)`). Note that DLPack gives GPU zero-copy only within the **same** GPU backend
 (`kDLVulkan` ↔ `kDLVulkan`; mismatched backends such as Vulkan ↔ CUDA PyTorch stage through host memory).
-Standalone cross-API zero-copy examples (Vulkan ↔ CUDA, GBM, Wayland, and future PyTorch/ROCm demos)
+Standalone cross-API zero-copy examples (Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus
+SDK-gated ROCm/HIP and Level Zero scaffolds; see
+[`docs/vendors.md`](https://github.com/billyblackburn/vkshare/blob/main/docs/vendors.md))
 live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare).
 
 Requires no optional packages beyond `numpy` and a Vulkan 1.2+ loader.

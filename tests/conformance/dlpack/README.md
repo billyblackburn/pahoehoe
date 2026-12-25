@@ -17,4 +17,7 @@ Native GPU paths are capability-gated per device/driver (for example, Lavapipe s
 semaphore ping-pong when `sem_opaque=0`). See
 [`docs/standards/dlpack.md`](../../../docs/standards/dlpack.md) for the full contract, current
 limitations, and verification matrix. Standalone cross-API external-memory/semaphore demos
-(Vulkan ↔ CUDA, GBM, Wayland) live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare).
+(Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus ROCm/HIP and Level Zero scaffolds) live in
+[`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare); see
+[`docs/vendors.md`](https://github.com/billyblackburn/vkshare/blob/main/docs/vendors.md) for
+handle-type details.
