@@ -60,6 +60,20 @@ double f64_fmod(double a, double b) {
     return fmod(a, b);
 }
 
+static double f64_div(double a, double b) {
+    double r = a / b;
+    if (r == 0.0lf) {
+        uint64_t abits = bit_cast<uint64_t>(a);
+        uint64_t bbits = bit_cast<uint64_t>(b);
+        uint64_t rbits = bit_cast<uint64_t>(r) & 0x7FFFFFFFFFFFFFFFULL;
+        if (((abits ^ bbits) & 0x8000000000000000ULL) != 0ULL) {
+            rbits |= 0x8000000000000000ULL;
+        }
+        r = bit_cast<double>(rbits);
+    }
+    return r;
+}
+
 double f64_hypot(double a, double b) {
     double x = abs(a);
     double y = abs(b);
@@ -378,7 +392,7 @@ void binary_f64(uint3 tid : SV_DispatchThreadID) {
     if (op == 0u) r = a + b;
     else if (op == 1u) r = a - b;
     else if (op == 2u) r = a * b;
-    else if (op == 3u) r = a / b;
+    else if (op == 3u) r = f64_div(a, b);
     else if (op == 4u) r = f64_pow(a, b);
     else if (op == 5u) r = (isnan(a) || isnan(b)) ? _qnan64() : max(a, b);
     else if (op == 6u) r = (isnan(a) || isnan(b)) ? _qnan64() : min(a, b);
