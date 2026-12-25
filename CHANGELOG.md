@@ -2,6 +2,25 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [0.2.0] - 2026-12-25
+
+Four-surface conformance release — **317 passed, 1 skipped** on AMD RADV + VVL and **316 passed, 2 skipped** on Mesa Lavapipe + VVL (**1496 passed / 0 failed / 5 skipped** on the official Array API 2025.12 suite), Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, with `numpy` as the sole required dependency.
+
+### Added
+- **Array API 2025.12 full conformance (`pahoe.array_api`):** extended from 2023.12 through all 2024.12 and 2025.12 deltas (`1496 passed / 0 failed / 5 skipped` at `max-examples=2` and `10`), adding all eight standard integer dtypes, complex64/128 predicates/shapes/transcendentals, `>4D` shape fallbacks and mixed advanced indexing, `broadcast_shapes`, `linalg.eig`/`eigvals`, tuple returns, weekly Lavapipe + VVL CI workflow (`.github/workflows/array-api.yml`), and live SciPy `2.0.0rc1` default dispatch verification.
+- **Zero-copy Vulkan DLPack (`kDLVulkan = 7`) & vendored `vkshare`:** integrated `vkshare 0.1.0` (`ea65d43`) directly into `libpahoe.so` (zero extra Python or shared-library dependencies) with `OPAQUE_FD` / `DMA_BUF` buffer export/import, external binary & timeline semaphores, `Device.flush_sync()`, `pahoe.dlpack.empty_shareable`, pure-C11 `PyCapsule` v1.0 & legacy v0.8 lifetime handling, and dynamic `capabilities(dev)` probing. Cross-API zero-copy demos live upstream in `billyblackburn/vkshare`.
+- **GPU image & signal filters (`pahoe.ndimage`):** added GPU convolution/filtering primitives alongside expanded `pahoe.nn` layers and GPU gather, scatter, compaction, and fancy/boolean indexing.
+- **GPU `pahoe.arrow.Table` & Arrow C Data conformance suite:** added groupby, joins, dedup, and window operations over GPU Arrow columns, plus dedicated conformance tests under `tests/conformance/arrow/`.
+- **Normative programming-model spec & docs sync CI:** added `docs/standards/pahoe-programming-model.md` (RFC 2119 runtime contract covering dispatch, residency, device ownership, and custom-kernel ABI) and `scripts/check_docs_sync.py` wired into CI across 4 SVGs and 22 markdown files.
+
+### Changed
+- **Hardened NumPy protocol conformance (`__array__`, NEP-13, NEP-18):** NumPy 2.0 `__array__(copy=False)` raises `ValueError` loudly; NEP-13 gains `reduce`, `outer`, GPU `out=` (self-alias safe, broadcasting, `casting=` enforcement), `where=` paired with `out=`, multi-output `divmod`/`modf`, `deg2rad`/`radians`/`rad2deg`/`degrees`, `fabs`, `logaddexp2`, `heaviside`, `float_power`, `matvec`, `vecmat`, and GPU real/imag complex `matmul`; NEP-18 gains GPU `out=`, full `np.linalg.*` (`eig`, `eigvals`, `cross`, `diagonal`, `matmul`, `matrix_power`, `tensordot`, `matrix_transpose`, `outer`, `trace`, `vecdot`), `np.tensordot`, `np.cross`, 1-arg `np.where`, `np.concatenate(axis=None)`, `np.reshape(..., copy=...)`, `*_like(..., shape=...)`, NumPy-faithful `np.can_cast` (distinct from Array API `pahoe.can_cast`), and clean deferral to foreign `__array_ufunc__` objects and `np.ndarray` subclasses (e.g. `MaskedArray`) across ufuncs and Python operators.
+- **Four-surface focus & cleanup:** removed out-of-scope `torch_bridge` / `pahoe.torch` wrappers in favor of standard DLPack (and upstream `vkshare` cross-API demos), centered README/SVGs/social preview on the four conformance surfaces, and renamed `examples/plugins/` → `examples/integrations/`.
+
+### Fixed
+- **RADV FP32 `floor_divide` & `remainder` precision (`shaders/array/binary.slang`):** added `f_div_ieee` and FMA residual correction in `f_floor_div` and `f_remainder` so approximate reciprocal division (`9.0f / 3.0f == 2.9999998f`) no longer produces off-by-one quotients or `r == b`.
+- **Float64 division signed-zero & IEEE edge fixes (`shaders/array/binary_f64.slang`):** corrected `floor_divide`/`remainder` signed-zero and infinity edge cases for Array API 2024.12/2025.12 parity.
+
 ## [0.1.5] - 2026-12-24
 
 Major GPU primitive & estimator release — **211/211 tests passing** under Vulkan Validation Layers on AMD RADV and CPU Mesa Lavapipe, Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, zero required dependencies beyond `numpy`.

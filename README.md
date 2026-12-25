@@ -52,7 +52,7 @@ pip install pahoehoe           # Linux x86_64 + aarch64 wheels
 pahoe doctor --json            # End-to-end compile -> dispatch -> download check
 ```
 
-Published `v0.1.5` wheels are `pahoehoe-0.1.5-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.1.5-py3-none-manylinux_2_24_aarch64.whl` (validated on AMD RADV, NVIDIA x86_64/GB10, Intel, and CPU Lavapipe). Both bundle upstream Slang `2026.24.2` (from the `glibc-2.28` release tarball, whose referenced glibc symbols stay within the `2.24` floor; `libpahoe.so` maxes out at `GLIBC_2.14`). There are no extra Python dependencies; only the system Vulkan loader (`libvulkan.so.1`) is required at runtime. Optional `shaderFloat64` / `shaderInt64` paths are gated on device capabilities. `pixi.toml` and `pixi.lock` cover both `linux-64` and `linux-aarch64`.
+Published `v0.2.0` wheels are `pahoehoe-0.2.0-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.2.0-py3-none-manylinux_2_24_aarch64.whl` (validated on AMD RADV, NVIDIA x86_64/GB10, Intel, and CPU Lavapipe). Both bundle upstream Slang `2026.24.2` (from the `glibc-2.28` release tarball, whose referenced glibc symbols stay within the `2.24` floor; `libpahoe.so` maxes out at `GLIBC_2.14`). There are no extra Python dependencies; only the system Vulkan loader (`libvulkan.so.1`) is required at runtime. Optional `shaderFloat64` / `shaderInt64` paths are gated on device capabilities. `pixi.toml` and `pixi.lock` cover both `linux-64` and `linux-aarch64`.
 
 From source (with `pixi` toolchain, on either x86_64 or aarch64):
 
