@@ -33,7 +33,7 @@ Full surface matrix & live checklist: [`docs/standards/README.md`](docs/standard
 - **Honest fallbacks.** Where a native kernel isn't available, host-staged paths still return a GPU array on the input device and never overstate what is GPU-native.
 - **A small, strict kernel ABI.** Custom Slang kernels use fixed descriptor bindings and a bounded push-constant block, with reflected descriptions (`.describe()`) and deterministic compile caching.
 
-Together these form the pahoe programming model: NumPy and Array API syntax on top of a Vulkan/Slang runtime, with explicit residency and device ownership.
+Together these form the pahoe programming model: NumPy and Array API syntax on top of a Vulkan/Slang runtime, with explicit residency and device ownership. See the normative [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).
 
 <details>
 <summary>Roadmap &amp; conformance snapshot (6 / 11 done — expand visual)</summary>
