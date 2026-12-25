@@ -1,7 +1,7 @@
 # AGENTS.md — Operating Guide for `pahoehoe`
 
 This file is the canonical map of the `pahoehoe` repository for coding agents and human contributors.
-**Design philosophy:** 1 required dependency (`numpy`), **bridge-first** GPU acceleration — stay in the Python packages you already use (`scipy`, `torch`, `polars`, `duckdb`, `pandas`, `pyarrow`, `scikit-learn`, `arviz`, `lonboard`, `marimo`) and offload only the hot inner kernels that benefit from Vulkan/Slang instead of migrating your whole stack to the GPU.
+**Design philosophy:** 1 required dependency (`numpy`), **bridge-first** GPU acceleration — stay in the Python packages you already use (`scipy`, `polars`, `duckdb`, `pandas`, `pyarrow`, `scikit-learn`, `arviz`, `lonboard`, `marimo`) and offload only the hot inner kernels that benefit from Vulkan/Slang instead of migrating your whole stack to the GPU.
 
 ## Verified Commands
 
