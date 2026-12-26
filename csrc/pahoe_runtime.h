@@ -16,9 +16,10 @@ typedef struct PahoeBuffer PahoeBuffer;
 typedef struct PahoeKernel PahoeKernel;
 typedef struct PahoeSemaphore PahoeSemaphore;
 
-/* External memory handle types (aligned with vkshare_handle_type_t). */
+/* External memory / semaphore handle types (aligned with vkshare_handle_type_t). */
 #define PAHOE_EXT_HANDLE_DMA_BUF 0
 #define PAHOE_EXT_HANDLE_OPAQUE_FD 1
+#define PAHOE_EXT_HANDLE_SYNC_FD 2
 
 /* DLPack protocol constants (aligned with dlpack.h v1.0). */
 #define PAHOE_DLPACK_MAJOR_VERSION 1u
@@ -80,6 +81,9 @@ typedef struct PahoeExternalMemoryCaps {
     int32_t semaphore_opaque_fd_export;
     int32_t semaphore_opaque_fd_import;
     int32_t timeline_semaphore;
+    int32_t semaphore_sync_fd_export;
+    int32_t semaphore_sync_fd_import;
+    int32_t image_drm_format_modifier;
     int32_t default_handle_type; /* PAHOE_EXT_HANDLE_* or -1 if unsupported */
     uint8_t device_uuid[16];
 } PahoeExternalMemoryCaps;
@@ -192,9 +196,17 @@ PahoeSemaphore *pahoe_sem_create_external(
     PahoeContext *ctx,
     int32_t timeline,
     uint64_t initial_value,
+    int32_t handle_type,
     int32_t *out_fd
 );
-PahoeSemaphore *pahoe_sem_import_external(PahoeContext *ctx, int32_t timeline, int32_t fd);
+PahoeSemaphore *pahoe_sem_import_external(
+    PahoeContext *ctx,
+    int32_t timeline,
+    int32_t handle_type,
+    int32_t fd
+);
+int32_t pahoe_sem_export_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t *out_fd);
+int32_t pahoe_sem_import_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t fd);
 void pahoe_sem_destroy(PahoeContext *ctx, PahoeSemaphore *sem);
 int32_t pahoe_flush_sync(
     PahoeContext *ctx,

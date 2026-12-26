@@ -63,6 +63,7 @@ struct PahoeBuffer {
 struct PahoeSemaphore {
     vkshare_semaphore_t handle;
     int32_t timeline;
+    int32_t handle_type;
 };
 
 struct PahoeContext {
@@ -611,6 +612,9 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
             ctx->ext_caps.semaphore_opaque_fd_export = vcaps.semaphore_opaque_fd_export ? 1 : 0;
             ctx->ext_caps.semaphore_opaque_fd_import = vcaps.semaphore_opaque_fd_import ? 1 : 0;
             ctx->ext_caps.timeline_semaphore = (ctx->has_timeline_semaphore && vcaps.timeline_semaphore) ? 1 : 0;
+            ctx->ext_caps.semaphore_sync_fd_export = vcaps.semaphore_sync_fd_export ? 1 : 0;
+            ctx->ext_caps.semaphore_sync_fd_import = vcaps.semaphore_sync_fd_import ? 1 : 0;
+            ctx->ext_caps.image_drm_format_modifier = vcaps.image_drm_format_modifier ? 1 : 0;
 
             if (vcaps.external_memory_fd) {
                 VkExternalMemoryFeatureFlags feats = 0;
@@ -1621,6 +1625,7 @@ PahoeSemaphore *pahoe_sem_create_external(
     PahoeContext *ctx,
     int32_t timeline,
     uint64_t initial_value,
+    int32_t handle_type,
     int32_t *out_fd
 ) {
     if (!ctx || !out_fd) {
@@ -1628,6 +1633,40 @@ PahoeSemaphore *pahoe_sem_create_external(
         return NULL;
     }
     *out_fd = -1;
+    if (handle_type != PAHOE_EXT_HANDLE_OPAQUE_FD && handle_type != PAHOE_EXT_HANDLE_SYNC_FD) {
+        set_error("invalid semaphore handle_type %d (expected 1=opaque_fd or 2=sync_fd)", handle_type);
+        return NULL;
+    }
+    if (handle_type == PAHOE_EXT_HANDLE_SYNC_FD) {
+        if (timeline) {
+            set_error("SYNC_FD external semaphores must be binary (timeline=0)");
+            return NULL;
+        }
+        if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_export) {
+            set_error("external SYNC_FD semaphore export is not supported on this device");
+            return NULL;
+        }
+        vkshare_semaphore_info_t info = {
+            .handle_type = VKSHARE_HANDLE_SYNC_FD,
+            .timeline = VK_FALSE,
+            .initial_value = 0u,
+        };
+        PahoeSemaphore *sem = (PahoeSemaphore *)calloc(1, sizeof(PahoeSemaphore));
+        if (!sem) {
+            set_error("out of host memory");
+            return NULL;
+        }
+        VkResult rc = vkshare_create_semaphore(ctx->vkshare, &info, &sem->handle);
+        if (rc != VK_SUCCESS) {
+            set_error("vkshare_create_semaphore (SYNC_FD) failed (%d): %s", (int)rc, vkshare_last_error());
+            free(sem);
+            return NULL;
+        }
+        sem->timeline = 0;
+        sem->handle_type = PAHOE_EXT_HANDLE_SYNC_FD;
+        *out_fd = -1;
+        return sem;
+    }
     if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_export) {
         set_error("external OPAQUE_FD semaphore export is not supported on this device");
         return NULL;
@@ -1654,13 +1693,60 @@ PahoeSemaphore *pahoe_sem_create_external(
         return NULL;
     }
     sem->timeline = timeline ? 1 : 0;
+    sem->handle_type = PAHOE_EXT_HANDLE_OPAQUE_FD;
     *out_fd = fd;
     return sem;
 }
 
-PahoeSemaphore *pahoe_sem_import_external(PahoeContext *ctx, int32_t timeline, int32_t fd) {
-    if (!ctx || fd < 0) {
-        set_error("invalid context or fd");
+PahoeSemaphore *pahoe_sem_import_external(
+    PahoeContext *ctx,
+    int32_t timeline,
+    int32_t handle_type,
+    int32_t fd
+) {
+    if (!ctx) {
+        set_error("NULL context");
+        return NULL;
+    }
+    if (handle_type != PAHOE_EXT_HANDLE_OPAQUE_FD && handle_type != PAHOE_EXT_HANDLE_SYNC_FD) {
+        set_error("invalid semaphore handle_type %d (expected 1=opaque_fd or 2=sync_fd)", handle_type);
+        return NULL;
+    }
+    if (handle_type == PAHOE_EXT_HANDLE_SYNC_FD) {
+        if (timeline) {
+            set_error("SYNC_FD external semaphores must be binary (timeline=0)");
+            return NULL;
+        }
+        if (fd < -1) {
+            set_error("invalid SYNC_FD fd %d (expected >= 0 or -1 for already signaled)", fd);
+            return NULL;
+        }
+        if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_import) {
+            set_error("external SYNC_FD semaphore import is not supported on this device");
+            return NULL;
+        }
+        vkshare_semaphore_info_t info = {
+            .handle_type = VKSHARE_HANDLE_SYNC_FD,
+            .timeline = VK_FALSE,
+            .initial_value = 0u,
+        };
+        PahoeSemaphore *sem = (PahoeSemaphore *)calloc(1, sizeof(PahoeSemaphore));
+        if (!sem) {
+            set_error("out of host memory");
+            return NULL;
+        }
+        VkResult rc = vkshare_import_semaphore(ctx->vkshare, &info, fd, &sem->handle);
+        if (rc != VK_SUCCESS) {
+            set_error("vkshare_import_semaphore (SYNC_FD) failed (%d): %s", (int)rc, vkshare_last_error());
+            free(sem);
+            return NULL;
+        }
+        sem->timeline = 0;
+        sem->handle_type = PAHOE_EXT_HANDLE_SYNC_FD;
+        return sem;
+    }
+    if (fd < 0) {
+        set_error("invalid OPAQUE_FD semaphore fd %d", fd);
         return NULL;
     }
     if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_import) {
@@ -1688,7 +1774,57 @@ PahoeSemaphore *pahoe_sem_import_external(PahoeContext *ctx, int32_t timeline, i
         return NULL;
     }
     sem->timeline = timeline ? 1 : 0;
+    sem->handle_type = PAHOE_EXT_HANDLE_OPAQUE_FD;
     return sem;
+}
+
+int32_t pahoe_sem_export_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t *out_fd) {
+    if (!ctx || !sem || !out_fd) {
+        set_error("NULL context, semaphore, or out_fd");
+        return -1;
+    }
+    *out_fd = -1;
+    if (sem->timeline || sem->handle_type != PAHOE_EXT_HANDLE_SYNC_FD) {
+        set_error("pahoe_sem_export_sync_fd requires a binary SYNC_FD semaphore");
+        return -1;
+    }
+    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_export) {
+        set_error("external SYNC_FD semaphore export is not supported on this device");
+        return -1;
+    }
+    int fd = -1;
+    VkResult rc = vkshare_export_sync_fd(ctx->vkshare, &sem->handle, &fd);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_export_sync_fd failed (%d): %s", (int)rc, vkshare_last_error());
+        return -1;
+    }
+    *out_fd = fd;
+    return 0;
+}
+
+int32_t pahoe_sem_import_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t fd) {
+    if (!ctx || !sem) {
+        set_error("NULL context or semaphore");
+        return -1;
+    }
+    if (sem->timeline) {
+        set_error("pahoe_sem_import_sync_fd requires a binary semaphore (timeline=0)");
+        return -1;
+    }
+    if (fd < -1) {
+        set_error("invalid SYNC_FD fd %d (expected >= 0 or -1 for already signaled)", fd);
+        return -1;
+    }
+    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_import) {
+        set_error("external SYNC_FD semaphore import is not supported on this device");
+        return -1;
+    }
+    VkResult rc = vkshare_import_sync_fd(ctx->vkshare, &sem->handle, fd);
+    if (rc != VK_SUCCESS) {
+        set_error("vkshare_import_sync_fd failed (%d): %s", (int)rc, vkshare_last_error());
+        return -1;
+    }
+    return 0;
 }
 
 void pahoe_sem_destroy(PahoeContext *ctx, PahoeSemaphore *sem) {

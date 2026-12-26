@@ -95,6 +95,9 @@ class _PahoeExternalMemoryCapsC(ctypes.Structure):
         ("semaphore_opaque_fd_export", ctypes.c_int32),
         ("semaphore_opaque_fd_import", ctypes.c_int32),
         ("timeline_semaphore", ctypes.c_int32),
+        ("semaphore_sync_fd_export", ctypes.c_int32),
+        ("semaphore_sync_fd_import", ctypes.c_int32),
+        ("image_drm_format_modifier", ctypes.c_int32),
         ("default_handle_type", ctypes.c_int32),
         ("device_uuid", ctypes.c_uint8 * 16),
     ]
@@ -143,6 +146,25 @@ def _normalize_handle_type_code(handle_type: Optional[str | int]) -> int:
     if low == "opaque_fd":
         return 1
     raise ValueError(f"Invalid external handle_type {handle_type!r}; expected 'auto', 'opaque_fd', or 'dma_buf'")
+
+
+def _normalize_semaphore_handle_type_code(handle_type: Optional[str | int]) -> Tuple[int, str]:
+    if handle_type is None:
+        return 1, "opaque_fd"
+    if isinstance(handle_type, int):
+        if handle_type == 1:
+            return 1, "opaque_fd"
+        if handle_type == 2:
+            return 2, "sync_fd"
+        raise ValueError(
+            f"Invalid semaphore handle_type code {handle_type!r}; expected 1 ('opaque_fd') or 2 ('sync_fd')"
+        )
+    low = str(handle_type).strip().lower()
+    if low == "opaque_fd":
+        return 1, "opaque_fd"
+    if low == "sync_fd":
+        return 2, "sync_fd"
+    raise ValueError(f"Invalid semaphore handle_type {handle_type!r}; expected 'opaque_fd' or 'sync_fd'")
 
 
 @dataclass(frozen=True)
@@ -276,11 +298,29 @@ def _lib() -> ctypes.CDLL:
         ctypes.c_void_p,
         ctypes.c_int32,
         ctypes.c_uint64,
+        ctypes.c_int32,
         ctypes.POINTER(ctypes.c_int32),
     ]
     lib.pahoe_sem_create_external.restype = ctypes.c_void_p
-    lib.pahoe_sem_import_external.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+    lib.pahoe_sem_import_external.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
     lib.pahoe_sem_import_external.restype = ctypes.c_void_p
+    lib.pahoe_sem_export_sync_fd.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.pahoe_sem_export_sync_fd.restype = ctypes.c_int32
+    lib.pahoe_sem_import_sync_fd.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+    ]
+    lib.pahoe_sem_import_sync_fd.restype = ctypes.c_int32
     lib.pahoe_sem_destroy.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.pahoe_sem_destroy.restype = None
     lib.pahoe_flush_sync.argtypes = [
@@ -420,20 +460,34 @@ class Buffer:
 
 
 class ExternalSemaphore:
-    """Exported or imported Vulkan external semaphore (binary or timeline, OPAQUE_FD).
+    """Exported or imported Vulkan external semaphore (``OPAQUE_FD`` or ``SYNC_FD``).
 
-    When created via ``Device.create_external_semaphore()``, ``self.fd`` exposes the
-    owned ``FD_CLOEXEC`` file descriptor and remains valid until ``close()`` is called.
-    When created via ``Device.import_external_semaphore(fd)``, ``vkshare`` duplicates
-    ``fd`` internally (caller retains ownership of the original ``fd``) and
-    ``self.fd`` is ``-1``.
+    - ``OPAQUE_FD`` (binary or timeline): when created via
+      ``Device.create_external_semaphore()``, ``self.fd`` exposes the owned
+      ``FD_CLOEXEC`` file descriptor until ``close()``. When imported via
+      ``Device.import_external_semaphore(fd)``, ``vkshare`` duplicates ``fd``
+      internally (caller retains ownership of ``fd``) and ``self.fd`` is ``-1``.
+    - ``SYNC_FD`` (binary one-shot Linux ``sync_file``): created with
+      ``self.fd == -1``; call ``export_sync_fd()`` after ``flush_sync(signal_sem=...)``
+      to receive an owned ``FD_CLOEXEC`` fd (or ``-1`` if already signaled). Import
+      temporarily with ``import_external_semaphore(fd, handle_type="sync_fd")`` or
+      reuse with ``import_sync_fd(fd)`` (``fd == -1`` is valid for already signaled).
     """
 
-    def __init__(self, device: "Device", ptr: int, *, timeline: bool, fd: int = -1):
+    def __init__(
+        self,
+        device: "Device",
+        ptr: int,
+        *,
+        timeline: bool,
+        fd: int = -1,
+        handle_type: str = "opaque_fd",
+    ):
         self._device = device
         self._ptr = ptr
         self._timeline = bool(timeline)
         self._fd = int(fd)
+        self._handle_type = str(handle_type)
 
     @property
     def fd(self) -> int:
@@ -444,8 +498,47 @@ class ExternalSemaphore:
         return self._timeline
 
     @property
+    def handle_type(self) -> str:
+        return self._handle_type
+
+    @property
     def device(self) -> "Device":
         return self._device
+
+    def export_sync_fd(self) -> int:
+        """Export a one-shot ``sync_file`` fd (``FD_CLOEXEC`` or ``-1`` if already signaled).
+
+        Must be called after submitting work that signals this binary ``SYNC_FD``
+        semaphore (e.g. ``device.flush_sync(signal_sem=sem)``). Caller owns the
+        returned fd when ``>= 0``.
+        """
+        if not self._ptr or not self._device._ptr:
+            raise RuntimeError("ExternalSemaphore is closed")
+        if self._timeline or self._handle_type != "sync_fd":
+            raise ValueError("export_sync_fd() requires a binary handle_type='sync_fd' semaphore")
+        out_fd = ctypes.c_int32(-1)
+        with self._device._lock:
+            rc = _lib().pahoe_sem_export_sync_fd(self._device._ptr, self._ptr, ctypes.byref(out_fd))
+        if rc != 0:
+            raise RuntimeError(f"pahoe_sem_export_sync_fd failed: {_err()}")
+        return int(out_fd.value)
+
+    def import_sync_fd(self, fd: int) -> None:
+        """Temporarily import a ``SYNC_FD`` (``>= 0`` or ``-1`` already signaled) into this binary semaphore.
+
+        ``vkshare`` duplicates ``fd`` internally when ``>= 0``; caller retains ownership of ``fd``.
+        """
+        if not self._ptr or not self._device._ptr:
+            raise RuntimeError("ExternalSemaphore is closed")
+        if self._timeline:
+            raise ValueError("import_sync_fd() requires a binary semaphore (timeline=False)")
+        fd_i = int(fd)
+        if fd_i < -1:
+            raise ValueError(f"Invalid SYNC_FD fd {fd_i!r}; expected >= 0 or -1 for already signaled")
+        with self._device._lock:
+            rc = _lib().pahoe_sem_import_sync_fd(self._device._ptr, self._ptr, fd_i)
+        if rc != 0:
+            raise RuntimeError(f"pahoe_sem_import_sync_fd failed: {_err()}")
 
     def close(self) -> None:
         if self._ptr and self._device._ptr:
@@ -889,6 +982,9 @@ class Device:
             "semaphore_opaque_fd_export": bool(raw.semaphore_opaque_fd_export),
             "semaphore_opaque_fd_import": bool(raw.semaphore_opaque_fd_import),
             "timeline_semaphore": bool(raw.timeline_semaphore),
+            "semaphore_sync_fd_export": bool(raw.semaphore_sync_fd_export),
+            "semaphore_sync_fd_import": bool(raw.semaphore_sync_fd_import),
+            "image_drm_format_modifier": bool(raw.image_drm_format_modifier),
             "default_handle_type": default_ht,
             "device_uuid": bytes(raw.device_uuid),
         }
@@ -896,35 +992,68 @@ class Device:
     def create_external_semaphore(
         self,
         *,
-        timeline: bool = True,
+        timeline: Optional[bool] = None,
         initial_value: int = 0,
+        handle_type: str = "opaque_fd",
     ) -> ExternalSemaphore:
-        """Create an exportable OPAQUE_FD external semaphore (timeline or binary)."""
+        """Create an exportable external semaphore (``opaque_fd`` binary/timeline or ``sync_fd`` binary)."""
         if not self._ptr:
             raise RuntimeError("Device is closed")
+        ht_code, ht_name = _normalize_semaphore_handle_type_code(handle_type)
+        use_timeline = (ht_name != "sync_fd") if timeline is None else bool(timeline)
+        if ht_name == "sync_fd" and use_timeline:
+            raise ValueError("SYNC_FD external semaphores must be binary (timeline=False)")
         fd = ctypes.c_int32(-1)
         with self._lock:
             ptr = _lib().pahoe_sem_create_external(
                 self._ptr,
-                1 if timeline else 0,
+                1 if use_timeline else 0,
                 int(initial_value),
+                ht_code,
                 ctypes.byref(fd),
             )
             if not ptr:
                 raise RuntimeError(f"pahoe_sem_create_external failed: {_err()}")
-            sem = ExternalSemaphore(self, ptr, timeline=timeline, fd=int(fd.value))
+            sem = ExternalSemaphore(
+                self,
+                ptr,
+                timeline=use_timeline,
+                fd=int(fd.value),
+                handle_type=ht_name,
+            )
             self._live_semaphores.add(sem)
         return sem
 
-    def import_external_semaphore(self, fd: int, *, timeline: bool = True) -> ExternalSemaphore:
-        """Import an OPAQUE_FD external semaphore payload (caller retains ownership of ``fd``)."""
+    def import_external_semaphore(
+        self,
+        fd: int,
+        *,
+        timeline: Optional[bool] = None,
+        handle_type: str = "opaque_fd",
+    ) -> ExternalSemaphore:
+        """Import an external semaphore payload (caller retains ownership of ``fd``)."""
         if not self._ptr:
             raise RuntimeError("Device is closed")
+        ht_code, ht_name = _normalize_semaphore_handle_type_code(handle_type)
+        use_timeline = (ht_name != "sync_fd") if timeline is None else bool(timeline)
+        if ht_name == "sync_fd" and use_timeline:
+            raise ValueError("SYNC_FD external semaphores must be binary (timeline=False)")
         with self._lock:
-            ptr = _lib().pahoe_sem_import_external(self._ptr, 1 if timeline else 0, int(fd))
+            ptr = _lib().pahoe_sem_import_external(
+                self._ptr,
+                1 if use_timeline else 0,
+                ht_code,
+                int(fd),
+            )
             if not ptr:
                 raise RuntimeError(f"pahoe_sem_import_external failed: {_err()}")
-            sem = ExternalSemaphore(self, ptr, timeline=timeline, fd=-1)
+            sem = ExternalSemaphore(
+                self,
+                ptr,
+                timeline=use_timeline,
+                fd=-1,
+                handle_type=ht_name,
+            )
             self._live_semaphores.add(sem)
         return sem
 

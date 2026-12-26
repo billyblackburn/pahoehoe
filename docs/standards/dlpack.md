@@ -30,6 +30,7 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
 - **Extensions enabled when advertised:** `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf` (paired with external memory FD), `VK_KHR_external_semaphore_fd`, and `VkPhysicalDeviceTimelineSemaphoreFeatures`.
 - **Honest probing (`pahoe.dlpack.capabilities(device)`):** probes `vkshare_device_caps` and `vkshare_query_buffer_support` with `STORAGE_BUFFER | TRANSFER_SRC | TRANSFER_DST` usage, plus native hook symbols (`pahoe_buf_export_vulkan_dlpack`, `pahoe_buf_import_vulkan_dlpack`).
   - Reports `vulkan_device_export=True` and `vulkan_external_memory=True` only when `vkshare`, both native hooks, and at least one export+import handle type are available.
+  - Exposes granular booleans (`opaque_fd_buffer_export`/`import`, `dma_buf_buffer_export`/`import`, `semaphore_opaque_fd`/`_export`/`_import`, `semaphore_sync_fd`/`_export`/`_import`, `image_drm_format_modifier`) plus `supported_buffer_handles` and `supported_semaphore_handles` tuples.
   - Prefers `OPAQUE_FD` (supported on RADV, NVIDIA, and Lavapipe); also supports `DMA_BUF` where advertised (e.g. RADV, NVIDIA).
 - **Capsule ABI & lifetime:**
   - Supports both DLPack v1.0 (`"dltensor_versioned"`, `DLManagedTensorVersioned`) and legacy v0.8 (`"dltensor"`, `DLManagedTensor`).
@@ -43,9 +44,12 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
 - **Direct `vkshare` primitives** (for cross-process Vulkan and Vulkan ↔ CUDA/ROCm interop):
   - `export_external_buffer(array, *, handle_type="auto", copy=None) -> ExternalBufferHandle`
   - `import_external_buffer(handle_or_fd, shape=None, dtype=None, *, device=None, handle_type=None) -> Array`
-  - `export_semaphore(device=None, *, timeline=True, initial_value=0) -> ExternalSemaphore`
-  - `import_semaphore(fd, device=None, *, timeline=True) -> ExternalSemaphore`
+  - `export_semaphore(device=None, *, timeline=None, initial_value=0, handle_type="opaque_fd") -> ExternalSemaphore`
+  - `import_semaphore(fd, device=None, *, timeline=None, handle_type="opaque_fd") -> ExternalSemaphore`
+  - `ExternalSemaphore.export_sync_fd() -> int` (returns an owned `FD_CLOEXEC` `sync_file` fd, or `-1` if already signaled; binary `handle_type="sync_fd"` only, call after `flush_sync(signal_sem=...)`)
+  - `ExternalSemaphore.import_sync_fd(fd: int) -> None` (temporary `SYNC_FD` import for reusing an existing binary semaphore; accepts `fd == -1` for already signaled)
   - `Device.flush_sync(*, wait_sem=None, wait_value=0, signal_sem=None, signal_value=0)`
+- **Cross-process zero-copy IPC example:** [`examples/cross_process_ipc.py`](../../examples/cross_process_ipc.py) spawns a child Python process (no `fork()` after Vulkan init), passes a shareable buffer FD + `SYNC_FD` (or `OPAQUE_FD` timeline fallback) over `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS`, executes compute in the worker with zero host uploads/downloads, and verifies exact output.
 
 ## Known limitations
 
@@ -53,7 +57,7 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
   - *Why:* Zero-copy aliasing cannot bridge 4-byte and 1-byte element layouts, and rewriting every boolean Slang shader to 8-bit SSBO storage isn't worth the portability/complexity trade-off while explicit `uint8`/`int32` casts work zero-copy.
 - **Non-contiguous strides / non-zero `byte_offset`:** rejected loudly on Vulkan import.
   - *Why:* `pahoe.Array` is intentionally a contiguous, zero-offset `VkBuffer` model so every Slang kernel stays simple without strided-view dispatch, and Vulkan SSBO offsets have hardware alignment constraints (`minStorageBufferOffsetAlignment`).
-- **External semaphore availability:** Mesa Lavapipe supports `OPAQUE_FD` buffers (`buf_opaque=1`) but does not advertise `OPAQUE_FD` semaphores (`sem_opaque=0`) or `DMA_BUF` buffers (`dma_buf=0`). Tests gate those paths honestly via `capabilities(dev)`.
+- **External semaphore availability:** Mesa Lavapipe supports `OPAQUE_FD` buffers (`buf_opaque=1`) and one-shot binary **`SYNC_FD` semaphores** (`supported_semaphore_handles=("sync_fd",)`), while not advertising `OPAQUE_FD` semaphores (`sem_opaque=0`) or `DMA_BUF` buffers (`dma_buf=0`). Tests gate `OPAQUE_FD` timeline tests on `caps.semaphore_opaque_fd and caps.timeline_semaphore`, and `SYNC_FD` + cross-process IPC tests run on RADV, NVIDIA, and Lavapipe.
   - *Why:* Upstream limitation in Mesa's CPU software renderer — hardware drivers (AMD RADV, NVIDIA) advertise and pass both. `capabilities(dev)` probes dynamically, so Lavapipe support activates automatically if Mesa adds those extensions.
 - **PyTorch / ExecuTorch scope:** PyTorch and ExecuTorch stay out of scope as custom wrappers inside `pahoehoe` — standard CPU-staged DLPack (`torch.from_dlpack(x)` / `pahoe.from_dlpack(t)`) works out of the box. Cross-API zero-copy interop examples (Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus ROCm/HIP and Level Zero scaffolds; see [`docs/vendors.md`](https://github.com/billyblackburn/vkshare/blob/main/docs/vendors.md)) live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare), and `pahoehoe` exposes `export_external_buffer` / `export_semaphore` FDs for external consumers.
   - *Why:* Deliberate scope boundary — keeping `pahoehoe` framework-agnostic with `numpy` as its sole dependency while letting cross-API zero-copy bridges evolve independently in `vkshare`.

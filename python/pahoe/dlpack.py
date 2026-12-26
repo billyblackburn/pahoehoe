@@ -90,6 +90,8 @@ def _handle_type_name(code: int) -> str:
         return "dma_buf"
     if code == 1:
         return "opaque_fd"
+    if code == 2:
+        return "sync_fd"
     return f"unknown({code})"
 
 
@@ -138,6 +140,19 @@ class DLPackCapabilities:
     timeline_semaphore: bool = False
     default_handle_type: Optional[str] = None
     device_uuid: bytes = b""
+    opaque_fd_buffer_export: bool = False
+    opaque_fd_buffer_import: bool = False
+    dma_buf_buffer_export: bool = False
+    dma_buf_buffer_import: bool = False
+    semaphore_opaque_fd: bool = False
+    semaphore_opaque_fd_export: bool = False
+    semaphore_opaque_fd_import: bool = False
+    semaphore_sync_fd: bool = False
+    semaphore_sync_fd_export: bool = False
+    semaphore_sync_fd_import: bool = False
+    image_drm_format_modifier: bool = False
+    supported_buffer_handles: Tuple[str, ...] = ()
+    supported_semaphore_handles: Tuple[str, ...] = ()
 
 
 class ExternalBufferHandle:
@@ -239,14 +254,35 @@ def capabilities(device: Any = None) -> DLPackCapabilities:
         except Exception:
             raw_caps = {}
 
-    opaque_ok = bool(raw_caps.get("opaque_fd_buffer_export") and raw_caps.get("opaque_fd_buffer_import"))
-    dmabuf_ok = bool(raw_caps.get("dma_buf_buffer_export") and raw_caps.get("dma_buf_buffer_import"))
-    sem_ok = bool(
-        raw_caps.get("external_semaphore_fd")
-        and raw_caps.get("semaphore_opaque_fd_export")
-        and raw_caps.get("semaphore_opaque_fd_import")
-    )
+    opaque_exp = bool(raw_caps.get("opaque_fd_buffer_export"))
+    opaque_imp = bool(raw_caps.get("opaque_fd_buffer_import"))
+    dmabuf_exp = bool(raw_caps.get("dma_buf_buffer_export"))
+    dmabuf_imp = bool(raw_caps.get("dma_buf_buffer_import"))
+    opaque_ok = opaque_exp and opaque_imp
+    dmabuf_ok = dmabuf_exp and dmabuf_imp
+
+    ext_sem = bool(raw_caps.get("external_semaphore_fd"))
+    sem_opaque_exp = bool(ext_sem and raw_caps.get("semaphore_opaque_fd_export"))
+    sem_opaque_imp = bool(ext_sem and raw_caps.get("semaphore_opaque_fd_import"))
+    sem_opaque_ok = sem_opaque_exp and sem_opaque_imp
+    sem_sync_exp = bool(ext_sem and raw_caps.get("semaphore_sync_fd_export"))
+    sem_sync_imp = bool(ext_sem and raw_caps.get("semaphore_sync_fd_import"))
+    sem_sync_ok = sem_sync_exp and sem_sync_imp
+    sem_ok = sem_opaque_ok or sem_sync_ok
+
+    buf_handles: list[str] = []
+    if opaque_ok:
+        buf_handles.append("opaque_fd")
+    if dmabuf_ok:
+        buf_handles.append("dma_buf")
+    sem_handles: list[str] = []
+    if sem_opaque_ok:
+        sem_handles.append("opaque_fd")
+    if sem_sync_ok:
+        sem_handles.append("sync_fd")
+
     timeline_ok = bool(raw_caps.get("timeline_semaphore"))
+    drm_mod_ok = bool(raw_caps.get("image_drm_format_modifier"))
     hooks_ok = len(hooks) == 2
     vk_ok = bool(raw_caps.get("has_vkshare") and hooks_ok and (opaque_ok or dmabuf_ok))
     default_ht = raw_caps.get("default_handle_type")
@@ -263,6 +299,19 @@ def capabilities(device: Any = None) -> DLPackCapabilities:
         timeline_semaphore=timeline_ok,
         default_handle_type=str(default_ht) if isinstance(default_ht, str) else None,
         device_uuid=bytes(uuid_bytes) if isinstance(uuid_bytes, (bytes, bytearray)) else b"",
+        opaque_fd_buffer_export=opaque_exp,
+        opaque_fd_buffer_import=opaque_imp,
+        dma_buf_buffer_export=dmabuf_exp,
+        dma_buf_buffer_import=dmabuf_imp,
+        semaphore_opaque_fd=sem_opaque_ok,
+        semaphore_opaque_fd_export=sem_opaque_exp,
+        semaphore_opaque_fd_import=sem_opaque_imp,
+        semaphore_sync_fd=sem_sync_ok,
+        semaphore_sync_fd_export=sem_sync_exp,
+        semaphore_sync_fd_import=sem_sync_imp,
+        image_drm_format_modifier=drm_mod_ok,
+        supported_buffer_handles=tuple(buf_handles),
+        supported_semaphore_handles=tuple(sem_handles),
     )
 
 
@@ -623,18 +672,28 @@ def import_external_buffer(
 def export_semaphore(
     device: Any = None,
     *,
-    timeline: bool = True,
+    timeline: Optional[bool] = None,
     initial_value: int = 0,
+    handle_type: str = "opaque_fd",
 ):
-    """Create an exportable OPAQUE_FD external semaphore via ``vkshare``."""
-    return _resolve_device(device).create_external_semaphore(timeline=timeline, initial_value=initial_value)
+    """Create an exportable external semaphore (``opaque_fd`` or binary ``sync_fd``) via ``vkshare``."""
+    return _resolve_device(device).create_external_semaphore(
+        timeline=timeline,
+        initial_value=initial_value,
+        handle_type=handle_type,
+    )
 
 
 def import_semaphore(
     fd: int,
     device: Any = None,
     *,
-    timeline: bool = True,
+    timeline: Optional[bool] = None,
+    handle_type: str = "opaque_fd",
 ):
-    """Import an OPAQUE_FD external semaphore via ``vkshare``."""
-    return _resolve_device(device).import_external_semaphore(fd, timeline=timeline)
+    """Import an external semaphore (``opaque_fd`` or binary ``sync_fd``) via ``vkshare``."""
+    return _resolve_device(device).import_external_semaphore(
+        fd,
+        timeline=timeline,
+        handle_type=handle_type,
+    )

@@ -11,6 +11,7 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`quickstart.py`](quickstart.py) — `np.exp`, `np.cumsum`, `np.argsort`, `np.quantile`, `np.fft.rfft2` on `pahoe.Array` (NumPy-only, CI-tested).
 - [`scipy_quickstart.py`](scipy_quickstart.py) — standard `scipy.optimize.minimize(..., jac=True)` over a Slang `bwd_diff` objective via `pahoe.scipy_objective` (requires optional SciPy).
 - [`chunked_budget.py`](chunked_budget.py) — VRAM-budgeted streaming reduction: sizes chunks from `Device.memory_info()` and profiles the block with `pahoe.advised()` (CI-tested).
+- [`cross_process_ipc.py`](cross_process_ipc.py) — zero-copy cross-process Vulkan GPU compute over `AF_UNIX` `SCM_RIGHTS` using `vkshare` buffer FDs + `SYNC_FD` (or `OPAQUE_FD` timeline fallback) with 0 worker host transfers (CI-tested).
 
 Full recipes and runnable per-package scripts live in [`integrations/`](integrations/) — see the
 [`integration guide`](integrations/README.md) for 32 tools grouped by conformance surface: NumPy, SciPy,

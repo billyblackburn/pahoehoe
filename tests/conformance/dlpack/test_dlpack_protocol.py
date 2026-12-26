@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import gc
 import os
+import select
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pahoe
@@ -77,6 +81,24 @@ def test_dlpack_capabilities_are_honest(dev):
     assert isinstance(caps.dma_buf_buffer, bool)
     assert isinstance(caps.external_semaphore_fd, bool)
     assert isinstance(caps.timeline_semaphore, bool)
+    assert isinstance(caps.opaque_fd_buffer_export, bool)
+    assert isinstance(caps.opaque_fd_buffer_import, bool)
+    assert isinstance(caps.dma_buf_buffer_export, bool)
+    assert isinstance(caps.dma_buf_buffer_import, bool)
+    assert isinstance(caps.semaphore_opaque_fd, bool)
+    assert isinstance(caps.semaphore_opaque_fd_export, bool)
+    assert isinstance(caps.semaphore_opaque_fd_import, bool)
+    assert isinstance(caps.semaphore_sync_fd, bool)
+    assert isinstance(caps.semaphore_sync_fd_export, bool)
+    assert isinstance(caps.semaphore_sync_fd_import, bool)
+    assert isinstance(caps.image_drm_format_modifier, bool)
+    assert isinstance(caps.supported_buffer_handles, tuple)
+    assert isinstance(caps.supported_semaphore_handles, tuple)
+    assert caps.opaque_fd_buffer == (caps.opaque_fd_buffer_export and caps.opaque_fd_buffer_import)
+    assert caps.dma_buf_buffer == (caps.dma_buf_buffer_export and caps.dma_buf_buffer_import)
+    assert caps.semaphore_opaque_fd == (caps.semaphore_opaque_fd_export and caps.semaphore_opaque_fd_import)
+    assert caps.semaphore_sync_fd == (caps.semaphore_sync_fd_export and caps.semaphore_sync_fd_import)
+    assert caps.external_semaphore_fd == (caps.semaphore_opaque_fd or caps.semaphore_sync_fd)
     assert isinstance(caps.native_hooks, tuple)
     assert set(caps.native_hooks) == {
         "pahoe_buf_export_vulkan_dlpack",
@@ -280,7 +302,7 @@ def test_external_buffer_export_import_opaque_and_dmabuf(dev):
 
 def test_external_timeline_semaphore_gpu_ping_pong(dev):
     caps = dlpack.capabilities(dev)
-    if not (caps.vulkan_external_memory and caps.external_semaphore_fd and caps.timeline_semaphore):
+    if not (caps.vulkan_external_memory and caps.semaphore_opaque_fd and caps.timeline_semaphore):
         pytest.skip("External OPAQUE_FD timeline semaphores not supported on this device")
 
     kern_src = """
@@ -319,3 +341,119 @@ def test_external_timeline_semaphore_gpu_ping_pong(dev):
 
                 expected = (init * np.uint32(2) + np.uint32(1)) * np.uint32(3) + np.uint32(5) + np.uint32(100)
                 np.testing.assert_array_equal(shared_a.to_numpy(), expected)
+
+
+def test_external_sync_fd_semaphore_ping_pong_and_reuse(dev):
+    caps = dlpack.capabilities(dev)
+    if not (caps.vulkan_external_memory and caps.semaphore_sync_fd):
+        pytest.skip("External SYNC_FD binary semaphores not supported on this device")
+
+    # Reject invalid timeline / handle_type combinations loudly.
+    with pytest.raises(ValueError, match="binary"):
+        dlpack.export_semaphore(dev, timeline=True, handle_type="sync_fd")
+    with pytest.raises(ValueError, match="binary"):
+        dlpack.import_semaphore(-1, device=dev, timeline=True, handle_type="sync_fd")
+    if caps.semaphore_opaque_fd:
+        with dlpack.export_semaphore(dev, timeline=False, handle_type="opaque_fd") as op_sem:
+            with pytest.raises(ValueError, match="sync_fd"):
+                op_sem.export_sync_fd()
+
+    kern_src = """
+    [[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
+    struct P { uint n; uint mult; uint add; };
+    [[vk::push_constant]] ConstantBuffer<P> pc;
+    [shader("compute")] [numthreads(64, 1, 1)]
+    void affine(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x < pc.n) buf[tid.x] = buf[tid.x] * pc.mult + pc.add;
+    }
+    """
+    n = 16
+    init = np.arange(n, dtype=np.uint32)
+    with pahoe.Device(0) as dev_b:
+        shared_a = dlpack.empty_shareable((n,), np.uint32, device=dev)
+        shared_a.buffer.upload(init)
+        cap = dlpack.export_vulkan_dlpack(shared_a, copy=False)
+        shared_b = dlpack.import_vulkan_dlpack(cap, device=dev_b)
+        kern_a = pahoe.compile_kernel(kern_src, device=dev)
+        kern_b = pahoe.compile_kernel(kern_src, device=dev_b)
+
+        # Verify fd == -1 already-signaled import via both entry points.
+        with dlpack.import_semaphore(-1, device=dev_b, handle_type="sync_fd") as sig_sem:
+            assert sig_sem.handle_type == "sync_fd"
+            assert sig_sem.timeline is False
+            assert sig_sem.fd == -1
+            dev_b.flush_sync(wait_sem=sig_sem)
+            sig_sem.import_sync_fd(-1)
+            dev_b.flush_sync(wait_sem=sig_sem)
+
+        gc.collect()
+        before_fds = _fd_count()
+        with (
+            dlpack.export_semaphore(dev, handle_type="sync_fd") as sem_a,
+            dlpack.export_semaphore(dev_b, handle_type="sync_fd") as sem_b,
+            dlpack.import_semaphore(-1, device=dev_b, handle_type="sync_fd") as wait_b,
+            dlpack.import_semaphore(-1, device=dev, handle_type="sync_fd") as wait_a,
+        ):
+            assert sem_a.handle_type == "sync_fd"
+            assert sem_a.timeline is False
+            assert sem_a.fd == -1
+
+            expected = init.copy()
+            for p in range(4):
+                # Pass A -> B
+                kern_a(buf=shared_a, mult=2, add=p + 1)
+                dev.flush_sync(signal_sem=sem_a)
+                expected = expected * np.uint32(2) + np.uint32(p + 1)
+                fd_ab = sem_a.export_sync_fd()
+                try:
+                    if fd_ab >= 0:
+                        poller = select.poll()
+                        poller.register(fd_ab, select.POLLIN)
+                        events = poller.poll(5000)
+                        assert events and (events[0][1] & select.POLLIN)
+                    wait_b.import_sync_fd(fd_ab)
+                finally:
+                    if fd_ab >= 0:
+                        os.close(fd_ab)
+
+                # Pass B -> A
+                kern_b(buf=shared_b, mult=3, add=p + 5)
+                dev_b.flush_sync(wait_sem=wait_b, signal_sem=sem_b)
+                expected = expected * np.uint32(3) + np.uint32(p + 5)
+                fd_ba = sem_b.export_sync_fd()
+                try:
+                    if fd_ba >= 0:
+                        poller = select.poll()
+                        poller.register(fd_ba, select.POLLIN)
+                        events = poller.poll(5000)
+                        assert events and (events[0][1] & select.POLLIN)
+                    wait_a.import_sync_fd(fd_ba)
+                finally:
+                    if fd_ba >= 0:
+                        os.close(fd_ba)
+
+                kern_a(buf=shared_a, mult=1, add=0)
+                dev.flush_sync(wait_sem=wait_a)
+
+            np.testing.assert_array_equal(shared_a.to_numpy(), expected)
+
+        gc.collect()
+        after_fds = _fd_count()
+        assert after_fds == before_fds, f"SYNC_FD leak detected: before={before_fds}, after={after_fds}"
+
+
+def test_cross_process_ipc_zero_copy_example(dev):
+    if not dlpack.vulkan_dlpack_supported(dev):
+        pytest.skip("Vulkan external memory buffer interop not supported on this device")
+
+    example = Path(__file__).resolve().parents[3] / "examples" / "cross_process_ipc.py"
+    proc = subprocess.run(
+        [sys.executable, str(example)],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert "cross-process zero-copy IPC verified" in proc.stdout
