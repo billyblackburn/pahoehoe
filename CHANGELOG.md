@@ -2,6 +2,20 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [0.3.0] - 2026-12-26
+
+11/11 roadmap release — **365 passed, 1 skipped** on AMD RADV + VVL and **364 passed, 2 skipped** on Mesa Lavapipe + VVL (**1496 passed / 0 failed / 5 skipped** on the official Array API 2025.12 suite; `891 passed / 5 skipped / 0 failed` on elementwise + special cases at `max-examples=10`), Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, with `numpy` as the sole required dependency.
+
+### Added
+- **Native GPU complex unary & transcendental Slang kernels (`shaders/array/complex_ops.slang`, `shaders/array/complex128_ops.slang`):** added GPU-native `complex64` `square`, `reciprocal`, `exp`, `exp2`, `log`, `log2`, `log10`, `sqrt`, `sin`, `cos`, `tan`, `sinh`, `cosh`, and `tanh` (joining `neg`/`abs`) with C99 Annex G special-value handling, IEEE signed-zero `c_atan2`, and `>1e30` power-of-2 scaling (avoiding RADV `a * rcp(b)` FTZ underflow at `1e38`), plus `complex128` `neg`, `square`, and `reciprocal`. Verified zero host downloads and full 49-point C99 special-value grids in `tests/conformance/array_api/test_complex_gpu_unary.py`.
+- **11/11 roadmap completion & vertical smoke suite (`tests/test_vertical_smoke.py`):** added subprocess lazy-import verification, Arrow/Polars/DuckDB/GeoArrow smoke checks, syntax + live checks across `examples/integrations/*.py`, Array API 2025.12 `linalg`/`fft` parity checks, and `marimo check apps/[!_]*.py` validation.
+- **Array API 2025.12 `pahoe.linalg` exports:** exported `matrix_transpose`, `outer`, `trace`, and `vecdot` alongside the full 25-function `pahoe.linalg.__all__` surface.
+- **Audited host-staged fallback inventory (`docs/standards/array-api.md`):** documented all remaining host-staged paths across `array.py`, `linalg.py`, and `fft.py`.
+
+### Changed
+- **Vendored `vkshare 0.1.0` synced to `5a44f2e` (`v0.1.0`):** picks up optional `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` (`VKSHARE_HANDLE_SYNC_FD`) binary one-shot external semaphore support (`vkshare_create_semaphore`, `vkshare_export_sync_fd`, `vkshare_import_sync_fd`).
+- **Focused repo cleanup:** pruned orphaned assets, unused `slangpy` extra, `krita_plugin` remnants, and old tour artifacts; clarified that `apps/` use the core custom-kernel Slang ABI rather than the four array conformance surfaces.
+
 ## [0.2.0] - 2026-12-25
 
 Four-surface conformance release — **317 passed, 1 skipped** on AMD RADV + VVL and **316 passed, 2 skipped** on Mesa Lavapipe + VVL (**1496 passed / 0 failed / 5 skipped** on the official Array API 2025.12 suite), Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, with `numpy` as the sole required dependency.
