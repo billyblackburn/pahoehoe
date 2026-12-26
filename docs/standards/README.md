@@ -27,7 +27,8 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
   zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,
-  external timeline semaphores). Tested on RADV + VVL and Lavapipe + VVL.
+  external timeline semaphores; `SYNC_FD` binary semaphores also available in vendored `vkshare`).
+  Tested on RADV + VVL and Lavapipe + VVL.
 - **Arrow C Data** — [`pahoe.arrow`](../../python/pahoe/arrow/),
   [`docs/standards/arrow-c-data.md`](arrow-c-data.md),
   [`tests/conformance/arrow/`](../../tests/conformance/arrow/). Implemented and tested
@@ -65,7 +66,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 ### P0 — Conformance Surfaces
 - [x] **Array API 2025.12:** Pass full official suite (`1496 passed / 0 failed / 5 skipped` at `max-examples=2` and `10`; `tests/conformance/array_api/`).
 - [x] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment, scalar control-flow readbacks) and ship native GPU `complex64` `square`/`reciprocal`/`exp` + `complex128` `neg`/`square`/`reciprocal` kernels (`docs/standards/array-api.md`).
-- [x] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkshare` commit `ea65d43`).
+- [x] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkshare` commit `5a44f2e` with `SYNC_FD` support).
 - [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, 62 passed / 1 skipped).
 - [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`).
 - [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`).
