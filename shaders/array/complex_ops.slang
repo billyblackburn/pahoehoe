@@ -66,6 +66,27 @@ float c_copysign(float a, float b) {
     return asfloat((asuint(a) & 0x7FFFFFFFu) | (asuint(b) & 0x80000000u));
 }
 
+float c_zero_sign_xor(float a, float b) {
+    return asfloat((asuint(a) ^ asuint(b)) & 0x80000000u);
+}
+
+static const float C_PI = 3.14159265358979323846f;
+static const float C_PI_2 = 1.57079632679489661923f;
+static const float C_PI_4 = 0.78539816339744830962f;
+static const float C_3PI_4 = 2.35619449019234492885f;
+static const float C_LN2 = 0.69314718055994530942f;
+static const float C_INV_LN2 = 1.44269504088896340736f;
+static const float C_INV_LN10 = 0.43429448190325182765f;
+
+float c_atan2(float y, float x) {
+    // GLSL atan(+-0, +-0) is undefined / +-3pi/4 on some drivers; handle IEEE signed zeros explicitly.
+    if (y == 0.0f) {
+        bool x_neg = (asuint(x) & 0x80000000u) != 0u;
+        return x_neg ? c_copysign(C_PI, y) : y;
+    }
+    return atan2(y, x);
+}
+
 [shader("compute")] [numthreads(256, 1, 1)]
 void c64_copy(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
@@ -142,6 +163,294 @@ void c64_exp(uint3 tid : SV_DispatchThreadID) {
     }
     float e = exp(x);
     store_c64(i, float2(e * cos(y), e * sin(y)));
+}
+
+float2 c64_exp_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (y == 0.0f) {
+        return isnan(x) ? float2(qnan, y) : float2(exp(x), y);
+    }
+    if (isinf(x)) {
+        if (x < 0.0f) {
+            if (isinf(y) || isnan(y)) return float2(0.0f, 0.0f);
+            return float2(c_copysign(0.0f, cos(y)), c_copysign(0.0f, sin(y)));
+        }
+        if (isinf(y) || isnan(y)) return float2(pinf, qnan);
+        return float2(c_copysign(pinf, cos(y)), c_copysign(pinf, sin(y)));
+    }
+    if (isnan(x) || isinf(y) || isnan(y)) {
+        return float2(qnan, qnan);
+    }
+    float e = exp(x);
+    return float2(e * cos(y), e * sin(y));
+}
+
+float2 c64_log_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(x)) {
+        if (isinf(y)) return float2(pinf, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isnan(y)) {
+        if (isinf(x)) return float2(pinf, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isinf(x) || isinf(y)) {
+        float im;
+        if (isinf(x) && isinf(y)) {
+            im = (x > 0.0f) ? c_copysign(C_PI_4, y) : c_copysign(C_3PI_4, y);
+        } else if (isinf(x)) {
+            im = (x > 0.0f) ? c_copysign(0.0f, y) : c_copysign(C_PI, y);
+        } else {
+            im = c_copysign(C_PI_2, y);
+        }
+        return float2(pinf, im);
+    }
+    float ax = abs(x);
+    float ay = abs(y);
+    float hi = max(ax, ay);
+    float lo = min(ax, ay);
+    float re;
+    if (hi == 0.0f) {
+        re = -pinf;
+    } else if (hi > 1e30f) {
+        // Avoid RADV lo * rcp(hi) FTZ underflow when hi > ~8.5e37 (1/hi is subnormal).
+        float s = 1.0f / 16777216.0f;
+        float r = (lo * s) / (hi * s);
+        re = log(hi * s) + 24.0f * C_LN2 + 0.5f * log(1.0f + r * r);
+    } else {
+        float r = lo / hi;
+        re = log(hi) + 0.5f * log(1.0f + r * r);
+    }
+    return float2(re, c_atan2(y, x));
+}
+
+float2 c64_sqrt_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (isinf(y)) {
+        return float2(pinf, c_copysign(pinf, y));
+    }
+    if (isinf(x)) {
+        if (x < 0.0f) {
+            if (isnan(y)) return float2(qnan, pinf);
+            return float2(0.0f, c_copysign(pinf, y));
+        }
+        if (isnan(y)) return float2(pinf, qnan);
+        return float2(pinf, c_copysign(0.0f, y));
+    }
+    if (isnan(x) || isnan(y)) {
+        return float2(qnan, qnan);
+    }
+    float ax = abs(x);
+    float ay = abs(y);
+    float w;
+    if (ax == 0.0f && ay == 0.0f) {
+        return float2(0.0f, c_copysign(0.0f, y));
+    }
+    float sx = ax;
+    float sy = ay;
+    float scale_out = 1.0f;
+    if (max(ax, ay) > 1e30f) {
+        // Avoid RADV a * rcp(b) FTZ underflow when max(|x|, |y|) > ~8.5e37.
+        float s = 1.0f / 16777216.0f;
+        sx *= s;
+        sy *= s;
+        scale_out = 4096.0f;
+    }
+    if (sx >= sy) {
+        float r = sy / sx;
+        w = sqrt(sx) * sqrt(0.5f * (1.0f + sqrt(1.0f + r * r))) * scale_out;
+    } else {
+        float r = sx / sy;
+        w = sqrt(sy) * sqrt(0.5f * (r + sqrt(1.0f + r * r))) * scale_out;
+    }
+    if (x >= 0.0f) {
+        return float2(w, y / (2.0f * w));
+    }
+    return float2(ay / (2.0f * w), c_copysign(w, y));
+}
+
+float2 c64_sinh_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (x == 0.0f) {
+        if (isinf(y) || isnan(y)) return float2(x, qnan);
+        return float2(x, sin(y));
+    }
+    if (y == 0.0f) {
+        if (isnan(x)) return float2(qnan, y);
+        return float2(sinh(x), y);
+    }
+    if (isinf(x)) {
+        if (isinf(y) || isnan(y)) return float2(c_copysign(pinf, x), qnan);
+        return float2(c_copysign(pinf, x * cos(y)), c_copysign(pinf, sin(y)));
+    }
+    if (isnan(x) || isinf(y) || isnan(y)) {
+        return float2(qnan, qnan);
+    }
+    // Avoid inf * 0 = NaN for large finite |x| when |y| is finite.
+    float ax = abs(x);
+    if (ax > 88.0f) {
+        float cy = cos(y);
+        float sy = sin(y);
+        float s = exp(ax - C_LN2);
+        return float2(c_copysign(1.0f, x) * cy * s, sy * s);
+    }
+    return float2(sinh(x) * cos(y), cosh(x) * sin(y));
+}
+
+float2 c64_cosh_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (y == 0.0f) {
+        if (isnan(x)) return float2(qnan, y);
+        return float2(cosh(x), c_zero_sign_xor(x, y));
+    }
+    if (x == 0.0f) {
+        if (isinf(y) || isnan(y)) return float2(qnan, 0.0f);
+        return float2(cos(y), c_zero_sign_xor(x, sin(y)));
+    }
+    if (isinf(x)) {
+        if (isinf(y) || isnan(y)) return float2(pinf, qnan);
+        return float2(c_copysign(pinf, cos(y)), c_copysign(pinf, x * sin(y)));
+    }
+    if (isnan(x) || isinf(y) || isnan(y)) {
+        return float2(qnan, qnan);
+    }
+    float ax = abs(x);
+    if (ax > 88.0f) {
+        float cy = cos(y);
+        float sy = sin(y);
+        float s = exp(ax - C_LN2);
+        return float2(cy * s, c_copysign(1.0f, x) * sy * s);
+    }
+    return float2(cosh(x) * cos(y), sinh(x) * sin(y));
+}
+
+float2 c64_tanh_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(x)) {
+        if (y == 0.0f) return float2(qnan, y);
+        return float2(qnan, qnan);
+    }
+    if (isinf(x)) {
+        if (isinf(y) || isnan(y)) return float2(c_copysign(1.0f, x), c_copysign(0.0f, 1.0f));
+        return float2(c_copysign(1.0f, x), c_copysign(0.0f, sin(2.0f * y)));
+    }
+    if (isinf(y) || isnan(y)) {
+        if (x == 0.0f) return float2(x, qnan);
+        return float2(qnan, qnan);
+    }
+    if (y == 0.0f) {
+        return float2(tanh(x), y);
+    }
+    float ax = abs(x);
+    if (ax >= 10.0f) {
+        float e = exp(-2.0f * ax);
+        return float2(c_copysign(1.0f, x), 2.0f * e * sin(2.0f * y));
+    }
+    float t2 = 2.0f * y;
+    float d = cosh(2.0f * x) + cos(t2);
+    float sx2 = (x == 0.0f) ? x : sinh(2.0f * x);
+    return float2(sx2 / d, sin(t2) / d);
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_exp2(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    float2 v = load_c64(A, i);
+    if (v.y == 0.0f && !isnan(v.x)) {
+        store_c64(i, float2(exp2(v.x), v.y));
+        return;
+    }
+    store_c64(i, c64_exp_val(float2(v.x * C_LN2, v.y * C_LN2)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_log(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_log_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_log2(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_log_val(load_c64(A, i)) * C_INV_LN2);
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_log10(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_log_val(load_c64(A, i)) * C_INV_LN10);
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_sqrt(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_sqrt_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_sinh(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_sinh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_cosh(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_cosh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_tanh(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_tanh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_sin(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    // csin(z) = -i * csinh(i * z) = (Im(csinh(-y, x)), -Re(csinh(-y, x)))
+    float2 v = load_c64(A, i);
+    float2 s = c64_sinh_val(float2(-v.y, v.x));
+    store_c64(i, float2(s.y, -s.x));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_cos(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    // ccos(z) = ccosh(i * z) = ccosh(-y, x)
+    float2 v = load_c64(A, i);
+    store_c64(i, c64_cosh_val(float2(-v.y, v.x)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_tan(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    // ctan(z) = -i * ctanh(i * z) = (Im(ctanh(-y, x)), -Re(ctanh(-y, x)))
+    float2 v = load_c64(A, i);
+    float2 t = c64_tanh_val(float2(-v.y, v.x));
+    store_c64(i, float2(t.y, -t.x));
 }
 
 [shader("compute")] [numthreads(256, 1, 1)]

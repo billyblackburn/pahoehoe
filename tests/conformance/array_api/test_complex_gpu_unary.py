@@ -41,6 +41,17 @@ def _assert_complex_matches(got: np.ndarray, expected: np.ndarray, *, atol: floa
         ("square", pahoe.square),
         ("reciprocal", pahoe.reciprocal),
         ("exp", pahoe.exp),
+        ("exp2", pahoe.exp2),
+        ("log", pahoe.log),
+        ("log2", pahoe.log2),
+        ("log10", pahoe.log10),
+        ("sqrt", pahoe.sqrt),
+        ("sin", pahoe.sin),
+        ("cos", pahoe.cos),
+        ("tan", pahoe.tan),
+        ("sinh", pahoe.sinh),
+        ("cosh", pahoe.cosh),
+        ("tanh", pahoe.tanh),
     ],
 )
 def test_complex64_unary_gpu_resident_and_values(name: str, fn) -> None:
@@ -50,6 +61,17 @@ def test_complex64_unary_gpu_resident_and_values(name: str, fn) -> None:
         "square": np.square,
         "reciprocal": np.reciprocal,
         "exp": np.exp,
+        "exp2": np.exp2,
+        "log": np.log,
+        "log2": np.log2,
+        "log10": np.log10,
+        "sqrt": np.sqrt,
+        "sin": np.sin,
+        "cos": np.cos,
+        "tan": np.tan,
+        "sinh": np.sinh,
+        "cosh": np.cosh,
+        "tanh": np.tanh,
     }[name]
     rng = np.random.default_rng(123)
     vals = (rng.normal(scale=2.0, size=(16, 17)) + 1j * rng.normal(scale=2.0, size=(16, 17))).astype(np.complex64)
@@ -76,28 +98,60 @@ def test_complex64_unary_gpu_resident_and_values(name: str, fn) -> None:
     _assert_complex_matches(fn(sc).to_numpy(), np.asarray(np_fn(np.complex64(0.5 - 1.25j))), atol=1e-5, rtol=1e-5)
 
 
-def test_complex64_exp_c99_special_grid() -> None:
+@pytest.mark.parametrize(
+    "name,fn,np_fn",
+    [
+        ("exp", pahoe.exp, np.exp),
+        ("exp2", pahoe.exp2, np.exp2),
+        ("log", pahoe.log, np.log),
+        ("log2", pahoe.log2, np.log2),
+        ("log10", pahoe.log10, np.log10),
+        ("sqrt", pahoe.sqrt, np.sqrt),
+        ("sin", pahoe.sin, np.sin),
+        ("cos", pahoe.cos, np.cos),
+        ("tan", pahoe.tan, np.tan),
+        ("sinh", pahoe.sinh, np.sinh),
+        ("cosh", pahoe.cosh, np.cosh),
+        ("tanh", pahoe.tanh, np.tanh),
+    ],
+)
+def test_complex64_transcendentals_c99_special_grid(name: str, fn, np_fn) -> None:
     vals = [0.0, -0.0, 1.0, -1.0, float("inf"), float("-inf"), float("nan")]
     grid = np.array([complex(r, i) for r in vals for i in vals], dtype=np.complex64)
     with np.errstate(all="ignore"):
-        expected = np.exp(grid).astype(np.complex64)
+        expected = np_fn(grid).astype(np.complex64)
 
     dev = pahoe.default_device()
     x = pahoe.asarray(grid, dtype=np.complex64, device=dev)
     s0 = dev.stats()
-    y = pahoe.exp(x)
+    y = fn(x)
     s1 = dev.stats()
     assert s1.downloads == s0.downloads
     got = y.to_numpy()
 
     for idx, z in enumerate(grid):
         zr, zi = float(np.real(z)), float(np.imag(z))
-        # C99 Annex G leaves zero signs unspecified for cexp(-inf + inf*i) and cexp(-inf + nan*i)
-        unspecified_zero_sign = math.isinf(zr) and zr < 0.0 and (math.isinf(zi) or math.isnan(zi))
-        if unspecified_zero_sign:
+        # C99 Annex G leaves zero signs unspecified for exp(-inf + (inf|nan)i)
+        if name in ("exp", "exp2") and math.isinf(zr) and zr < 0.0 and (math.isinf(zi) or math.isnan(zi)):
             assert float(np.real(got[idx])) == 0.0 and float(np.imag(got[idx])) == 0.0, (
-                f"cexp({z}): expected zero magnitude, got {got[idx]}"
+                f"{name}({z}): expected zero magnitude, got {got[idx]}"
             )
+            continue
+        # C99 Annex G leaves imaginary zero sign unspecified for tanh(+-inf + (inf|nan)i)
+        # and tan(+-inf|nan + +-inf i)
+        if name == "tanh" and math.isinf(zr) and (math.isinf(zi) or math.isnan(zi)):
+            assert float(np.real(got[idx])) == math.copysign(1.0, zr) and float(np.imag(got[idx])) == 0.0
+            continue
+        if name == "tan" and math.isinf(zi) and (math.isinf(zr) or math.isnan(zr)):
+            assert float(np.real(got[idx])) == 0.0 and float(np.imag(got[idx])) == math.copysign(1.0, zi)
+            continue
+        # C99 Annex G leaves the sign of inf unspecified for sinh(+-inf + (inf|nan)i)
+        # and sin((inf|nan) + +-inf i).
+        if name == "sinh" and math.isinf(zr) and (math.isinf(zi) or math.isnan(zi)):
+            assert math.isinf(float(np.real(got[idx]))) and math.isnan(float(np.imag(got[idx])))
+            continue
+        if name == "sin" and math.isinf(zi) and (math.isinf(zr) or math.isnan(zr)):
+            assert math.isnan(float(np.real(got[idx]))) and math.isinf(float(np.imag(got[idx])))
             continue
         _assert_complex_matches(
             got[idx : idx + 1],
@@ -119,6 +173,24 @@ def test_complex64_square_and_reciprocal_edge_values() -> None:
     # (0.0 on Lavapipe vs ~1e-8*|z|^2 rounding noise in NumPy) passes cleanly.
     np.testing.assert_allclose(pahoe.square(x).to_numpy(), exp_sq, rtol=1e-5, atol=1e-5, equal_nan=True)
     _assert_complex_matches(pahoe.reciprocal(x).to_numpy(), exp_rc, atol=1e-4, rtol=1e-4)
+
+
+def test_complex64_large_normal_magnitudes() -> None:
+    # Guards against RADV a * rcp(b) FTZ underflow on |z| > 8.5e37 and overflow in cosh/sinh/tanh.
+    pts = np.array([1e38 + 1e38j, -1e38 + 1e38j, 100.0 + 1.0j, -100.0 + 1.0j, 50.0 + 0.5j], dtype=np.complex64)
+    dev = pahoe.default_device()
+    x = pahoe.asarray(pts, dtype=np.complex64, device=dev)
+    for fn, np_fn in (
+        (pahoe.log, np.log),
+        (pahoe.log2, np.log2),
+        (pahoe.log10, np.log10),
+        (pahoe.sqrt, np.sqrt),
+        (pahoe.tanh, np.tanh),
+        (pahoe.tan, np.tan),
+    ):
+        with np.errstate(all="ignore"):
+            expected = np_fn(pts).astype(np.complex64)
+        _assert_complex_matches(fn(x).to_numpy(), expected, atol=1e-5, rtol=1e-4)
 
 
 @pytest.mark.parametrize(

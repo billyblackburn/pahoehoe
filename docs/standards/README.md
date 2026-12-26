@@ -22,8 +22,9 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   advanced indexing and IEEE `floor_divide`/`remainder` edge fixes; 2025.12 added
   `broadcast_shapes`, `eig`/`eigvals`, tuple returns, and the `max dimensions` capability).
   Non-`int32` integer widths, remaining complex transcendentals/`pow`, general `eig`/`eigvals`,
-  and >4D/slice assignment use host-staged fallbacks (`complex64` `exp`/`square`/`reciprocal` and
-  `complex128` `neg`/`square`/`reciprocal` are GPU-native).
+  and >4D/slice assignment use host-staged fallbacks (`complex64` `exp`/`exp2`/`log`/`log2`/`log10`/
+  `sqrt`/`sin`/`cos`/`tan`/`sinh`/`cosh`/`tanh`/`square`/`reciprocal` and `complex128` `neg`/
+  `square`/`reciprocal` are GPU-native).
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
   zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,

@@ -1455,6 +1455,17 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
                 "unary_square": ("c64_square", complex64),
                 "unary_recip": ("c64_recip", complex64),
                 "unary_exp": ("c64_exp", complex64),
+                "unary_exp2": ("c64_exp2", complex64),
+                "unary_log": ("c64_log", complex64),
+                "unary_log2": ("c64_log2", complex64),
+                "unary_log10": ("c64_log10", complex64),
+                "unary_sqrt": ("c64_sqrt", complex64),
+                "unary_sin": ("c64_sin", complex64),
+                "unary_cos": ("c64_cos", complex64),
+                "unary_tan": ("c64_tan", complex64),
+                "unary_sinh": ("c64_sinh", complex64),
+                "unary_cosh": ("c64_cosh", complex64),
+                "unary_tanh": ("c64_tanh", complex64),
             }.get(entry)
             if c64_unary is not None:
                 c_entry, out_dt = c64_unary

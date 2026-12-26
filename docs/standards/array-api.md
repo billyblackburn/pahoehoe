@@ -93,12 +93,13 @@ moves data across devices.
   `rankdata`).
 - **Complex transcendentals and `pow`:**
   - **GPU-native (zero host downloads):** `complex64` (`neg`, `abs`, `square`, `reciprocal`,
-    `exp` with C99 Annex G special-value handling, `conj`, `real`, `imag`, `angle`, `+`, `-`,
-    `*`, `/`, `==`, `!=`, `matmul`) and `complex128` (`neg`, `abs`, `square`, `reciprocal`,
-    `conj`, `real`, `imag`, `+`, `-`, `*`, `/`, `matmul`).
-  - **Host-staged:** remaining complex transcendentals (`log`, `log2`, `log10`, `log1p`, `exp2`,
-    `expm1`, `sqrt`, trig/hyperbolic, `complex128` `exp`, since SPIR-V `GLSL.std.450` lacks
-    `float64` transcendentals) and complex `pow` stay on NumPy's IEEE/C99 complex paths.
+    `exp`, `exp2`, `log`, `log2`, `log10`, `sqrt`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`
+    with C99 Annex G special-value handling, `conj`, `real`, `imag`, `angle`, `+`, `-`, `*`, `/`,
+    `==`, `!=`, `matmul`) and `complex128` (`neg`, `abs`, `square`, `reciprocal`, `conj`, `real`,
+    `imag`, `+`, `-`, `*`, `/`, `matmul`).
+  - **Host-staged:** remaining complex transcendentals (`log1p`, `expm1`, inverse trig/hyperbolic,
+    and `complex128` transcendentals, since SPIR-V `GLSL.std.450` lacks `float64`
+    transcendentals) and complex `pow` stay on NumPy's IEEE/C99 complex paths.
 - **`>4D` broadcast/shape ops and advanced/slice indexing:** GPU elementwise/shape kernels are
   bounded to 4D stride metadata, so `>4D` ops, mixed advanced indexing, and basic slice
   `__setitem__`/`__getitem__` stage through host NumPy (`array.py`).
