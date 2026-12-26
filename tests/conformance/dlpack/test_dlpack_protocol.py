@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import gc
 import os
 import select
@@ -348,15 +349,20 @@ def test_external_sync_fd_semaphore_ping_pong_and_reuse(dev):
     if not (caps.vulkan_external_memory and caps.semaphore_sync_fd):
         pytest.skip("External SYNC_FD binary semaphores not supported on this device")
 
-    # Reject invalid timeline / handle_type combinations loudly.
+    # Reject invalid timeline / handle_type / fd combinations loudly.
     with pytest.raises(ValueError, match="binary"):
         dlpack.export_semaphore(dev, timeline=True, handle_type="sync_fd")
     with pytest.raises(ValueError, match="binary"):
         dlpack.import_semaphore(-1, device=dev, timeline=True, handle_type="sync_fd")
+    with pytest.raises(ValueError, match="handle_type"):
+        dlpack.export_semaphore(dev, handle_type="dma_buf")
     if caps.semaphore_opaque_fd:
         with dlpack.export_semaphore(dev, timeline=False, handle_type="opaque_fd") as op_sem:
             with pytest.raises(ValueError, match="sync_fd"):
                 op_sem.export_sync_fd()
+        with dlpack.export_semaphore(dev, timeline=True, handle_type="opaque_fd") as tl_sem:
+            with pytest.raises(ValueError, match="binary"):
+                tl_sem.import_sync_fd(-1)
 
     kern_src = """
     [[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
@@ -377,7 +383,7 @@ def test_external_sync_fd_semaphore_ping_pong_and_reuse(dev):
         kern_a = pahoe.compile_kernel(kern_src, device=dev)
         kern_b = pahoe.compile_kernel(kern_src, device=dev_b)
 
-        # Verify fd == -1 already-signaled import via both entry points.
+        # Verify fd == -1 already-signaled import via both entry points and reject fd < -1.
         with dlpack.import_semaphore(-1, device=dev_b, handle_type="sync_fd") as sig_sem:
             assert sig_sem.handle_type == "sync_fd"
             assert sig_sem.timeline is False
@@ -385,6 +391,8 @@ def test_external_sync_fd_semaphore_ping_pong_and_reuse(dev):
             dev_b.flush_sync(wait_sem=sig_sem)
             sig_sem.import_sync_fd(-1)
             dev_b.flush_sync(wait_sem=sig_sem)
+            with pytest.raises(ValueError, match="SYNC_FD fd"):
+                sig_sem.import_sync_fd(-2)
 
         gc.collect()
         before_fds = _fd_count()
@@ -407,6 +415,7 @@ def test_external_sync_fd_semaphore_ping_pong_and_reuse(dev):
                 fd_ab = sem_a.export_sync_fd()
                 try:
                     if fd_ab >= 0:
+                        assert (fcntl.fcntl(fd_ab, fcntl.F_GETFD) & fcntl.FD_CLOEXEC) != 0
                         poller = select.poll()
                         poller.register(fd_ab, select.POLLIN)
                         events = poller.poll(5000)

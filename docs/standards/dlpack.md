@@ -50,6 +50,9 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit
   - `ExternalSemaphore.import_sync_fd(fd: int) -> None` (temporary `SYNC_FD` import for reusing an existing binary semaphore; accepts `fd == -1` for already signaled)
   - `Device.flush_sync(*, wait_sem=None, wait_value=0, signal_sem=None, signal_value=0)`
 - **Cross-process zero-copy IPC example:** [`examples/cross_process_ipc.py`](../../examples/cross_process_ipc.py) spawns a child Python process (no `fork()` after Vulkan init), passes a shareable buffer FD + `SYNC_FD` (or `OPAQUE_FD` timeline fallback) over `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS`, executes compute in the worker with zero host uploads/downloads, and verifies exact output.
+- **Optional cross-API `ctypes` integration demos** (no vendor SDKs in `pahoehoe` core):
+  - [`examples/integrations/cuda_opaque_fd_example.py`](../../examples/integrations/cuda_opaque_fd_example.py) — lazy `libcuda.so.1` `OPAQUE_FD` buffer + timeline semaphore handoff (`CUdeviceptr` + `__cuda_array_interface__` view for CuPy/PyTorch); cleanly skips when CUDA / matching UUID is unavailable. (Mirrors the RTX 3070/4060/5090-verified `vkshare_cuda_demo.c`; live NVIDIA run of this Python wrapper pending available cloud host.)
+  - [`examples/integrations/egl_dmabuf_sync_fd_example.py`](../../examples/integrations/egl_dmabuf_sync_fd_example.py) — lazy `libEGL.so.1`/`libGL.so.1` headless OpenGL 4.5 interop using `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync` / `poll()` fallback) + `DMA_BUF` export probe; verified live on Steam Deck RADV ↔ `radeonsi` (`sync_fd+egl_native_fence`, 16,384 `uint32` bit-for-bit both ways).
 
 ## Known limitations
 

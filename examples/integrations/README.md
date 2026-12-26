@@ -29,8 +29,10 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
 
-### DLPack (`pahoe.dlpack`)
+### DLPack & `vkshare` external interop (`pahoe.dlpack`)
 - [`dlpack_example.py`](dlpack_example.py) — standard CPU DLPack + zero-copy `kDLVulkan` (`vkshare`) cross-device sharing
+- [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) — zero-copy `pahoe.Array` ↔ CUDA (`CUdeviceptr` / CuPy / PyTorch) via `OPAQUE_FD` buffer + timeline semaphore (`ctypes`, no SDK in core)
+- [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) — zero-copy `pahoe.Array` compute-to-EGL/OpenGL interop via `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync`) + `DMA_BUF` export check (`ctypes`, no SDK in core)
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
@@ -931,7 +933,7 @@ cap = shared.__dlpack__(dl_device=(dlpack.DLPACK_DEVICE_VULKAN, dev.index), copy
 other = dlpack.import_vulkan_dlpack(cap, device=other_dev)
 ```
 
-See [`dlpack_example.py`](dlpack_example.py) and [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
+See [`dlpack_example.py`](dlpack_example.py), [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py), and [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
 
 ---
 
