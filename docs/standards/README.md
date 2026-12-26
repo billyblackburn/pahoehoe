@@ -72,9 +72,9 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 ### P1 — Verticals & Bridges
 - [x] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`, `test_scipy2_array_api.py` — RADV + VVL and Lavapipe + VVL, 65 passed / 0 skipped).
-- [ ] **Dataframe / Arrow engines:** Maintain lazy-import smoke tests across Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis (`arrow/interop.py`, `arrow/table.py`).
-- [ ] **Scientific I/O & geo:** Keep scientific I/O & geo plugin scripts CI-tested without adding core runtime promises (`examples/integrations/*`, `arrow/geo.py`).
+- [x] **Dataframe / Arrow engines:** Maintain lazy-import smoke tests across Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis (`tests/test_vertical_smoke.py`, `arrow/interop.py`, `arrow/table.py`).
+- [x] **Scientific I/O & geo:** Keep scientific I/O & geo integration scripts syntax- and smoke-tested without adding core runtime promises (`tests/test_vertical_smoke.py`, `examples/integrations/*`, `arrow/geo.py`).
 
 ### P2 — Core & Reference Apps
-- [ ] **Native `pahoe` extensions:** Keep `linalg` / `fft` namespace exports synced with Array API 2025.12 updates (`sparse`/`spatial`/`random`/`ndimage` native).
-- [ ] **Domain / reference apps:** Keep reference workloads lean — no competing domain runtimes; `gguf`/`safetensors` stay I/O + kernels only (`apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py`).
+- [x] **Native `pahoe` extensions:** Synced `pahoe.linalg` / `pahoe.fft` namespace exports with Array API 2025.12 (including `matrix_transpose`, `outer`, `trace`, `vecdot` in `pahoe.linalg.__all__`; verified in `tests/test_vertical_smoke.py`).
+- [x] **Domain / reference apps:** Verified reference apps parse cleanly (`marimo check apps/[!_]*.py` + `tests/test_vertical_smoke.py`) and `gguf`/`safetensors`/`mcmc`/`photonics`/`mini_llama` stay lean with NumPy only.
