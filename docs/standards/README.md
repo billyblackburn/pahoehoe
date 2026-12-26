@@ -21,10 +21,12 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   **1496 passed / 0 failed / 5 skipped** (at `max-examples=2` and `10`; 2024.12 added mixed
   advanced indexing and IEEE `floor_divide`/`remainder` edge fixes; 2025.12 added
   `broadcast_shapes`, `eig`/`eigvals`, tuple returns, and the `max dimensions` capability).
-  Non-`int32` integer widths, remaining complex transcendentals/`pow`, general `eig`/`eigvals`,
-  and >4D/slice assignment use host-staged fallbacks (`complex64` `exp`/`exp2`/`log`/`log2`/`log10`/
-  `sqrt`/`sin`/`cos`/`tan`/`sinh`/`cosh`/`tanh`/`square`/`reciprocal` and `complex128` `neg`/
-  `square`/`reciprocal` are GPU-native).
+  Remaining sub-32-bit slicing/sorting/scans, `int64`/`uint64` sorting/scans/matmul, remaining
+  complex transcendentals/`pow`, general `eig`/`eigvals`, and >4D/advanced indexing use host-staged
+  fallbacks (non-`int32` integer fill/copy/cast/unary/binary/reductions/`where`/`permute_dims`/
+  `broadcast_to`, 32/64/128-bit 4D basic slice `__setitem__`, `complex64` `exp`/`exp2`/`log`/
+  `log2`/`log10`/`sqrt`/`sin`/`cos`/`tan`/`sinh`/`cosh`/`tanh`/`square`/`reciprocal`, and
+  `complex128` `neg`/`square`/`reciprocal` are GPU-native).
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
   zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,

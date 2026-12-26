@@ -86,11 +86,17 @@ Audited across `python/pahoe/array.py`, `python/pahoe/linalg.py`, and `python/pa
 fallbacks keep conformance green and return a `pahoe.Array` on the input device; none silently
 moves data across devices.
 
-- **Non-`int32` integer widths:** `int8`, `int16`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`
-  are stored natively in Vulkan buffers, but ops whose shaders assume 32-bit `int32` slots stage
-  through host NumPy (promotion, unary/binary ops, reductions/scans, cumulative ops, sorting/
-  searching/set ops, indexing/scatter, shape ops, integer `matmul`, and `bincount`/`histogram`/
-  `rankdata`).
+- **Non-`int32` integer widths:**
+  - **GPU-native (zero host downloads):** `int8`, `uint8`, `int16`, `uint16`, `uint32` (always,
+    via word-packed `shaders/array/int_ops.slang`, zero 8/16-bit storage extensions) and
+    `int64`, `uint64` (capability-gated on `shaderInt64`, via `shaders/array/int64_ops.slang`)
+    for fill/copy/`out=`, unary/predicates, 4D-broadcast binary ops, cross-width casts
+    (including `float32`/`bool_`, and `float64` when supported), `sum`/`prod`/`min`/`max`/
+    `all`/`any` reductions, `where`, `permute_dims`, `broadcast_to`, plus basic slicing for
+    `uint32`/`int64`/`uint64`.
+  - **Host-staged:** sub-32-bit slicing/shape ops beyond `permute_dims`/`broadcast_to`,
+    non-`int32` sorting/scans/searching/set ops, fancy/boolean indexing, integer `matmul`, and
+    `bincount`/`histogram`/`rankdata` (plus `int64`/`uint64` when `shaderInt64` is absent).
 - **Complex transcendentals and `pow`:**
   - **GPU-native (zero host downloads):** `complex64` (`neg`, `abs`, `square`, `reciprocal`,
     `exp`, `exp2`, `log`, `log2`, `log10`, `sqrt`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`
@@ -100,9 +106,12 @@ moves data across devices.
   - **Host-staged:** remaining complex transcendentals (`log1p`, `expm1`, inverse trig/hyperbolic,
     and `complex128` transcendentals, since SPIR-V `GLSL.std.450` lacks `float64`
     transcendentals) and complex `pow` stay on NumPy's IEEE/C99 complex paths.
-- **`>4D` broadcast/shape ops and advanced/slice indexing:** GPU elementwise/shape kernels are
-  bounded to 4D stride metadata, so `>4D` ops, mixed advanced indexing, and basic slice
-  `__setitem__`/`__getitem__` stage through host NumPy (`array.py`).
+- **`>4D` broadcast/shape ops and advanced indexing:**
+  - **GPU-native (zero host downloads):** 4D basic slice `__setitem__` across 32/64/128-bit
+    dtypes (`float32`, `int32`, `uint32`, `bool_`, `float64`, `complex64`, `int64`, `uint64`,
+    `complex128`) via `shaders/array/slice_set.slang` with self-aliasing safety.
+  - **Host-staged:** `>4D` ops, mixed advanced indexing, and sub-32-bit packed slice
+    `__setitem__`/`__getitem__` stage through host NumPy (`array.py`).
 - **General eigensolver & degenerate linalg paths:** `linalg.eig` / `linalg.eigvals` (batched
   non-symmetric), complex `pinv`, and rank-deficient orthonormal completion
   (`_complete_orthonormal_cols`) stage through host NumPy (`linalg.py`).

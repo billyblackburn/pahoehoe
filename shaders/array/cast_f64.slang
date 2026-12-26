@@ -62,3 +62,60 @@ void c64_to_c128(uint3 tid : SV_DispatchThreadID) {
     uint64_t im_bits = bit_cast<uint64_t>(double(v.y));
     Y.Store4(i * 16u, uint4(uint(re_bits), uint(re_bits >> 32u), uint(im_bits), uint(im_bits >> 32u)));
 }
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void f64_to_u32(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    double v = load_as_f64(X, i, 3u);
+    Y.Store(i * 4u, uint(v));
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void u32_to_f64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    uint u = X.Load(i * 4u);
+    store_from_f64(Y, i, double(u), 3u);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void f64_to_i64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    int64_t v = int64_t(load_as_f64(X, i, 3u));
+    uint64_t bits = uint64_t(v);
+    Y.Store2(i * 8u, uint2(uint(bits), uint(bits >> 32u)));
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void f64_to_u64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    uint64_t bits = uint64_t(load_as_f64(X, i, 3u));
+    Y.Store2(i * 8u, uint2(uint(bits), uint(bits >> 32u)));
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void i64_to_f64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    uint2 u = X.Load2(i * 8u);
+    int64_t v = int64_t(uint64_t(u.x) | (uint64_t(u.y) << 32u));
+    store_from_f64(Y, i, double(v), 3u);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void u64_to_f64(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    uint2 u = X.Load2(i * 8u);
+    uint64_t v = uint64_t(u.x) | (uint64_t(u.y) << 32u);
+    store_from_f64(Y, i, double(v), 3u);
+}

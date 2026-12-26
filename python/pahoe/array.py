@@ -68,6 +68,193 @@ def _require_float64(dev: Device, op: str = "float64/complex128") -> None:
         )
 
 
+def _has_int64(dev: Device) -> builtins.bool:
+    return bool(dev.info().has_int64)
+
+
+_INT_OP_CODES = {
+    int8: 0,
+    uint8: 1,
+    int16: 2,
+    uint16: 3,
+    uint32: 4,
+    int32: 5,
+    bool_: 6,
+    float32: 7,
+}
+_INT64_EXT_CODES = {**_INT_OP_CODES, int64: 8, uint64: 9}
+_INT_EPW = {int8: 4, uint8: 4, int16: 2, uint16: 2, uint32: 1, int32: 1, bool_: 1, float32: 1}
+_INT_UNARY_OPS = {
+    "unary_neg": 0,
+    "unary_abs": 1,
+    "unary_square": 2,
+    "unary_sign": 3,
+    "unary_sign_i32": 3,
+    "unary_bitwise_invert": 4,
+    "unary_logical_not": 5,
+    "unary_isnan": 6,
+    "unary_isinf": 7,
+    "unary_isfinite": 8,
+    "unary_signbit": 9,
+}
+_INT_SUPPORTED_BINARY_OPS = frozenset({
+    "add", "subtract", "multiply", "pow", "maximum", "minimum",
+    "equal", "less", "less_equal", "greater", "greater_equal", "not_equal",
+    "floor_divide", "remainder", "fmod",
+    "logical_and", "logical_or", "logical_xor",
+    "bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_left_shift", "bitwise_right_shift",
+})
+_INT_REDUCE_OPS = {"sum": 0, "prod": 1, "max": 2, "min": 3, "all": 4, "any": 5}
+_SLICE_SET_DTYPES = frozenset({float32, int32, uint32, bool_, float64, complex64, int64, uint64, complex128})
+
+
+def _is_int64_dtype(dt: np.dtype) -> builtins.bool:
+    return dt in (int64, uint64)
+
+
+def _is_sub32_int_dtype(dt: np.dtype) -> builtins.bool:
+    return dt in (int8, uint8, int16, uint16)
+
+
+def _can_gpu_int(dev: Device, dt: np.dtype) -> builtins.bool:
+    if dt in (int8, uint8, int16, uint16, uint32, int32):
+        return True
+    if dt in (int64, uint64):
+        return _has_int64(dev)
+    return False
+
+
+def _int_nwords(n: int, dt: np.dtype) -> int:
+    epw = _INT_EPW[dt]
+    return (n + epw - 1) // epw
+
+
+def _int_fill_word(value: object, dt: np.dtype) -> int:
+    raw = np.asarray(value, dtype=dt).reshape(1).tobytes()
+    if dt in (int8, uint8):
+        return raw[0] * 0x01010101
+    if dt in (int16, uint16):
+        h = int.from_bytes(raw[:2], byteorder="little")
+        return h | (h << 16)
+    return int.from_bytes(raw[:4], byteorder="little")
+
+
+def _i64_scalar_words(value: object, dt: np.dtype) -> Tuple[int, int]:
+    raw = np.asarray(value, dtype=dt).reshape(1).tobytes()
+    return (
+        int.from_bytes(raw[0:4], byteorder="little"),
+        int.from_bytes(raw[4:8], byteorder="little"),
+    )
+
+
+def _int_dispatch(
+    dev: Device,
+    entry: str,
+    buffers: Sequence[Buffer],
+    groups_x: int,
+    *,
+    p0: int = 0,
+    p1: int = 0,
+    p2: int = 0,
+    p3: int = 0,
+    dt_a: int = 0,
+    dt_b: int = 0,
+    s_bits: int = 0,
+    flags: int = 0,
+    v0: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    v1: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    v2: Tuple[int, int, int, int] = (0, 0, 0, 0),
+) -> None:
+    if groups_x <= 0:
+        return
+    num_bufs = 4 if entry == "int_where" else 3
+    kern = dev.cached_kernel("array/int_ops.slang", entry=entry, num_buffers=num_bufs, push_bytes=80)
+    push = struct.pack("<8I4I4I4I", p0, p1, p2, p3, dt_a, dt_b, s_bits, flags, *v0, *v1, *v2)
+    kern.dispatch(list(buffers), (groups_x, 1, 1), push=push)
+
+
+def _i64_dispatch(
+    dev: Device,
+    entry: str,
+    buffers: Sequence[Buffer],
+    groups_x: int,
+    *,
+    p0: int = 0,
+    p1: int = 0,
+    p2: int = 0,
+    p3: int = 0,
+    dt: int = 0,
+    flags: int = 0,
+    s_lo: int = 0,
+    s_hi: int = 0,
+    v0: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    v1: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    v2: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    v3: Tuple[int, int, int, int] = (0, 0, 0, 0),
+) -> None:
+    if groups_x <= 0:
+        return
+    num_bufs = 4 if entry == "i64_where" else 3
+    kern = dev.cached_kernel("array/int64_ops.slang", entry=entry, num_buffers=num_bufs, push_bytes=96)
+    push = struct.pack("<8I4I4I4I4i", p0, p1, p2, p3, dt, flags, s_lo, s_hi, *v0, *v1, *v2, *v3)
+    kern.dispatch(list(buffers), (groups_x, 1, 1), push=push)
+
+
+def _int_reduce_step(x: "Array", op_name: str, axis: Optional[int], keepdims: bool, out_dtype: np.dtype) -> "Array":
+    outer_d, reduce_len, inner_d, out_shape = _reduction_geometry(x, axis, keepdims)
+    dev = x.device
+    total_out = outer_d * inner_d
+    if total_out == 0:
+        return Array(_alloc_out(dev, out_shape, out_dtype), out_shape, dtype=out_dtype)
+    if reduce_len == 0:
+        return _reduce_empty(op_name, out_shape, out_dtype, dev)
+    op_code = _INT_REDUCE_OPS[op_name]
+    if _is_int64_dtype(x.dtype):
+        out_buf = _alloc_out(dev, out_shape, out_dtype)
+        _i64_dispatch(
+            dev,
+            "i64_reduce",
+            [x.buffer, x.buffer, out_buf],
+            total_out,
+            p0=outer_d,
+            p1=reduce_len,
+            p2=inner_d,
+            p3=op_code,
+            dt=0 if x.dtype == int64 else 1,
+        )
+        return Array(out_buf, out_shape, dtype=out_dtype)
+    # Sub-32-bit outputs (min/max or explicit dtype=int8/uint8/int16/uint16 on sum/prod)
+    # reduce into 32-bit slots first so parallel workgroups never race on packed words.
+    if op_name not in ("all", "any") and _is_sub32_int_dtype(out_dtype):
+        tmp_dt = int32 if _is_signed_int_dtype(out_dtype) else uint32
+        tmp_buf = _alloc_out(dev, out_shape, tmp_dt)
+        _int_dispatch(
+            dev,
+            "int_reduce",
+            [x.buffer, x.buffer, tmp_buf],
+            total_out,
+            p0=outer_d,
+            p1=reduce_len,
+            p2=inner_d,
+            p3=op_code,
+            dt_a=_INT_OP_CODES[x.dtype],
+        )
+        return _cast(Array(tmp_buf, out_shape, dtype=tmp_dt), out_dtype)
+    out_buf = _alloc_out(dev, out_shape, out_dtype)
+    _int_dispatch(
+        dev,
+        "int_reduce",
+        [x.buffer, x.buffer, out_buf],
+        total_out,
+        p0=outer_d,
+        p1=reduce_len,
+        p2=inner_d,
+        p3=op_code,
+        dt_a=_INT_OP_CODES[x.dtype],
+    )
+    return Array(out_buf, out_shape, dtype=out_dtype)
+
+
 def _is_complex_dtype(dt: np.dtype) -> builtins.bool:
     return dt in (complex64, complex128)
 
@@ -132,6 +319,11 @@ def _copy_buffer_gpu(dev: Device, src_buf: Buffer, dst_buf: Buffer, n: int, dtyp
         _require_float64(dev, "complex128 copy")
         kern = dev.cached_kernel("fft/fft_f64.slang", entry="c128_copy", num_buffers=3, push_bytes=64)
         kern.dispatch([src_buf, src_buf, dst_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<8I2d4i", n, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0, 0, 0, 0))
+    elif _is_int64_dtype(dtype) and _has_int64(dev):
+        _i64_dispatch(dev, "i64_copy", [src_buf, src_buf, dst_buf], (n + 511) // 512, p0=n)
+    elif dtype in (int8, uint8, int16, uint16, uint32):
+        nwords = _int_nwords(n, dtype)
+        _int_dispatch(dev, "int_copy", [src_buf, src_buf, dst_buf], (nwords + 1023) // 1024, p0=nwords)
     else:
         kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_copy", num_buffers=2, push_bytes=80)
         push = struct.pack("<4I4i12I", n, 0, 0, 0, 0, 0, 0, 0, *([0] * 12))
@@ -152,7 +344,7 @@ def _write_into(dst: "Array", src: "Array", *, casting: str = "same_kind") -> "A
         src = _cast(src, dst.dtype)
     if dst.size == 0 or src.buffer is dst.buffer:
         return dst
-    if _is_host_int_dtype(dst.dtype):
+    if _is_host_int_dtype(dst.dtype) and not _can_gpu_int(dst.device, dst.dtype):
         dst.buffer.upload(
             src.to_numpy().astype(_storage_dtype(dst.dtype), copy=False).reshape(_pad_buffer_shape(dst.shape))
         )
@@ -459,6 +651,83 @@ def _cast(x: "Array", dtype: object) -> "Array":
     dev = x.device
     n = x.size
     if _is_host_int_dtype(x.dtype) or _is_host_int_dtype(target):
+        # Native GPU casts across {int8, uint8, int16, uint16, uint32, int32, bool_, float32}
+        # and capability-gated {int64, uint64, float64} (fallback to NumPy for complex or missing int64).
+        if (
+            not _is_complex_dtype(x.dtype)
+            and not _is_complex_dtype(target)
+            and (not _is_host_int_dtype(x.dtype) or _can_gpu_int(dev, x.dtype))
+            and (not _is_host_int_dtype(target) or _can_gpu_int(dev, target))
+        ):
+            if x.dtype == float64:
+                _require_float64(dev, f"cast from float64 to {target}")
+                if target == int64:
+                    out_buf = _alloc_out(dev, x.shape, target)
+                    if n > 0:
+                        kern = dev.cached_kernel("array/cast_f64.slang", entry="f64_to_i64", num_buffers=2, push_bytes=16)
+                        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+                    return Array(out_buf, x.shape, dtype=target)
+                if target == uint64:
+                    out_buf = _alloc_out(dev, x.shape, target)
+                    if n > 0:
+                        kern = dev.cached_kernel("array/cast_f64.slang", entry="f64_to_u64", num_buffers=2, push_bytes=16)
+                        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+                    return Array(out_buf, x.shape, dtype=target)
+                if target == uint32:
+                    out_buf = _alloc_out(dev, x.shape, target)
+                    if n > 0:
+                        kern = dev.cached_kernel("array/cast_f64.slang", entry="f64_to_u32", num_buffers=2, push_bytes=16)
+                        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+                    return Array(out_buf, x.shape, dtype=target)
+                return _cast(_cast(x, int32), target)
+            if target == float64:
+                _require_float64(dev, f"cast from {x.dtype} to float64")
+                if x.dtype == int64:
+                    out_buf = _alloc_out(dev, x.shape, target)
+                    if n > 0:
+                        kern = dev.cached_kernel("array/cast_f64.slang", entry="i64_to_f64", num_buffers=2, push_bytes=16)
+                        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+                    return Array(out_buf, x.shape, dtype=target)
+                if x.dtype == uint64:
+                    out_buf = _alloc_out(dev, x.shape, target)
+                    if n > 0:
+                        kern = dev.cached_kernel("array/cast_f64.slang", entry="u64_to_f64", num_buffers=2, push_bytes=16)
+                        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+                    return Array(out_buf, x.shape, dtype=target)
+                if x.dtype == uint32:
+                    out_buf = _alloc_out(dev, x.shape, target)
+                    if n > 0:
+                        kern = dev.cached_kernel("array/cast_f64.slang", entry="u32_to_f64", num_buffers=2, push_bytes=16)
+                        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=struct.pack("<4I", n, 0, 0, 0))
+                    return Array(out_buf, x.shape, dtype=target)
+                return _cast(_cast(x, int32), float64)
+            if _is_int64_dtype(x.dtype) or _is_int64_dtype(target):
+                out_buf = _alloc_out(dev, x.shape, target)
+                if n > 0:
+                    out_words = _int_nwords(n, target) if target in _INT_EPW else n
+                    _i64_dispatch(
+                        dev,
+                        "i64_cast",
+                        [x.buffer, x.buffer, out_buf],
+                        (out_words + 255) // 256,
+                        p0=n,
+                        p1=_INT64_EXT_CODES[x.dtype],
+                        p2=_INT64_EXT_CODES[target],
+                    )
+                return Array(out_buf, x.shape, dtype=target)
+            out_buf = _alloc_out(dev, x.shape, target)
+            if n > 0:
+                out_words = _int_nwords(n, target)
+                _int_dispatch(
+                    dev,
+                    "int_cast",
+                    [x.buffer, x.buffer, out_buf],
+                    (out_words + 255) // 256,
+                    p0=n,
+                    dt_a=_INT_OP_CODES[x.dtype],
+                    dt_b=_INT_OP_CODES[target],
+                )
+            return Array(out_buf, x.shape, dtype=target)
         res_np = x.to_numpy().astype(target, copy=False)
         return asarray(res_np, dtype=target, device=dev)
     if _is_64bit_dtype(target):
@@ -1085,7 +1354,7 @@ def copy(x: Array) -> Array:
     """Return a deep GPU copy of ``x``."""
     x = _as_gpu(x)
     dev = x.device
-    if _is_host_int_dtype(x.dtype):
+    if _is_host_int_dtype(x.dtype) and not _can_gpu_int(dev, x.dtype):
         return asarray(x.to_numpy().copy(), dtype=x.dtype, device=dev)
     n = x.size
     out_buf = _alloc_out(dev, x.shape, x.dtype)
@@ -1116,6 +1385,17 @@ def full(
     n = _prod(shp)
     sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(np.asarray(fill_value))
     if _is_host_int_dtype(sem):
+        if _can_gpu_int(dev, sem):
+            out_buf = _alloc_out(dev, shp, sem)
+            if n > 0:
+                if _is_int64_dtype(sem):
+                    s_lo, s_hi = _i64_scalar_words(fill_value, sem)
+                    _i64_dispatch(dev, "i64_fill", [out_buf, out_buf, out_buf], (n + 511) // 512, p0=n, s_lo=s_lo, s_hi=s_hi)
+                else:
+                    nwords = _int_nwords(n, sem)
+                    pat = _int_fill_word(fill_value, sem)
+                    _int_dispatch(dev, "int_fill", [out_buf, out_buf, out_buf], (nwords + 1023) // 1024, p0=nwords, p1=pat)
+            return Array(out_buf, shp, dtype=sem)
         return asarray(np.full(shp, fill_value, dtype=sem), dtype=sem, device=dev)
     if sem == float64:
         _require_float64(dev, str(sem))
@@ -1502,13 +1782,20 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
             return asarray(res, dtype=x.dtype, device=x.device)
         raise NotImplementedError(f"Unary op {entry!r} is not implemented for {x.dtype}")
     if _is_host_int_dtype(x.dtype):
-        if entry in ("unary_neg", "unary_abs", "unary_square", "unary_sign"):
-            fn = _NP_UNARY_COMPLEX_FUNCS[entry]
-            res_np = fn(x.to_numpy())
-            return _array_from_numpy(res_np, x.dtype, x.device)
-        if entry == "unary_relu":
-            return maximum(x, 0)
-        x = _cast(x, float32)
+        if _can_gpu_int(x.device, x.dtype):
+            if entry in _INT_UNARY_OPS:
+                return _typed_unary(x, entry, x.dtype)
+            if entry == "unary_relu":
+                return maximum(x, 0)
+            x = _cast(x, float32)
+        else:
+            if entry in ("unary_neg", "unary_abs", "unary_square", "unary_sign"):
+                fn = _NP_UNARY_COMPLEX_FUNCS[entry]
+                res_np = fn(x.to_numpy())
+                return _array_from_numpy(res_np, x.dtype, x.device)
+            if entry == "unary_relu":
+                return maximum(x, 0)
+            x = _cast(x, float32)
     if x.dtype == float64:
         _require_float64(x.device, f"float64 unary {entry!r}")
         op = _F64_UNARY_OPS.get(entry)
@@ -1554,6 +1841,42 @@ def _typed_unary(
 ) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        if _can_gpu_int(x.device, x.dtype):
+            if entry == "unary_nan_to_num":
+                return copy(x)
+            uop = _INT_UNARY_OPS.get(entry)
+            if uop is None:
+                raise NotImplementedError(f"Unary op {entry!r} is not implemented for dtype {x.dtype}")
+            dev = x.device
+            n = x.size
+            out_buf = _alloc_out(dev, x.shape, out_dtype)
+            if n > 0:
+                is_bool_out = 1 if out_dtype == bool_ else 0
+                if _is_int64_dtype(x.dtype):
+                    groups = (n + 255) // 256 if is_bool_out else (n + 511) // 512
+                    _i64_dispatch(
+                        dev,
+                        "i64_unary",
+                        [x.buffer, x.buffer, out_buf],
+                        groups,
+                        p0=n,
+                        p1=uop,
+                        dt=0 if x.dtype == int64 else 1,
+                        flags=is_bool_out,
+                    )
+                else:
+                    nwords = n if is_bool_out else _int_nwords(n, x.dtype)
+                    _int_dispatch(
+                        dev,
+                        "int_unary",
+                        [x.buffer, x.buffer, out_buf],
+                        (nwords + 255) // 256,
+                        p0=n,
+                        p1=uop,
+                        p3=_INT_OP_CODES[x.dtype],
+                        flags=is_bool_out,
+                    )
+            return Array(out_buf, x.shape, dtype=out_dtype)
         arr = x.to_numpy()
         if entry in ("unary_isnan", "unary_isinf"):
             res = np.zeros(arr.shape, dtype=np.bool_)
@@ -1984,13 +2307,24 @@ def _binary(a, b, op_name: str) -> Array:
     if isinstance(b, Array):
         shapes.append(b.shape)
     op_ndim = len(_broadcast_shapes(*shapes)) if len(shapes) == 2 else (len(shapes[0]) if shapes else 0)
+    dev_peer = _peer_device(a, b)
+    has_host_int = builtins.any(_is_host_int_dtype(d) for d in (dt_a, dt_b, common, out_sem))
+    can_gpu_host_int = (
+        has_host_int
+        and op_ndim <= 4
+        and op_name in (_INT_SUPPORTED_BINARY_OPS if common in _ALL_INT_DTYPES else _NP_BINARY_FUNCS)
+        and (not _is_host_int_dtype(dt_a) or _can_gpu_int(dev_peer, dt_a))
+        and (not _is_host_int_dtype(dt_b) or _can_gpu_int(dev_peer, dt_b))
+        and (not _is_host_int_dtype(common) or _can_gpu_int(dev_peer, common))
+        and (not _is_host_int_dtype(out_sem) or _can_gpu_int(dev_peer, out_sem))
+    )
     use_host_fallback = (
         op_ndim > 4
         or (op_name == "pow" and common in (complex64, complex128))
-        or builtins.any(_is_host_int_dtype(d) for d in (dt_a, dt_b, common, out_sem))
+        or (has_host_int and not can_gpu_host_int)
     )
     if use_host_fallback:
-        dev = _peer_device(a, b)
+        dev = dev_peer
 
         def _to_np(v: Any) -> Any:
             if isinstance(v, Array):
@@ -2003,6 +2337,97 @@ def _binary(a, b, op_name: str) -> Array:
         with np.errstate(all="ignore"):
             res = _NP_BINARY_FUNCS[op_name](av, bv)
         return asarray(np.asarray(res), dtype=out_sem, device=dev)
+
+    if can_gpu_host_int and common in _ALL_INT_DTYPES:
+        dev = dev_peer
+        is_bool_out = 1 if out_sem == bool_ else 0
+        if a_scalar or b_scalar:
+            arr = _cast(b if a_scalar else a, common)
+            raw_s = a if a_scalar else b
+            smode = 2 if a_scalar else 1
+            n = arr.size
+            out_buf = _alloc_out(dev, arr.shape, out_sem)
+            if n > 0:
+                if _is_int64_dtype(common):
+                    s_lo, s_hi = _i64_scalar_words(raw_s, common)
+                    groups = (n + 255) // 256 if is_bool_out else (n + 511) // 512
+                    _i64_dispatch(
+                        dev,
+                        "i64_binary",
+                        [arr.buffer, arr.buffer, out_buf],
+                        groups,
+                        p0=n,
+                        p1=op_code,
+                        p2=0,
+                        p3=smode,
+                        dt=0 if common == int64 else 1,
+                        flags=is_bool_out,
+                        s_lo=s_lo,
+                        s_hi=s_hi,
+                    )
+                else:
+                    s_bits = int.from_bytes(np.asarray(raw_s, dtype=common).reshape(1).tobytes()[:4].ljust(4, b"\0"), "little")
+                    nwords = n if is_bool_out else _int_nwords(n, common)
+                    _int_dispatch(
+                        dev,
+                        "int_binary",
+                        [arr.buffer, arr.buffer, out_buf],
+                        (nwords + 255) // 256,
+                        p0=n,
+                        p1=op_code,
+                        p2=0,
+                        p3=smode,
+                        dt_a=_INT_OP_CODES[common],
+                        s_bits=s_bits,
+                        flags=is_bool_out,
+                    )
+            return Array(out_buf, arr.shape, dtype=out_sem)
+        aa = _cast(a, common)
+        bb = _cast(b, common)
+        out_shape = _broadcast_shapes(aa.shape, bb.shape)
+        n = _prod(out_shape)
+        out_buf = _alloc_out(dev, out_shape, out_sem)
+        if n > 0:
+            same_shape = aa.shape == bb.shape
+            ndim_flag = 0 if same_shape else len(out_shape)
+            oshp4 = (0, 0, 0, 0) if same_shape else _pad4(out_shape, pad=1)
+            astr4 = (0, 0, 0, 0) if same_shape else _broadcast_strides(aa.shape, out_shape)
+            bstr4 = (0, 0, 0, 0) if same_shape else _broadcast_strides(bb.shape, out_shape)
+            if _is_int64_dtype(common):
+                groups = (n + 511) // 512 if (not is_bool_out and ndim_flag == 0) else (n + 255) // 256
+                _i64_dispatch(
+                    dev,
+                    "i64_binary",
+                    [aa.buffer, bb.buffer, out_buf],
+                    groups,
+                    p0=n,
+                    p1=op_code,
+                    p2=ndim_flag,
+                    p3=0,
+                    dt=0 if common == int64 else 1,
+                    flags=is_bool_out,
+                    v0=oshp4,
+                    v1=astr4,
+                    v2=bstr4,
+                )
+            else:
+                nwords = n if is_bool_out else _int_nwords(n, common)
+                _int_dispatch(
+                    dev,
+                    "int_binary",
+                    [aa.buffer, bb.buffer, out_buf],
+                    (nwords + 255) // 256,
+                    p0=n,
+                    p1=op_code,
+                    p2=ndim_flag,
+                    p3=0,
+                    dt_a=_INT_OP_CODES[common],
+                    flags=is_bool_out,
+                    v0=oshp4,
+                    v1=astr4,
+                    v2=bstr4,
+                )
+        return Array(out_buf, out_shape, dtype=out_sem)
 
     if common == complex64:
         c64_ops = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3, "equal": 4, "not_equal": 5}
@@ -2264,7 +2689,7 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
     ax = tuple(_normalize_axis(int(a), x.ndim) for a in axes)
     if len(ax) != x.ndim or len(set(ax)) != x.ndim:
         raise ValueError(f"Invalid permutation {axes} for {x.ndim}D array")
-    if x.ndim > 4 or _is_host_int_dtype(x.dtype):
+    if x.ndim > 4 or (_is_host_int_dtype(x.dtype) and not _can_gpu_int(x.device, x.dtype)):
         return _array_from_numpy(np.transpose(x.to_numpy(), ax), x.dtype, x.device)
     in_strides = _row_major_strides(x.shape)
     out_shape = tuple(x.shape[a] for a in ax)
@@ -2274,6 +2699,20 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
     n = x.size
     oshp4 = _pad4(out_shape, pad=1)
     istr4 = _pad4(perm_strides, pad=0)
+    if _is_int64_dtype(x.dtype):
+        out_buf = _alloc_out(dev, out_shape, x.dtype)
+        if n > 0:
+            _i64_dispatch(dev, "i64_transpose_nd", [x.buffer, x.buffer, out_buf], (n + 255) // 256, p0=n, v0=oshp4, v1=istr4)
+        return Array(out_buf, out_shape, dtype=x.dtype)
+    if _is_sub32_int_dtype(x.dtype):
+        out_buf = _alloc_out(dev, out_shape, x.dtype)
+        if n > 0:
+            nwords = _int_nwords(n, x.dtype)
+            _int_dispatch(
+                dev, "int_transpose_nd", [x.buffer, x.buffer, out_buf], (nwords + 255) // 256,
+                p0=n, dt_a=_INT_OP_CODES[x.dtype], v0=oshp4, v1=istr4,
+            )
+        return Array(out_buf, out_shape, dtype=x.dtype)
     if x.dtype == complex64:
         out_buf = _alloc_out(dev, out_shape, complex64)
         _c64_dispatch(dev, "c64_transpose_nd", x.buffer, x.buffer, out_buf, n, v0=oshp4, v1=istr4)
@@ -2355,13 +2794,31 @@ def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
     for src_d, dst_d in zip(pad, target):
         if src_d != dst_d and src_d != 1:
             raise ValueError(f"Cannot broadcast shape {x.shape} to {target}")
-    if len(target) > 4 or x.ndim > 4 or _is_host_int_dtype(x.dtype):
+    if len(target) > 4 or x.ndim > 4 or (_is_host_int_dtype(x.dtype) and not _can_gpu_int(x.device, x.dtype)):
         out_np = np.array(np.broadcast_to(x.to_numpy(), target), copy=True, dtype=x.dtype)
         return _array_from_numpy(out_np, x.dtype, x.device)
     if x.shape == target:
         return copy(x)
     dev = x.device
     n = _prod(target)
+    if _is_int64_dtype(x.dtype):
+        out_buf = _alloc_out(dev, target, x.dtype)
+        if n > 0:
+            oshp4 = _pad4(target, pad=1)
+            istr4 = _broadcast_strides(x.shape, target)
+            _i64_dispatch(dev, "i64_transpose_nd", [x.buffer, x.buffer, out_buf], (n + 255) // 256, p0=n, v0=oshp4, v1=istr4)
+        return Array(out_buf, target, dtype=x.dtype)
+    if _is_sub32_int_dtype(x.dtype):
+        out_buf = _alloc_out(dev, target, x.dtype)
+        if n > 0:
+            oshp4 = _pad4(target, pad=1)
+            istr4 = _broadcast_strides(x.shape, target)
+            nwords = _int_nwords(n, x.dtype)
+            _int_dispatch(
+                dev, "int_transpose_nd", [x.buffer, x.buffer, out_buf], (nwords + 255) // 256,
+                p0=n, dt_a=_INT_OP_CODES[x.dtype], v0=oshp4, v1=istr4,
+            )
+        return Array(out_buf, target, dtype=x.dtype)
     if x.dtype == complex64:
         out_buf = _alloc_out(dev, target, complex64)
         if n > 0:
@@ -3130,6 +3587,8 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
         x = _cast(x, requested_dtype)
     if _is_host_int_dtype(x.dtype):
         out_dt = requested_dtype if requested_dtype is not None else _accum_dtype(x.dtype, None)
+        if _can_gpu_int(x.device, x.dtype) and _can_gpu_int(x.device, out_dt):
+            return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _int_reduce_step(a, "sum", ax, kd, out_dt))
         res = np.sum(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=out_dt)
         return _array_from_numpy(res, out_dt, x.device)
     if x.dtype == complex64:
@@ -3168,6 +3627,8 @@ def prod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
         x = _cast(x, requested_dtype)
     if _is_host_int_dtype(x.dtype):
         out_dt = requested_dtype if requested_dtype is not None else _accum_dtype(x.dtype, None)
+        if _can_gpu_int(x.device, x.dtype) and _can_gpu_int(x.device, out_dt):
+            return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _int_reduce_step(a, "prod", ax, kd, out_dt))
         res = np.prod(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=out_dt)
         return _array_from_numpy(res, out_dt, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
@@ -3180,6 +3641,8 @@ def prod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
 def all(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        if _can_gpu_int(x.device, x.dtype):
+            return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _int_reduce_step(a, "all", ax, kd, bool_))
         res = np.all(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, bool_, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
@@ -3192,6 +3655,8 @@ def all(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 def any(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        if _can_gpu_int(x.device, x.dtype):
+            return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _int_reduce_step(a, "any", ax, kd, bool_))
         res = np.any(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, bool_, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
@@ -3242,6 +3707,8 @@ def mean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
 def max(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        if _can_gpu_int(x.device, x.dtype):
+            return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _int_reduce_step(a, "max", ax, kd, x.dtype))
         return _array_from_numpy(np.max(x.to_numpy(), axis=axis, keepdims=keepdims), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
@@ -3255,6 +3722,8 @@ def max(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 def min(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        if _can_gpu_int(x.device, x.dtype):
+            return _apply_multi_axis(x, axis, keepdims, lambda a, ax, kd: _int_reduce_step(a, "min", ax, kd, x.dtype))
         return _array_from_numpy(np.min(x.to_numpy(), axis=axis, keepdims=keepdims), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
@@ -3400,6 +3869,31 @@ def where(condition, x, y) -> Array:
     out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
     n = _prod(out_shape)
     if _is_host_int_dtype(result_dtype) or _is_host_int_dtype(c_arr.dtype):
+        if (
+            len(out_shape) <= 4
+            and result_dtype in _ALL_INT_DTYPES
+            and _can_gpu_int(dev, result_dtype)
+            and (not _is_host_int_dtype(c_arr.dtype) or _can_gpu_int(dev, c_arr.dtype))
+        ):
+            if c_arr.dtype != bool_:
+                c_arr = _cast(c_arr, bool_)
+            c_b = broadcast_to(c_arr, out_shape) if c_arr.shape != out_shape else c_arr
+            x_b = broadcast_to(x_arr, out_shape) if x_arr.shape != out_shape else x_arr
+            y_b = broadcast_to(y_arr, out_shape) if y_arr.shape != out_shape else y_arr
+            out_buf = _alloc_out(dev, out_shape, result_dtype)
+            if n > 0:
+                if _is_int64_dtype(result_dtype):
+                    _i64_dispatch(
+                        dev, "i64_where", [x_b.buffer, y_b.buffer, out_buf, c_b.buffer],
+                        (n + 255) // 256, p0=n,
+                    )
+                else:
+                    nwords = _int_nwords(n, result_dtype)
+                    _int_dispatch(
+                        dev, "int_where", [x_b.buffer, y_b.buffer, out_buf, c_b.buffer],
+                        (nwords + 255) // 256, p0=n, dt_a=_INT_OP_CODES[result_dtype],
+                    )
+            return Array(out_buf, out_shape, dtype=result_dtype)
         res = np.where(
             c_arr.to_numpy().astype(np.bool_, copy=False),
             x_arr.to_numpy(),
@@ -4103,7 +4597,14 @@ def _bool_getitem(x: Array, mask: Array) -> Array:
 
 def _setitem_array(x: Array, key: Any, value: Any) -> None:
     dev = x.device
-    if _is_host_int_dtype(x.dtype):
+    def _is_basic_key(k: Any) -> builtins.bool:
+        if isinstance(k, tuple):
+            return builtins.all(_is_basic_key(item) for item in k)
+        return k is Ellipsis or k is None or isinstance(k, (int, np.integer, slice))
+
+    if _is_host_int_dtype(x.dtype) and not (
+        _is_basic_key(key) and x.ndim <= 4 and x.dtype in _SLICE_SET_DTYPES and (not _is_int64_dtype(x.dtype) or _has_int64(dev))
+    ):
         arr_np = x.to_numpy()
         key_np = _to_numpy_index_key(key)
         val_np = value.to_numpy() if isinstance(value, Array) else value
@@ -4188,14 +4689,155 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         put(x, key, value, mode="raise")
         return
 
-    # Basic indexing assignment (ints, slices, Ellipsis, newaxis, tuples): stage through
-    # host NumPy for exact NumPy-compatible shape/broadcast/casting semantics.
-    def _is_basic_key(k: Any) -> builtins.bool:
-        if isinstance(k, tuple):
-            return builtins.all(_is_basic_key(item) for item in k)
-        return k is Ellipsis or k is None or isinstance(k, (int, np.integer, slice))
-
+    # Basic indexing assignment (ints, slices, Ellipsis, newaxis, tuples): GPU for 32/64/128-bit
+    # dtypes up to 4D; host NumPy fallback for >4D, sub-32-bit packed ints, or missing shaderInt64.
     if _is_basic_key(key):
+        if x.ndim <= 4 and x.dtype in _SLICE_SET_DTYPES and (not _is_int64_dtype(x.dtype) or _has_int64(dev)):
+            norm_key = key if isinstance(key, tuple) else (key,)
+            n_non_new = builtins.sum(1 for k in norm_key if k is not None and k is not Ellipsis)
+            ellipsis_positions = [i for i, k in enumerate(norm_key) if k is Ellipsis]
+            if len(ellipsis_positions) > 1:
+                raise IndexError("an index can only have a single ellipsis ('...')")
+            if ellipsis_positions:
+                idx = ellipsis_positions[0]
+                n_fill = builtins.max(0, x.ndim - n_non_new)
+                norm_key = norm_key[:idx] + (slice(None),) * n_fill + norm_key[idx + 1 :]
+            real_keys = [k for k in norm_key if k is not None]
+            if len(real_keys) > x.ndim:
+                raise IndexError(f"too many indices for {x.ndim}D array")
+            norm_key = norm_key + (slice(None),) * (x.ndim - len(real_keys))
+
+            dst_strides = _row_major_strides(x.shape)
+            starts, steps, slice_shape, target_shape = [], [], [], []
+            is_axis_kept: list[builtins.bool] = []
+            target_is_new: list[builtins.bool] = []
+            dim_idx = 0
+            for k in norm_key:
+                if k is None:
+                    target_shape.append(1)
+                    target_is_new.append(True)
+                    continue
+                dim = x.shape[dim_idx]
+                dim_idx += 1
+                if isinstance(k, (int, np.integer)):
+                    ik = int(k)
+                    if ik < 0:
+                        ik += dim
+                    if ik < 0 or ik >= dim:
+                        raise IndexError(f"index {k} is out of bounds for axis with size {dim}")
+                    starts.append(ik)
+                    steps.append(1)
+                    slice_shape.append(1)
+                    is_axis_kept.append(False)
+                elif isinstance(k, slice):
+                    st, sp, step = k.indices(dim)
+                    if step == 0:
+                        raise ValueError("slice step cannot be zero")
+                    if step > 0:
+                        length = builtins.max(0, (sp - st + step - 1) // step)
+                    else:
+                        length = builtins.max(0, (st - sp - step - 1) // (-step))
+                    starts.append(st)
+                    steps.append(step)
+                    slice_shape.append(length)
+                    target_shape.append(length)
+                    is_axis_kept.append(True)
+                    target_is_new.append(False)
+                else:
+                    raise TypeError(f"Unsupported index type: {type(k).__name__}")
+
+            target_shape_t = tuple(target_shape)
+            if isinstance(value, Array):
+                if value.device is not dev:
+                    raise ValueError("assigned array must reside on the same Device as the target array")
+                val = value
+                if val.dtype != x.dtype:
+                    val = _cast(val, x.dtype)
+                elif val.buffer is x.buffer:
+                    # Copy RHS before in-place write to avoid self-aliasing hazards (e.g. x[1:] = x[:-1]).
+                    tmp_buf = _alloc_out(dev, val.shape, val.dtype)
+                    _copy_buffer_gpu(dev, val.buffer, tmp_buf, val.size, val.dtype)
+                    val = Array(tmp_buf, val.shape, dtype=val.dtype)
+            elif np.isscalar(value):
+                val = full((), value, dtype=x.dtype, device=dev)
+            else:
+                val = asarray(np.asarray(value), dtype=x.dtype, device=dev)
+
+            bshape = _broadcast_shapes(val.shape, target_shape_t)
+            if bshape != target_shape_t:
+                raise ValueError(f"could not broadcast input array from shape {val.shape} into shape {target_shape_t}")
+            n = _prod(target_shape_t)
+            if n == 0:
+                return
+
+            # Map broadcast strides of `val` (against target_shape_t) onto x's slice_shape axes.
+            val_pad = (1,) * (len(target_shape_t) - val.ndim) + val.shape
+            val_raw_str = _row_major_strides(val.shape)
+            val_pad_str = (0,) * (len(target_shape_t) - val.ndim) + val_raw_str
+            kept_vstr = [
+                0 if d == 1 else st
+                for d, st, is_new in zip(val_pad, val_pad_str, target_is_new)
+                if not is_new
+            ]
+            vstr_list = []
+            ki = 0
+            for kept in is_axis_kept:
+                if kept:
+                    vstr_list.append(kept_vstr[ki])
+                    ki += 1
+                else:
+                    vstr_list.append(0)
+
+            oshp4 = _pad4(slice_shape, pad=1)
+            dstr4 = _pad4(dst_strides, pad=0)
+            st4 = _pad4(starts, pad=0)
+            step4 = _pad4(steps, pad=1)
+            vstr4 = _pad4(vstr_list, pad=0)
+
+            src_scalar = 1 if (val.size == 1) else 0
+            # Contiguous fast path when target elements form one contiguous run in `x`
+            # and `val` is either scalar or contiguous in matching order.
+            is_contig = True
+            active_dims = [d for d in range(x.ndim) if slice_shape[d] > 1]
+            if active_dims:
+                first_act = active_dims[0]
+                last_act = active_dims[-1]
+                for d in active_dims:
+                    if steps[d] != 1:
+                        is_contig = False
+                        break
+                if is_contig:
+                    for d in range(first_act + 1, x.ndim):
+                        if slice_shape[d] != x.shape[d]:
+                            is_contig = False
+                            break
+                if is_contig and not src_scalar:
+                    expected_vs = 1
+                    for d in range(last_act, first_act - 1, -1):
+                        if slice_shape[d] > 1:
+                            if vstr_list[d] != expected_vs:
+                                is_contig = False
+                                break
+                            expected_vs *= slice_shape[d]
+            dst_base = builtins.sum(st * sd for st, sd in zip(starts, dst_strides))
+            contig_flag = 1 if is_contig else 0
+            if x.dtype in (float32, int32, uint32, bool_):
+                entry = "slice_set_32"
+                groups = (n + 1023) // 1024 if contig_flag else (n + 255) // 256
+            elif x.dtype in (float64, complex64, int64, uint64):
+                entry = "slice_set_64"
+                groups = (n + 511) // 512 if contig_flag else (n + 255) // 256
+            else:
+                entry = "slice_set_128"
+                groups = (n + 255) // 256
+            kern = dev.cached_kernel("array/slice_set.slang", entry=entry, num_buffers=2, push_bytes=96)
+            push = struct.pack(
+                "<4I4I4I4i4i4I",
+                n, contig_flag, dst_base, src_scalar,
+                *oshp4, *dstr4, *st4, *step4, *vstr4,
+            )
+            kern.dispatch([val.buffer, x.buffer], (groups, 1, 1), push=push)
+            return
         arr_np = x.to_numpy()
         val_np = value.to_numpy() if isinstance(value, Array) else value
         arr_np[key] = val_np
@@ -4243,7 +4885,14 @@ def _validate_advanced_index(key: Any) -> None:
 
 
 def _slice_array(x: Array, key) -> Array:
-    if _is_host_int_dtype(x.dtype):
+    def _is_basic_slice_key(k: Any) -> builtins.bool:
+        if isinstance(k, tuple):
+            return builtins.all(_is_basic_slice_key(item) for item in k)
+        return k is Ellipsis or k is None or isinstance(k, (int, np.integer, slice))
+
+    if _is_host_int_dtype(x.dtype) and not (
+        _is_basic_slice_key(key) and x.ndim <= 4 and x.dtype in (uint32, int64, uint64) and _can_gpu_int(x.device, x.dtype)
+    ):
         res_np = np.asarray(x.to_numpy()[_to_numpy_index_key(key)])
         return asarray(res_np, dtype=x.dtype, device=x.device)
     if isinstance(key, tuple) and _contains_advanced_index(key):
@@ -4348,6 +4997,11 @@ def _slice_array(x: Array, key) -> Array:
             kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_slice_4d", num_buffers=4, push_bytes=80)
             push = struct.pack("<4I4I4I4I4i", n, 0, 0, 0, *oshp4, *istr4, *st4, *step4)
             kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+        elif _is_int64_dtype(x.dtype):
+            _i64_dispatch(
+                dev, "i64_slice_4d", [x.buffer, x.buffer, out_buf], (n + 255) // 256,
+                p0=n, v0=oshp4, v1=istr4, v2=tuple(int(s) & 0xFFFFFFFF for s in step4), v3=st4,
+            )
         elif _is_64bit_dtype(x.dtype):
             raise NotImplementedError(f"slicing is not implemented for dtype {x.dtype}")
         else:
