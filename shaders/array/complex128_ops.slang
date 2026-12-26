@@ -75,3 +75,32 @@ void c128_binary(uint3 tid : SV_DispatchThreadID) {
     else r = cdiv64(a, b);
     Y[i] = r;
 }
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c128_neg(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) Y[i] = -A[i];
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c128_square(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) {
+        double2 v = A[i];
+        Y[i] = cmul64(v, v);
+    }
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c128_recip(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) {
+        double2 v = A[i];
+        if (v.x == 0.0lf && v.y == 0.0lf) {
+            double qnan = asdouble(0u, 0x7FF80000u);
+            Y[i] = double2(qnan, qnan);
+            return;
+        }
+        Y[i] = cdiv64(double2(1.0lf, 0.0lf), v);
+    }
+}

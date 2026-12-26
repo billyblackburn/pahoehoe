@@ -80,25 +80,43 @@ workflow**, with an optional `max_examples` input (default `2`).
   passed (`9 passed`), `examples/scipy_quickstart.py` converged (`fun=1.883e-13`), and the README
   `quadratic` snippet converged (`fun=1.194e-12`).
 
-## Known host-staged fallbacks
+## Known host-staged fallbacks (audited)
 
-These paths keep conformance green today and are candidates for native GPU kernels later:
+Audited across `python/pahoe/array.py`, `python/pahoe/linalg.py`, and `python/pahoe/fft.py`. All
+fallbacks keep conformance green and return a `pahoe.Array` on the input device; none silently
+moves data across devices.
 
 - **Non-`int32` integer widths:** `int8`, `int16`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`
   are stored natively in Vulkan buffers, but ops whose shaders assume 32-bit `int32` slots stage
-  through host NumPy (promotion, reductions/scans, sorting/searching/set ops, indexing/scatter,
-  shape ops, integer `matmul`).
-- **Complex transcendentals and `pow`:** complex64/128 transcendental unary functions and power
-  use NumPy's IEEE complex paths.
-- **>4D shape ops and basic slice assignment:** host-staged for conformance.
-- **General eigensolver (`linalg.eig` / `linalg.eigvals`):** host-staged through NumPy per
-  matrix (batched), then copied back to the input device as complex64/complex128.
+  through host NumPy (promotion, unary/binary ops, reductions/scans, cumulative ops, sorting/
+  searching/set ops, indexing/scatter, shape ops, integer `matmul`, and `bincount`/`histogram`/
+  `rankdata`).
+- **Complex transcendentals and `pow`:**
+  - **GPU-native (zero host downloads):** `complex64` (`neg`, `abs`, `square`, `reciprocal`,
+    `exp` with C99 Annex G special-value handling, `conj`, `real`, `imag`, `angle`, `+`, `-`,
+    `*`, `/`, `==`, `!=`, `matmul`) and `complex128` (`neg`, `abs`, `square`, `reciprocal`,
+    `conj`, `real`, `imag`, `+`, `-`, `*`, `/`, `matmul`).
+  - **Host-staged:** remaining complex transcendentals (`log`, `log2`, `log10`, `log1p`, `exp2`,
+    `expm1`, `sqrt`, trig/hyperbolic, `complex128` `exp`, since SPIR-V `GLSL.std.450` lacks
+    `float64` transcendentals) and complex `pow` stay on NumPy's IEEE/C99 complex paths.
+- **`>4D` broadcast/shape ops and advanced/slice indexing:** GPU elementwise/shape kernels are
+  bounded to 4D stride metadata, so `>4D` ops, mixed advanced indexing, and basic slice
+  `__setitem__`/`__getitem__` stage through host NumPy (`array.py`).
+- **General eigensolver & degenerate linalg paths:** `linalg.eig` / `linalg.eigvals` (batched
+  non-symmetric), complex `pinv`, and rank-deficient orthonormal completion
+  (`_complete_orthonormal_cols`) stage through host NumPy (`linalg.py`).
+- **Scalar control-flow readbacks:** data-dependent output lengths/bounds (`nonzero`, `flatnonzero`,
+  `argwhere`, `unique*`, `bincount`, `histogram`, `searchsorted` sorter validation) and solver
+  singularity checks (`cholesky`, `solve`, `lstsq` rank) read back a scalar flag/count only.
+- **Explicit host boundaries:** `Array.to_numpy()`, `__array__()`, scalar conversions
+  (`__bool__`/`__int__`/`__float__`/`__complex__`/`__index__`), cross-device `to_device()`, and
+  `_ScipyFftBackend.__ua_function__()` return host data when requested by the protocol.
 
 ## Remaining work
 
-- Consider native GPU kernels for non-`int32` integer widths, complex transcendentals,
-  `eig`/`eigvals`, >4D host fallback paths, and basic slice assignment (performance work after
-  conformance).
+- Consider native GPU kernels for non-`int32` integer widths, remaining complex transcendentals
+  and `pow`, `eig`/`eigvals`, `>4D` host fallback paths, and basic slice assignment (optional
+  performance work after conformance).
 - Keep 2025.12 green at deeper example counts and in the opt-in Lavapipe + VVL CI workflow;
   future Array API revisions can follow the same delta approach.
 

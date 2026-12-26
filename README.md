@@ -36,9 +36,9 @@ Full surface matrix & live checklist: [`docs/standards/README.md`](docs/standard
 Together these form the pahoe programming model: NumPy and Array API syntax on top of a Vulkan/Slang runtime, with explicit residency and device ownership. See the normative [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).
 
 <details>
-<summary>Roadmap &amp; conformance snapshot (6 / 11 done — expand visual)</summary>
+<summary>Roadmap &amp; conformance snapshot (7 / 11 done — expand visual)</summary>
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=8" alt="pahoehoe roadmap checklist: 6 of 11 done" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=9" alt="pahoehoe roadmap checklist: 7 of 11 done" width="480" /></a>
 </p>
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>

@@ -1448,14 +1448,37 @@ _F64_PRED_OPS = {
 def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
     x = _as_gpu(x)
     if _is_complex_dtype(x.dtype):
-        if x.dtype == complex64 and entry == "unary_neg":
-            out_buf = _alloc_out(x.device, x.shape, complex64)
-            _c64_dispatch(x.device, "c64_neg", x.buffer, x.buffer, out_buf, x.size)
-            return Array(out_buf, x.shape, dtype=complex64)
-        if x.dtype == complex64 and entry == "unary_abs":
-            out_buf = _alloc_out(x.device, x.shape, float32)
-            _c64_dispatch(x.device, "c64_abs", x.buffer, x.buffer, out_buf, x.size)
-            return Array(out_buf, x.shape, dtype=float32)
+        if x.dtype == complex64:
+            c64_unary = {
+                "unary_neg": ("c64_neg", complex64),
+                "unary_abs": ("c64_abs", float32),
+                "unary_square": ("c64_square", complex64),
+                "unary_recip": ("c64_recip", complex64),
+                "unary_exp": ("c64_exp", complex64),
+            }.get(entry)
+            if c64_unary is not None:
+                c_entry, out_dt = c64_unary
+                out_buf = _alloc_out(x.device, x.shape, out_dt)
+                _c64_dispatch(x.device, c_entry, x.buffer, x.buffer, out_buf, x.size)
+                return Array(out_buf, x.shape, dtype=out_dt)
+        elif x.dtype == complex128:
+            c128_entry = {
+                "unary_neg": "c128_neg",
+                "unary_square": "c128_square",
+                "unary_recip": "c128_recip",
+            }.get(entry)
+            if c128_entry is not None:
+                dev = x.device
+                _require_float64(dev, f"complex128 {c128_entry}")
+                n = x.size
+                out_buf = _alloc_out(dev, x.shape, complex128)
+                if n > 0:
+                    kern = dev.cached_kernel(
+                        "array/complex128_ops.slang", entry=c128_entry, num_buffers=3, push_bytes=80
+                    )
+                    push = struct.pack("<4I2d12I", n, 0, 0, 0, 0.0, 0.0, *([0] * 12))
+                    kern.dispatch([x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
+                return Array(out_buf, x.shape, dtype=complex128)
         fn = _NP_UNARY_COMPLEX_FUNCS.get(entry)
         if fn is not None:
             try:

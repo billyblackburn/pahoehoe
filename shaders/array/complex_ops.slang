@@ -62,6 +62,10 @@ float c_hypot(float a, float b) {
     return hi * sqrt(1.0f + r * r);
 }
 
+float c_copysign(float a, float b) {
+    return asfloat((asuint(a) & 0x7FFFFFFFu) | (asuint(b) & 0x80000000u));
+}
+
 [shader("compute")] [numthreads(256, 1, 1)]
 void c64_copy(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
@@ -78,6 +82,66 @@ void c64_fill(uint3 tid : SV_DispatchThreadID) {
 void c64_neg(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
     if (i < pc.p0) store_c64(i, -load_c64(A, i));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_square(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) {
+        float2 v = load_c64(A, i);
+        store_c64(i, cmul(v, v));
+    }
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_recip(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) {
+        float2 v = load_c64(A, i);
+        if (v.x == 0.0f && v.y == 0.0f) {
+            float qnan = asfloat(0x7FC00000u);
+            store_c64(i, float2(qnan, qnan));
+            return;
+        }
+        store_c64(i, cdiv(float2(1.0f, 0.0f), v));
+    }
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_exp(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.p0) return;
+    float2 v = load_c64(A, i);
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (y == 0.0f) {
+        store_c64(i, isnan(x) ? float2(qnan, y) : float2(exp(x), y));
+        return;
+    }
+    if (isinf(x)) {
+        if (x < 0.0f) {
+            if (isinf(y) || isnan(y)) {
+                store_c64(i, float2(0.0f, 0.0f));
+            } else {
+                store_c64(i, float2(c_copysign(0.0f, cos(y)), c_copysign(0.0f, sin(y))));
+            }
+        } else {
+            if (isinf(y) || isnan(y)) {
+                store_c64(i, float2(pinf, qnan));
+            } else {
+                store_c64(i, float2(c_copysign(pinf, cos(y)), c_copysign(pinf, sin(y))));
+            }
+        }
+        return;
+    }
+    if (isnan(x) || isinf(y) || isnan(y)) {
+        store_c64(i, float2(qnan, qnan));
+        return;
+    }
+    float e = exp(x);
+    store_c64(i, float2(e * cos(y), e * sin(y)));
 }
 
 [shader("compute")] [numthreads(256, 1, 1)]
