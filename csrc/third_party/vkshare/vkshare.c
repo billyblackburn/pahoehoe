@@ -70,6 +70,8 @@ static const char *vk_result_name(VkResult result) {
         case VK_ERROR_UNKNOWN: return "VK_ERROR_UNKNOWN";
         case VK_ERROR_OUT_OF_POOL_MEMORY: return "VK_ERROR_OUT_OF_POOL_MEMORY";
         case VK_ERROR_INVALID_EXTERNAL_HANDLE: return "VK_ERROR_INVALID_EXTERNAL_HANDLE";
+        case VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT:
+            return "VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT";
         case VK_ERROR_FRAGMENTATION: return "VK_ERROR_FRAGMENTATION";
         case VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS: return "VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS";
         default: return "VK_ERROR_<unknown>";
@@ -210,6 +212,39 @@ static VkImageAspectFlagBits format_aspect(VkFormat format) {
     }
 }
 
+static uint32_t format_plane_count(VkFormat format) {
+    switch (format) {
+        case VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM:
+        case VK_FORMAT_G8_B8_R8_3PLANE_422_UNORM:
+        case VK_FORMAT_G8_B8_R8_3PLANE_444_UNORM:
+        case VK_FORMAT_G10X6_B10X6_R10X6_3PLANE_420_UNORM_3PACK16:
+        case VK_FORMAT_G10X6_B10X6_R10X6_3PLANE_422_UNORM_3PACK16:
+        case VK_FORMAT_G10X6_B10X6_R10X6_3PLANE_444_UNORM_3PACK16:
+        case VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_420_UNORM_3PACK16:
+        case VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_422_UNORM_3PACK16:
+        case VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_444_UNORM_3PACK16:
+        case VK_FORMAT_G16_B16_R16_3PLANE_420_UNORM:
+        case VK_FORMAT_G16_B16_R16_3PLANE_422_UNORM:
+        case VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM:
+            return 3;
+        case VK_FORMAT_G8_B8R8_2PLANE_420_UNORM:
+        case VK_FORMAT_G8_B8R8_2PLANE_422_UNORM:
+        case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16:
+        case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16:
+        case VK_FORMAT_G12X4_B12X4R12X4_2PLANE_420_UNORM_3PACK16:
+        case VK_FORMAT_G12X4_B12X4R12X4_2PLANE_422_UNORM_3PACK16:
+        case VK_FORMAT_G16_B16R16_2PLANE_420_UNORM:
+        case VK_FORMAT_G16_B16R16_2PLANE_422_UNORM:
+        case VK_FORMAT_G8_B8R8_2PLANE_444_UNORM:
+        case VK_FORMAT_G10X6_B10X6R10X6_2PLANE_444_UNORM_3PACK16:
+        case VK_FORMAT_G12X4_B12X4R12X4_2PLANE_444_UNORM_3PACK16:
+        case VK_FORMAT_G16_B16R16_2PLANE_444_UNORM:
+            return 2;
+        default:
+            return 1;
+    }
+}
+
 static VkResult map_memory_handle_type(vkshare_handle_type_t handle_type,
                                         VkExternalMemoryHandleTypeFlagBits *out_bit) {
     switch (handle_type) {
@@ -264,6 +299,20 @@ static VkResult validate_image_info_common(const vkshare_device_t *device,
         }
     } else if (info->drm_modifier != 0) {
         set_error("drm_modifier must be 0 unless tiling is VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if ((info->flags & VK_IMAGE_CREATE_DISJOINT_BIT) != 0) {
+        set_error("VK_IMAGE_CREATE_DISJOINT_BIT is not supported; vkshare binds all memory planes "
+                  "to a single allocation and exports one DMA-BUF fd");
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+    if (info->plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+        set_error("plane_count %u exceeds VKSHARE_MAX_IMAGE_PLANES (%u)",
+                  info->plane_count, VKSHARE_MAX_IMAGE_PLANES);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (info->plane_count != 0 && info->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+        set_error("plane_count/plane_layouts require VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     VkResult r = map_memory_handle_type(info->handle_type, &handle_bit);
@@ -413,10 +462,9 @@ static VkResult query_image_support_impl(const vkshare_device_t *device,
             if (!drm_modifier_plane_count(device, info->format, info->drm_modifier, &plane_count)) {
                 return VK_SUCCESS;
             }
-            if (plane_count != 1) {
-                set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports single-plane "
-                          "DRM modifiers only",
-                          (unsigned long long)info->drm_modifier, plane_count);
+            if (plane_count == 0 || plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+                set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports 1..%u",
+                          (unsigned long long)info->drm_modifier, plane_count, VKSHARE_MAX_IMAGE_PLANES);
                 return VK_ERROR_FORMAT_NOT_SUPPORTED;
             }
         }
@@ -506,6 +554,7 @@ static VkResult choose_memory_type(const vkshare_device_t *device,
 static VkResult create_external_image(const vkshare_device_t *device,
                                       const vkshare_image_info_t *info,
                                       VkExternalMemoryHandleTypeFlagBits handle_bit,
+                                      VkBool32 use_explicit_layouts,
                                       VkImage *out_image,
                                       uint64_t *out_modifier) {
     VkExternalMemoryImageCreateInfo external_info = {
@@ -517,12 +566,36 @@ static VkResult create_external_image(const vkshare_device_t *device,
         .drmFormatModifierCount = 1,
         .pDrmFormatModifiers = &info->drm_modifier,
     };
+    VkSubresourceLayout explicit_layouts[VKSHARE_MAX_IMAGE_PLANES];
+    memset(explicit_layouts, 0, sizeof(explicit_layouts));
+    VkImageDrmFormatModifierExplicitCreateInfoEXT explicit_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+        .drmFormatModifier = info->drm_modifier,
+        .drmFormatModifierPlaneCount = info->plane_count,
+        .pPlaneLayouts = explicit_layouts,
+    };
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
         if (!device->get_image_drm_format_modifier_properties) {
             set_error("DRM format modifier tiling requires VK_EXT_image_drm_format_modifier enabled on the device");
             return VK_ERROR_EXTENSION_NOT_PRESENT;
         }
-        external_info.pNext = &modifier_info;
+        if (use_explicit_layouts) {
+            if (info->plane_count == 0 || info->plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+                set_error("DRM format modifier explicit import requires 1..%u plane layouts (got %u)",
+                          VKSHARE_MAX_IMAGE_PLANES, info->plane_count);
+                return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
+            }
+            for (uint32_t i = 0; i < info->plane_count; ++i) {
+                explicit_layouts[i].offset = info->plane_layouts[i].offset;
+                explicit_layouts[i].size = 0;
+                explicit_layouts[i].rowPitch = info->plane_layouts[i].row_pitch;
+                explicit_layouts[i].arrayPitch = 0;
+                explicit_layouts[i].depthPitch = 0;
+            }
+            external_info.pNext = &explicit_info;
+        } else {
+            external_info.pNext = &modifier_info;
+        }
     }
 
     VkImageCreateInfo image_info = {
@@ -601,23 +674,56 @@ static void fill_image_record(const vkshare_device_t *device,
     VkDeviceSize offset = 0;
     VkDeviceSize size = allocation_size;
     VkDeviceSize row_pitch = 0;
-    if (info->tiling == VK_IMAGE_TILING_LINEAR ||
-        info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
-        VkImageSubresource subresource = {
-            .aspectMask = info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
-                              ? VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT
-                              : format_aspect(info->format),
-            .mipLevel = 0,
-            .arrayLayer = 0,
-        };
-        VkSubresourceLayout layout = {0};
-        vkGetImageSubresourceLayout(device->device, image, &subresource, &layout);
-        offset = layout.offset;
-        row_pitch = layout.rowPitch;
-        if (layout.size != 0) {
-            size = layout.size;
+    uint32_t plane_count = 0;
+    vkshare_plane_layout_t planes[VKSHARE_MAX_IMAGE_PLANES];
+    memset(planes, 0, sizeof(planes));
+
+    if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+        uint32_t modifier_plane_count = 0;
+        if (drm_modifier_plane_count(device, info->format, modifier, &modifier_plane_count) &&
+            modifier_plane_count > 0 && modifier_plane_count <= VKSHARE_MAX_IMAGE_PLANES) {
+            plane_count = modifier_plane_count;
+            for (uint32_t i = 0; i < plane_count; ++i) {
+                VkImageSubresource subresource = {
+                    .aspectMask = (VkImageAspectFlags)(VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << i),
+                    .mipLevel = 0,
+                    .arrayLayer = 0,
+                };
+                VkSubresourceLayout layout = {0};
+                vkGetImageSubresourceLayout(device->device, image, &subresource, &layout);
+                planes[i].offset = layout.offset;
+                planes[i].size = layout.size;
+                planes[i].row_pitch = layout.rowPitch;
+            }
+        }
+    } else if (info->tiling == VK_IMAGE_TILING_LINEAR) {
+        plane_count = format_plane_count(info->format);
+        if (plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+            plane_count = 1;
+        }
+        for (uint32_t i = 0; i < plane_count; ++i) {
+            VkImageSubresource subresource = {
+                .aspectMask = plane_count > 1
+                                  ? (VkImageAspectFlags)(VK_IMAGE_ASPECT_PLANE_0_BIT << i)
+                                  : (VkImageAspectFlags)format_aspect(info->format),
+                .mipLevel = 0,
+                .arrayLayer = 0,
+            };
+            VkSubresourceLayout layout = {0};
+            vkGetImageSubresourceLayout(device->device, image, &subresource, &layout);
+            planes[i].offset = layout.offset;
+            planes[i].size = layout.size;
+            planes[i].row_pitch = layout.rowPitch;
         }
     }
+    if (plane_count > 0) {
+        offset = planes[0].offset;
+        row_pitch = planes[0].row_pitch;
+        if (planes[0].size != 0) {
+            size = planes[0].size;
+        }
+    }
+
     memset(out_image, 0, sizeof(*out_image));
     out_image->image = image;
     out_image->memory = memory;
@@ -631,6 +737,8 @@ static void fill_image_record(const vkshare_device_t *device,
     out_image->width = info->width;
     out_image->height = info->height;
     out_image->memory_type_index = memory_type_index;
+    out_image->plane_count = plane_count;
+    memcpy(out_image->plane_layouts, planes, sizeof(planes));
 }
 
 const char *vkshare_last_error(void) {
@@ -858,33 +966,44 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
 
     uint64_t found = VKSHARE_DRM_MODIFIER_AUTO;
     for (int pass = 0; pass < 2 && found == VKSHARE_DRM_MODIFIER_AUTO; ++pass) {
-        for (uint32_t i = 0; i < count; ++i) {
-            uint64_t candidate = modifiers[i].drmFormatModifier;
-            if (pass == 0 && (!prefer_linear || candidate != VKSHARE_DRM_MODIFIER_LINEAR)) {
-                continue;
-            }
-            if (pass == 1 && prefer_linear && candidate == VKSHARE_DRM_MODIFIER_LINEAR) {
-                continue;
-            }
-            if (modifiers[i].drmFormatModifierPlaneCount != 1) {
-                continue;
-            }
-            vkshare_image_info_t probe = {
-                .width = 1,
-                .height = 1,
-                .format = format,
-                .usage = usage,
-                .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-                .drm_modifier = candidate,
-                .handle_type = handle_type,
-                .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
-                .flags = 0,
-            };
-            VkExternalMemoryFeatureFlags features = 0;
-            r = query_image_support_impl(device, &probe, &features);
-            if (r == VK_SUCCESS && (features & required_features) == required_features) {
-                found = candidate;
-                break;
+        for (int plane_pass = 0; plane_pass < 2 && found == VKSHARE_DRM_MODIFIER_AUTO; ++plane_pass) {
+            for (uint32_t i = 0; i < count; ++i) {
+                uint64_t candidate = modifiers[i].drmFormatModifier;
+                if (pass == 0 && (!prefer_linear || candidate != VKSHARE_DRM_MODIFIER_LINEAR)) {
+                    continue;
+                }
+                if (pass == 1 && prefer_linear && candidate == VKSHARE_DRM_MODIFIER_LINEAR) {
+                    continue;
+                }
+                uint32_t planes = modifiers[i].drmFormatModifierPlaneCount;
+                if (planes == 0 || planes > VKSHARE_MAX_IMAGE_PLANES) {
+                    continue;
+                }
+                /* Prefer single-plane modifiers for backward-compatible selection; fall back
+                 * to multi-plane modifiers (NV12, etc.) when the format requires them. */
+                if (plane_pass == 0 && planes != 1) {
+                    continue;
+                }
+                if (plane_pass == 1 && planes == 1) {
+                    continue;
+                }
+                vkshare_image_info_t probe = {
+                    .width = 1,
+                    .height = 1,
+                    .format = format,
+                    .usage = usage,
+                    .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                    .drm_modifier = candidate,
+                    .handle_type = handle_type,
+                    .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+                    .flags = 0,
+                };
+                VkExternalMemoryFeatureFlags features = 0;
+                r = query_image_support_impl(device, &probe, &features);
+                if (r == VK_SUCCESS && (features & required_features) == required_features) {
+                    found = candidate;
+                    break;
+                }
             }
         }
     }
@@ -895,6 +1014,43 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     *out_modifier = found;
+    return VK_SUCCESS;
+}
+
+VkResult vkshare_query_drm_modifier_planes(const vkshare_device_t *device,
+                                           VkFormat format,
+                                           uint64_t modifier,
+                                           uint32_t *out_plane_count) {
+    clear_error();
+    if (!device || !out_plane_count) {
+        set_error("device and out_plane_count must not be NULL");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    *out_plane_count = 0;
+    if (format == VK_FORMAT_UNDEFINED) {
+        set_error("format must not be VK_FORMAT_UNDEFINED");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (modifier == VKSHARE_DRM_MODIFIER_AUTO) {
+        set_error("modifier must be explicit; resolve VKSHARE_DRM_MODIFIER_AUTO with vkshare_find_drm_modifier()");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (!device->has_image_drm_format_modifier_ext) {
+        set_error("DRM format modifier queries require VK_EXT_image_drm_format_modifier enabled on the device");
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    uint32_t planes = 0;
+    if (!drm_modifier_plane_count(device, format, modifier, &planes)) {
+        set_error("DRM modifier 0x%llx is not advertised for format %d",
+                  (unsigned long long)modifier, (int)format);
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    if (planes == 0 || planes > VKSHARE_MAX_IMAGE_PLANES) {
+        set_error("DRM modifier 0x%llx reports %u memory planes; vkshare supports 1..%u",
+                  (unsigned long long)modifier, planes, VKSHARE_MAX_IMAGE_PLANES);
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    *out_plane_count = planes;
     return VK_SUCCESS;
 }
 
@@ -944,10 +1100,9 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
                       (unsigned long long)info.drm_modifier, (int)info.format);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if (plane_count != 1) {
-            set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports single-plane "
-                      "DRM modifiers only",
-                      (unsigned long long)info.drm_modifier, plane_count);
+        if (plane_count == 0 || plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+            set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports 1..%u",
+                      (unsigned long long)info.drm_modifier, plane_count, VKSHARE_MAX_IMAGE_PLANES);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
     }
@@ -977,7 +1132,7 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
     }
     VkImage image = VK_NULL_HANDLE;
     uint64_t modifier = 0;
-    r = create_external_image(device, &info, handle_bit, &image, &modifier);
+    r = create_external_image(device, &info, handle_bit, VK_FALSE, &image, &modifier);
     if (r != VK_SUCCESS) {
         return r;
     }
@@ -1082,6 +1237,7 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
     }
 
     const vkshare_image_info_t *info = in_info;
+    VkBool32 use_explicit_layouts = VK_FALSE;
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
         uint32_t plane_count = 0;
         if (!drm_modifier_plane_count(device, info->format, info->drm_modifier, &plane_count)) {
@@ -1089,11 +1245,23 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
                       (unsigned long long)info->drm_modifier, (int)info->format);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if (plane_count != 1) {
-            set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports single-plane "
-                      "DRM modifiers only",
-                      (unsigned long long)info->drm_modifier, plane_count);
+        if (plane_count == 0 || plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+            set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports 1..%u",
+                      (unsigned long long)info->drm_modifier, plane_count, VKSHARE_MAX_IMAGE_PLANES);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
+        }
+        if (info->plane_count != 0) {
+            if (info->plane_count != plane_count) {
+                set_error("import plane_count %u does not match DRM modifier 0x%llx plane count %u",
+                          info->plane_count, (unsigned long long)info->drm_modifier, plane_count);
+                return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
+            }
+            use_explicit_layouts = VK_TRUE;
+        } else if (plane_count > 1) {
+            set_error("multi-plane DRM modifier 0x%llx requires %u explicit plane_layouts; pass the "
+                      "producer's plane_count and plane_layouts from vkshare_image_t",
+                      (unsigned long long)info->drm_modifier, plane_count);
+            return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
         }
     }
 
@@ -1115,7 +1283,7 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
     }
     VkImage image = VK_NULL_HANDLE;
     uint64_t modifier = 0;
-    r = create_external_image(device, info, handle_bit, &image, &modifier);
+    r = create_external_image(device, info, handle_bit, use_explicit_layouts, &image, &modifier);
     if (r != VK_SUCCESS) {
         return r;
     }

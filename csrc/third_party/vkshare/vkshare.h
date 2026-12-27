@@ -39,6 +39,7 @@ extern "C" {
 #define VKSHARE_DRM_MODIFIER_LINEAR 0ULL
 #define VKSHARE_DRM_MODIFIER_AUTO UINT64_MAX
 #define VKSHARE_INVALID_MEMORY_TYPE UINT32_MAX
+#define VKSHARE_MAX_IMAGE_PLANES 4u
 
 /* Handle families supported by vkshare. SYNC_FD is for binary semaphores only. */
 typedef enum vkshare_handle_type {
@@ -67,16 +68,39 @@ typedef struct vkshare_caps {
 } vkshare_caps_t;
 
 /*
- * Parameters for a single-plane 2D shareable image (mipLevels=1, arrayLayers=1,
- * samples=1, exclusive sharing, initialLayout=VK_IMAGE_LAYOUT_UNDEFINED).
+ * Per-plane layout for a linear or DRM format modifier image.
+ * size is filled by export/import; offset and row_pitch describe the start and
+ * stride of that plane within the image's memory allocation.
+ */
+typedef struct vkshare_plane_layout {
+    VkDeviceSize offset;
+    VkDeviceSize size;
+    VkDeviceSize row_pitch;
+} vkshare_plane_layout_t;
+
+/*
+ * Parameters for a 2D shareable image (mipLevels=1, arrayLayers=1, samples=1,
+ * exclusive sharing, initialLayout=VK_IMAGE_LAYOUT_UNDEFINED). Multi-planar
+ * formats such as NV12 (VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) are supported with
+ * DRM format modifier tiling; all memory planes are bound to one VkDeviceMemory
+ * allocation and exported as one DMA-BUF fd.
  *
  * tiling may be VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, or
  * VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT (requires VK_EXT_image_drm_format_modifier).
+ * VK_IMAGE_CREATE_DISJOINT_BIT is not supported: multi-plane images use one
+ * memory allocation and one fd, with per-plane offsets/row pitches.
  *
  * drm_modifier is used only when tiling is DRM_FORMAT_MODIFIER_EXT:
- *   - export: set VKSHARE_DRM_MODIFIER_AUTO to choose a supported single-plane
- *     modifier, or pass an explicit modifier
+ *   - export: set VKSHARE_DRM_MODIFIER_AUTO to choose a supported modifier,
+ *     or pass an explicit modifier
  *   - import/query: must be the explicit modifier exported by the producer
+ *
+ * plane_count and plane_layouts are import inputs for DRM format modifier
+ * images. Export and query ignore them. When importing an image whose modifier
+ * has multiple memory planes (e.g. NV12 or AMD DCC metadata planes), set
+ * plane_count to the exported plane count and copy the producer's plane_layouts
+ * (size is ignored; offsets and row_pitch are used). Single-plane imports may
+ * leave plane_count == 0 to let the driver select the layout as before.
  *
  * memory_type_index may be VKSHARE_INVALID_MEMORY_TYPE to auto-select a compatible
  * memory type (preferring VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).
@@ -91,15 +115,19 @@ typedef struct vkshare_image_info {
     vkshare_handle_type_t handle_type;
     uint32_t memory_type_index;
     VkImageCreateFlags flags;
+    uint32_t plane_count;
+    vkshare_plane_layout_t plane_layouts[VKSHARE_MAX_IMAGE_PLANES];
 } vkshare_image_info_t;
 
 /*
  * Resulting image. The VkImage and VkDeviceMemory are owned by this record and
  * released with vkshare_image_destroy().
  *
- * offset, size, and row_pitch describe subresource (mip 0, layer 0, plane 0)
- * for linear and DRM format modifier tiling; for OPTIMAL tiling offset=0,
- * row_pitch=0, and size=allocation_size.
+ * For LINEAR and DRM_FORMAT_MODIFIER_EXT tiling, plane_count is the number of
+ * memory planes (1 for single-plane formats, 2 for NV12, up to
+ * VKSHARE_MAX_IMAGE_PLANES) and plane_layouts describes each plane. offset,
+ * size, and row_pitch mirror plane 0 for backward compatibility. For OPTIMAL
+ * tiling plane_count is 0 and offset=0, row_pitch=0, size=allocation_size.
  */
 typedef struct vkshare_image {
     VkImage image;
@@ -114,6 +142,8 @@ typedef struct vkshare_image {
     uint32_t width;
     uint32_t height;
     uint32_t memory_type_index;
+    uint32_t plane_count;
+    vkshare_plane_layout_t plane_layouts[VKSHARE_MAX_IMAGE_PLANES];
 } vkshare_image_t;
 
 /*
@@ -181,8 +211,8 @@ VKSHARE_API VkResult vkshare_device_caps(const vkshare_device_t *device, vkshare
 /*
  * Query external memory feature bits for an image configuration.
  * Returns VK_SUCCESS with *out_features == 0 if Vulkan reports the combination
- * as unsupported; returns an error for invalid arguments, multi-plane DRM
- * modifiers, unresolved VKSHARE_DRM_MODIFIER_AUTO, or query failure.
+ * as unsupported; returns an error for invalid arguments, unsupported
+ * multi-plane layouts, unresolved VKSHARE_DRM_MODIFIER_AUTO, or query failure.
  */
 VKSHARE_API VkResult vkshare_query_image_support(const vkshare_device_t *device,
                                                  const vkshare_image_info_t *info,
@@ -191,7 +221,9 @@ VKSHARE_API VkResult vkshare_query_image_support(const vkshare_device_t *device,
 /*
  * Find a DRM format modifier supported for format/usage/handle_type.
  * required_features defaults to EXPORTABLE|IMPORTABLE when 0. prefer_linear
- * tries modifier 0 first, then the driver-advertised list.
+ * tries modifier 0 first, then the driver-advertised list. Single-plane
+ * modifiers are preferred when available; formats such as NV12 fall back to
+ * multi-plane modifiers (up to VKSHARE_MAX_IMAGE_PLANES memory planes).
  */
 VKSHARE_API VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
                                                VkFormat format,
@@ -200,6 +232,16 @@ VKSHARE_API VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
                                                VkExternalMemoryFeatureFlags required_features,
                                                VkBool32 prefer_linear,
                                                uint64_t *out_modifier);
+
+/*
+ * Query the number of memory planes for an explicit DRM format modifier and
+ * format (1..VKSHARE_MAX_IMAGE_PLANES). For example NV12 returns 2, while AMD
+ * DCC modifiers may return 2 or 3.
+ */
+VKSHARE_API VkResult vkshare_query_drm_modifier_planes(const vkshare_device_t *device,
+                                                       VkFormat format,
+                                                       uint64_t modifier,
+                                                       uint32_t *out_plane_count);
 
 /*
  * Create an exportable shareable image and export a Linux file descriptor.
@@ -219,6 +261,9 @@ VKSHARE_API VkResult vkshare_export_image(const vkshare_device_t *device,
  * of fd and may close it after this call returns. When fstat reports a positive
  * fd size smaller than the imported image's memory requirements, the import is
  * rejected with VK_ERROR_INVALID_EXTERNAL_HANDLE and a descriptive error.
+ * Multi-plane DRM format modifier images require the producer's plane_count and
+ * plane_layouts in info; missing or mismatched layouts are rejected with
+ * VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT and a descriptive error.
  * out_image must be released with vkshare_image_destroy().
  */
 VKSHARE_API VkResult vkshare_import_image(const vkshare_device_t *device,

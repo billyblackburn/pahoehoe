@@ -25,7 +25,7 @@ Cross-API zero-copy interop examples live in the standalone [`billyblackburn/vks
 
 ## Zero-copy Vulkan DLPack (`kDLVulkan = 7`)
 
-Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.1.0`, commit `5a44f2e`, including optional `SYNC_FD` binary semaphore support) and `python/pahoe/dlpack.py`:
+Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkshare 0.2.0`, commit `0667869`, including optional `SYNC_FD` binary semaphore support and multi-plane DRM/DMA-BUF `NV12` plane-layout support) and `python/pahoe/dlpack.py`:
 
 - **Extensions enabled when advertised:** `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf` (paired with external memory FD), `VK_KHR_external_semaphore_fd`, and `VkPhysicalDeviceTimelineSemaphoreFeatures`.
 - **Honest probing (`pahoe.dlpack.capabilities(device)`):** probes `vkshare_device_caps` and `vkshare_query_buffer_support` with `STORAGE_BUFFER | TRANSFER_SRC | TRANSFER_DST` usage, plus native hook symbols (`pahoe_buf_export_vulkan_dlpack`, `pahoe_buf_import_vulkan_dlpack`).
