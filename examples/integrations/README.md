@@ -31,7 +31,7 @@ which standard carries it. Each entry links to a complete runnable script or gui
 
 ### DLPack & `vkshare` external interop (`pahoe.dlpack`)
 - [`dlpack_example.py`](dlpack_example.py) — standard CPU DLPack + zero-copy `kDLVulkan` (`vkshare`) cross-device sharing
-- [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) — zero-copy `pahoe.Array` ↔ CUDA (`CUdeviceptr` / CuPy / PyTorch) via `OPAQUE_FD` buffer + timeline semaphore (`ctypes`, no SDK in core)
+- [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) — zero-copy `pahoe.Array` ↔ CUDA (`CUdeviceptr` / CuPy / PyTorch) via `OPAQUE_FD` buffer + timeline semaphore (`ctypes`, no SDK in core; verified live on NVIDIA RTX 3070)
 - [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) — zero-copy `pahoe.Array` compute-to-EGL/OpenGL interop via `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync`) + `DMA_BUF` export check (`ctypes`, no SDK in core)
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)

@@ -145,6 +145,10 @@ def _load_cuda():
     lib.cuCtxSetCurrent.restype = ctypes.c_int
     lib.cuStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
     lib.cuStreamCreate.restype = ctypes.c_int
+    # Use the 64-bit CUdeviceptr ABI entry points (the unversioned legacy
+    # symbols predate the 64-bit CUdeviceptr ABI and return INVALID_CONTEXT
+    # with a primary context on modern drivers).
+    lib.cuStreamDestroy = getattr(lib, "cuStreamDestroy_v2", lib.cuStreamDestroy)
     lib.cuStreamDestroy.argtypes = [ctypes.c_void_p]
     lib.cuStreamDestroy.restype = ctypes.c_int
     lib.cuStreamSynchronize.argtypes = [ctypes.c_void_p]
@@ -162,6 +166,7 @@ def _load_cuda():
         ctypes.POINTER(_CUDA_EXTERNAL_MEMORY_BUFFER_DESC),
     ]
     lib.cuExternalMemoryGetMappedBuffer.restype = ctypes.c_int
+    lib.cuMemFree = getattr(lib, "cuMemFree_v2", lib.cuMemFree)
     lib.cuMemFree.argtypes = [ctypes.c_ulonglong]
     lib.cuMemFree.restype = ctypes.c_int
     lib.cuImportExternalSemaphore.argtypes = [
@@ -185,6 +190,7 @@ def _load_cuda():
         ctypes.c_void_p,
     ]
     lib.cuSignalExternalSemaphoresAsync.restype = ctypes.c_int
+    lib.cuMemcpyDtoHAsync = getattr(lib, "cuMemcpyDtoHAsync_v2", lib.cuMemcpyDtoHAsync)
     lib.cuMemcpyDtoHAsync.argtypes = [
         ctypes.c_void_p,
         ctypes.c_ulonglong,
@@ -192,6 +198,7 @@ def _load_cuda():
         ctypes.c_void_p,
     ]
     lib.cuMemcpyDtoHAsync.restype = ctypes.c_int
+    lib.cuMemcpyHtoDAsync = getattr(lib, "cuMemcpyHtoDAsync_v2", lib.cuMemcpyHtoDAsync)
     lib.cuMemcpyHtoDAsync.argtypes = [
         ctypes.c_ulonglong,
         ctypes.c_void_p,
