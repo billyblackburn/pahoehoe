@@ -466,3 +466,156 @@ def test_cross_process_ipc_zero_copy_example(dev):
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     assert "cross-process zero-copy IPC verified" in proc.stdout
+
+
+def test_async_flush_sync_pipelined_timeline_and_backpressure(dev):
+    kern_src = """
+    [[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
+    struct P { uint n; uint mult; uint add; };
+    [[vk::push_constant]] ConstantBuffer<P> pc;
+    [shader("compute")] [numthreads(64, 1, 1)]
+    void affine(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x < pc.n) buf[tid.x] = buf[tid.x] * pc.mult + pc.add;
+    }
+    """
+    n = 32
+    init = np.arange(n, dtype=np.uint32)
+    kern_a = pahoe.compile_kernel(kern_src, device=dev)
+
+    # 1. Single-device ring wraparound backpressure (8 submits > PAHOE_MAX_INFLIGHT=4)
+    #    plus deferred buffer destruction while async submits are in flight.
+    acc = pahoe.asarray(init, dtype=np.uint32, device=dev)
+    dev.reset_stats()
+    expected = init.copy()
+    for i in range(8):
+        _tmp = pahoe.asarray(np.full(n, i, dtype=np.uint32), device=dev)
+        kern_a(buf=acc, mult=1, add=i + 1)
+        dev.flush_sync(wait=False)
+        del _tmp
+        expected = expected + np.uint32(i + 1)
+    assert dev.stats().syncs == 0
+    np.testing.assert_array_equal(acc.to_numpy(), expected)
+
+    # 2. Pipelined cross-device OPAQUE_FD timeline ping-pong with wait=False on every pass.
+    caps = dlpack.capabilities(dev)
+    if not (caps.vulkan_external_memory and caps.semaphore_opaque_fd and caps.timeline_semaphore):
+        return
+
+    with pahoe.Device(0) as dev_b:
+        shared_a = dlpack.empty_shareable((n,), np.uint32, device=dev)
+        shared_a.buffer.upload(init)
+        cap = dlpack.export_vulkan_dlpack(shared_a, copy=False)
+        shared_b = dlpack.import_vulkan_dlpack(cap, device=dev_b)
+        kern_b = pahoe.compile_kernel(kern_src, device=dev_b)
+
+        with (
+            dlpack.export_semaphore(dev, timeline=True, initial_value=0) as sem_a,
+            dlpack.import_semaphore(sem_a.fd, device=dev_b, timeline=True) as sem_b,
+        ):
+            dev.reset_stats()
+            dev_b.reset_stats()
+            expected_pp = init.copy()
+            val = 0
+            for p in range(4):
+                kern_a(buf=shared_a, mult=2, add=p + 1)
+                dev.flush_sync(
+                    wait_sem=sem_a if val > 0 else None,
+                    wait_value=val,
+                    signal_sem=sem_a,
+                    signal_value=val + 1,
+                    wait=False,
+                )
+                val += 1
+                expected_pp = expected_pp * np.uint32(2) + np.uint32(p + 1)
+
+                kern_b(buf=shared_b, mult=3, add=p + 5)
+                dev_b.flush_sync(
+                    wait_sem=sem_b,
+                    wait_value=val,
+                    signal_sem=sem_b,
+                    signal_value=val + 1,
+                    wait=False,
+                )
+                val += 1
+                expected_pp = expected_pp * np.uint32(3) + np.uint32(p + 5)
+
+            assert dev.stats().syncs == 0
+            assert dev_b.stats().syncs == 0
+            kern_a(buf=shared_a, mult=1, add=0)
+            dev.flush_sync(wait_sem=sem_a, wait_value=val, wait=True)
+            dev_b.sync()
+            np.testing.assert_array_equal(shared_a.to_numpy(), expected_pp)
+
+
+def test_async_flush_sync_pipelined_sync_fd(dev):
+    caps = dlpack.capabilities(dev)
+    if not (caps.vulkan_external_memory and caps.semaphore_sync_fd):
+        pytest.skip("External SYNC_FD binary semaphores not supported on this device")
+
+    kern_src = """
+    [[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
+    struct P { uint n; uint mult; uint add; };
+    [[vk::push_constant]] ConstantBuffer<P> pc;
+    [shader("compute")] [numthreads(64, 1, 1)]
+    void affine(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x < pc.n) buf[tid.x] = buf[tid.x] * pc.mult + pc.add;
+    }
+    """
+    n = 32
+    init = np.arange(n, dtype=np.uint32)
+    with pahoe.Device(0) as dev_b:
+        shared_a = dlpack.empty_shareable((n,), np.uint32, device=dev)
+        shared_a.buffer.upload(init)
+        cap = dlpack.export_vulkan_dlpack(shared_a, copy=False)
+        shared_b = dlpack.import_vulkan_dlpack(cap, device=dev_b)
+        kern_a = pahoe.compile_kernel(kern_src, device=dev)
+        kern_b = pahoe.compile_kernel(kern_src, device=dev_b)
+
+        gc.collect()
+        before_fds = _fd_count()
+        keep_sems = []
+        try:
+            dev.reset_stats()
+            dev_b.reset_stats()
+            expected = init.copy()
+            wait_a = None
+            for p in range(4):
+                sig_a = dlpack.export_semaphore(dev, handle_type="sync_fd")
+                keep_sems.append(sig_a)
+                kern_a(buf=shared_a, mult=2, add=p + 1)
+                dev.flush_sync(wait_sem=wait_a, signal_sem=sig_a, wait=False)
+                expected = expected * np.uint32(2) + np.uint32(p + 1)
+                fd_ab = sig_a.export_sync_fd()
+                try:
+                    wait_b = dlpack.import_semaphore(fd_ab, device=dev_b, handle_type="sync_fd")
+                    keep_sems.append(wait_b)
+                finally:
+                    if fd_ab >= 0:
+                        os.close(fd_ab)
+
+                sig_b = dlpack.export_semaphore(dev_b, handle_type="sync_fd")
+                keep_sems.append(sig_b)
+                kern_b(buf=shared_b, mult=3, add=p + 5)
+                dev_b.flush_sync(wait_sem=wait_b, signal_sem=sig_b, wait=False)
+                expected = expected * np.uint32(3) + np.uint32(p + 5)
+                fd_ba = sig_b.export_sync_fd()
+                try:
+                    wait_a = dlpack.import_semaphore(fd_ba, device=dev, handle_type="sync_fd")
+                    keep_sems.append(wait_a)
+                finally:
+                    if fd_ba >= 0:
+                        os.close(fd_ba)
+
+            assert dev.stats().syncs == 0
+            assert dev_b.stats().syncs == 0
+            kern_a(buf=shared_a, mult=1, add=0)
+            dev.flush_sync(wait_sem=wait_a, wait=True)
+            dev_b.sync()
+            np.testing.assert_array_equal(shared_a.to_numpy(), expected)
+        finally:
+            for sem in keep_sems:
+                sem.close()
+
+        gc.collect()
+        after_fds = _fd_count()
+        assert after_fds == before_fds, f"Async SYNC_FD leak detected: before={before_fds}, after={after_fds}"

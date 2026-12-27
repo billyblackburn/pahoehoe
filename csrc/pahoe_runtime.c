@@ -66,6 +66,17 @@ struct PahoeSemaphore {
     int32_t handle_type;
 };
 
+#define PAHOE_MAX_INFLIGHT 4u
+
+typedef struct PahoeSubmitSlot {
+    VkCommandBuffer cmd_buf;
+    VkFence fence;
+    VkDescriptorPool dpool;
+    PahoeBuffer *pending_free;
+    uint64_t pending_free_bytes;
+    int32_t in_flight;
+} PahoeSubmitSlot;
+
 struct PahoeContext {
     VkInstance instance;
     VkPhysicalDevice phys;
@@ -75,9 +86,9 @@ struct PahoeContext {
     int32_t device_index;
     uint8_t device_uuid[16];
     VkCommandPool cmd_pool;
-    VkCommandBuffer cmd_buf;
-    VkFence fence;
-    VkDescriptorPool batch_dpool;
+    PahoeSubmitSlot slots[PAHOE_MAX_INFLIGHT];
+    uint32_t cur_slot;
+    uint32_t inflight_count;
     uint32_t batch_count;
     int32_t force_staging;
     int32_t validation_enabled;
@@ -105,7 +116,6 @@ struct PahoeContext {
     PahoeBuffer *pool_heads[PAHOE_POOL_BUCKETS];
     uint32_t pool_counts[PAHOE_POOL_BUCKETS];
     uint64_t pool_total_bytes;
-    PahoeBuffer *pending_free;
     uint64_t pending_free_bytes;
 
     /* Memory accounting (capacity-based, in bytes) for Device.memory_info(). */
@@ -189,17 +199,61 @@ static void buf_recycle(PahoeContext *ctx, PahoeBuffer *buf) {
     }
 }
 
-static void drain_pending_free(PahoeContext *ctx) {
-    PahoeBuffer *cur = ctx->pending_free;
-    ctx->pending_free = NULL;
+static void drain_slot_pending_free(PahoeContext *ctx, PahoeSubmitSlot *slot) {
+    PahoeBuffer *cur = slot->pending_free;
+    slot->pending_free = NULL;
     while (cur) {
         PahoeBuffer *next = cur->next;
         cur->next = NULL;
         uint64_t cap = cur->capacity;
+        slot->pending_free_bytes = (slot->pending_free_bytes >= cap) ? (slot->pending_free_bytes - cap) : 0u;
         ctx->pending_free_bytes = (ctx->pending_free_bytes >= cap) ? (ctx->pending_free_bytes - cap) : 0u;
         buf_recycle(ctx, cur);
         cur = next;
     }
+    if (slot->pending_free_bytes != 0u) {
+        ctx->pending_free_bytes =
+            (ctx->pending_free_bytes >= slot->pending_free_bytes)
+                ? (ctx->pending_free_bytes - slot->pending_free_bytes)
+                : 0u;
+        slot->pending_free_bytes = 0u;
+    }
+}
+
+static void drain_all_pending_free(PahoeContext *ctx) {
+    for (uint32_t i = 0; i < PAHOE_MAX_INFLIGHT; ++i) {
+        drain_slot_pending_free(ctx, &ctx->slots[i]);
+    }
+}
+
+static int32_t wait_slot(PahoeContext *ctx, uint32_t idx) {
+    PahoeSubmitSlot *slot = &ctx->slots[idx];
+    if (!slot->in_flight) return 0;
+    VkResult rc = vkWaitForFences(ctx->device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
+    slot->in_flight = 0;
+    if (ctx->inflight_count > 0u) ctx->inflight_count -= 1u;
+    if (slot->dpool) {
+        vkResetDescriptorPool(ctx->device, slot->dpool, 0);
+    }
+    drain_slot_pending_free(ctx, slot);
+    if (rc != VK_SUCCESS) {
+        set_error("vkWaitForFences failed (VkResult=%d)", (int)rc);
+        return -6;
+    }
+    return 0;
+}
+
+static int32_t wait_all_inflight(PahoeContext *ctx) {
+    int32_t first_err = 0;
+    for (uint32_t i = 0; i < PAHOE_MAX_INFLIGHT; ++i) {
+        if (ctx->slots[i].in_flight) {
+            int32_t rc = wait_slot(ctx, i);
+            if (rc != 0 && first_err == 0) {
+                first_err = rc;
+            }
+        }
+    }
+    return first_err;
 }
 
 static int32_t find_memory_type(
@@ -360,35 +414,40 @@ static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
 }
 
 static int32_t copy_buffer_sync(PahoeContext *ctx, VkBuffer src, VkBuffer dst, uint64_t size_bytes) {
-    vkResetCommandBuffer(ctx->cmd_buf, 0);
+    PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
+    if (slot->in_flight) {
+        int32_t wrc = wait_slot(ctx, ctx->cur_slot);
+        if (wrc != 0) return wrc;
+    }
+    vkResetCommandBuffer(slot->cmd_buf, 0);
     VkCommandBufferBeginInfo cbbi = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    VkResult rc = vkBeginCommandBuffer(ctx->cmd_buf, &cbbi);
+    VkResult rc = vkBeginCommandBuffer(slot->cmd_buf, &cbbi);
     if (rc != VK_SUCCESS) {
         set_error("staging vkBeginCommandBuffer failed (VkResult=%d)", (int)rc);
         return -3;
     }
     VkBufferCopy region = {.srcOffset = 0, .dstOffset = 0, .size = size_bytes};
-    vkCmdCopyBuffer(ctx->cmd_buf, src, dst, 1, &region);
-    rc = vkEndCommandBuffer(ctx->cmd_buf);
+    vkCmdCopyBuffer(slot->cmd_buf, src, dst, 1, &region);
+    rc = vkEndCommandBuffer(slot->cmd_buf);
     if (rc != VK_SUCCESS) {
         set_error("staging vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
         return -4;
     }
-    vkResetFences(ctx->device, 1, &ctx->fence);
+    vkResetFences(ctx->device, 1, &slot->fence);
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1,
-        .pCommandBuffers = &ctx->cmd_buf,
+        .pCommandBuffers = &slot->cmd_buf,
     };
-    rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
+    rc = vkQueueSubmit(ctx->queue, 1, &si, slot->fence);
     if (rc != VK_SUCCESS) {
         set_error("staging vkQueueSubmit failed (VkResult=%d)", (int)rc);
         return -5;
     }
-    rc = vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX);
+    rc = vkWaitForFences(ctx->device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
     if (rc != VK_SUCCESS) {
         set_error("staging vkWaitForFences failed (VkResult=%d)", (int)rc);
         return -6;
@@ -661,13 +720,14 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         return NULL;
     }
 
+    VkCommandBuffer cmd_bufs[PAHOE_MAX_INFLIGHT];
     VkCommandBufferAllocateInfo cbai = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
         .commandPool = ctx->cmd_pool,
         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1,
+        .commandBufferCount = PAHOE_MAX_INFLIGHT,
     };
-    rc = vkAllocateCommandBuffers(ctx->device, &cbai, &ctx->cmd_buf);
+    rc = vkAllocateCommandBuffers(ctx->device, &cbai, cmd_bufs);
     if (rc != VK_SUCCESS) {
         set_error("vkAllocateCommandBuffers failed (VkResult=%d)", (int)rc);
         pahoe_ctx_destroy(ctx);
@@ -675,13 +735,6 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     }
 
     VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    rc = vkCreateFence(ctx->device, &fci, NULL, &ctx->fence);
-    if (rc != VK_SUCCESS) {
-        set_error("vkCreateFence failed (VkResult=%d)", (int)rc);
-        pahoe_ctx_destroy(ctx);
-        return NULL;
-    }
-
     VkDescriptorPoolSize dps = {
         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_BUFFERS,
@@ -692,11 +745,20 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         .poolSizeCount = 1,
         .pPoolSizes = &dps,
     };
-    rc = vkCreateDescriptorPool(ctx->device, &dpci, NULL, &ctx->batch_dpool);
-    if (rc != VK_SUCCESS) {
-        set_error("vkCreateDescriptorPool failed (VkResult=%d)", (int)rc);
-        pahoe_ctx_destroy(ctx);
-        return NULL;
+    for (uint32_t i = 0; i < PAHOE_MAX_INFLIGHT; ++i) {
+        ctx->slots[i].cmd_buf = cmd_bufs[i];
+        rc = vkCreateFence(ctx->device, &fci, NULL, &ctx->slots[i].fence);
+        if (rc != VK_SUCCESS) {
+            set_error("vkCreateFence failed (VkResult=%d)", (int)rc);
+            pahoe_ctx_destroy(ctx);
+            return NULL;
+        }
+        rc = vkCreateDescriptorPool(ctx->device, &dpci, NULL, &ctx->slots[i].dpool);
+        if (rc != VK_SUCCESS) {
+            set_error("vkCreateDescriptorPool failed (VkResult=%d)", (int)rc);
+            pahoe_ctx_destroy(ctx);
+            return NULL;
+        }
     }
 
     return ctx;
@@ -726,47 +788,48 @@ int32_t pahoe_device_count(void) {
 }
 
 int32_t pahoe_flush(PahoeContext *ctx) {
-    if (!ctx || ctx->batch_count == 0u) return 0;
+    if (!ctx || (ctx->batch_count == 0u && ctx->inflight_count == 0u)) return 0;
 
-    VkResult rc = vkEndCommandBuffer(ctx->cmd_buf);
-    if (rc != VK_SUCCESS) {
+    if (ctx->batch_count > 0u) {
+        PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
+        VkResult rc = vkEndCommandBuffer(slot->cmd_buf);
+        if (rc != VK_SUCCESS) {
+            ctx->batch_count = 0u;
+            vkResetDescriptorPool(ctx->device, slot->dpool, 0);
+            drain_slot_pending_free(ctx, slot);
+            wait_all_inflight(ctx);
+            set_error("vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
+            return -4;
+        }
+
+        vkResetFences(ctx->device, 1, &slot->fence);
+        VkSubmitInfo si = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1,
+            .pCommandBuffers = &slot->cmd_buf,
+        };
+        rc = vkQueueSubmit(ctx->queue, 1, &si, slot->fence);
+        if (rc != VK_SUCCESS) {
+            ctx->batch_count = 0u;
+            vkResetDescriptorPool(ctx->device, slot->dpool, 0);
+            drain_slot_pending_free(ctx, slot);
+            wait_all_inflight(ctx);
+            set_error("vkQueueSubmit failed (VkResult=%d)", (int)rc);
+            return -5;
+        }
+        slot->in_flight = 1;
+        ctx->inflight_count += 1u;
         ctx->batch_count = 0u;
-        vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
-        drain_pending_free(ctx);
-        set_error("vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
-        return -4;
+        ctx->cur_slot = (ctx->cur_slot + 1u) % PAHOE_MAX_INFLIGHT;
     }
 
-    vkResetFences(ctx->device, 1, &ctx->fence);
-    VkSubmitInfo si = {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &ctx->cmd_buf,
-    };
-    rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
-    if (rc != VK_SUCCESS) {
-        ctx->batch_count = 0u;
-        vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
-        drain_pending_free(ctx);
-        set_error("vkQueueSubmit failed (VkResult=%d)", (int)rc);
-        return -5;
-    }
-    rc = vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX);
-    ctx->batch_count = 0u;
-    vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
-    drain_pending_free(ctx);
-
-    if (rc != VK_SUCCESS) {
-        set_error("vkWaitForFences failed (VkResult=%d)", (int)rc);
-        return -6;
-    }
-    return 0;
+    return wait_all_inflight(ctx);
 }
 
 void pahoe_trim_pool(PahoeContext *ctx) {
     if (!ctx || !ctx->device) return;
     pahoe_flush(ctx);
-    drain_pending_free(ctx);
+    drain_all_pending_free(ctx);
     ctx->pool_total_bytes = 0u;
     for (uint32_t b = 0; b < PAHOE_POOL_BUCKETS; ++b) {
         PahoeBuffer *cur = ctx->pool_heads[b];
@@ -785,7 +848,7 @@ void pahoe_ctx_destroy(PahoeContext *ctx) {
     if (ctx->device) {
         pahoe_flush(ctx);
         vkDeviceWaitIdle(ctx->device);
-        drain_pending_free(ctx);
+        drain_all_pending_free(ctx);
         ctx->pool_total_bytes = 0u;
         for (uint32_t b = 0; b < PAHOE_POOL_BUCKETS; ++b) {
             PahoeBuffer *cur = ctx->pool_heads[b];
@@ -804,8 +867,10 @@ void pahoe_ctx_destroy(PahoeContext *ctx) {
         if (ctx->staging_mapped) vkUnmapMemory(ctx->device, ctx->staging_mem);
         if (ctx->staging_buf) vkDestroyBuffer(ctx->device, ctx->staging_buf, NULL);
         if (ctx->staging_mem) vkFreeMemory(ctx->device, ctx->staging_mem, NULL);
-        if (ctx->batch_dpool) vkDestroyDescriptorPool(ctx->device, ctx->batch_dpool, NULL);
-        if (ctx->fence) vkDestroyFence(ctx->device, ctx->fence, NULL);
+        for (uint32_t i = 0; i < PAHOE_MAX_INFLIGHT; ++i) {
+            if (ctx->slots[i].dpool) vkDestroyDescriptorPool(ctx->device, ctx->slots[i].dpool, NULL);
+            if (ctx->slots[i].fence) vkDestroyFence(ctx->device, ctx->slots[i].fence, NULL);
+        }
         if (ctx->cmd_pool) vkDestroyCommandPool(ctx->device, ctx->cmd_pool, NULL);
         if (ctx->vkshare) {
             vkshare_device_destroy(ctx->vkshare);
@@ -1020,8 +1085,17 @@ void pahoe_buf_destroy(PahoeContext *ctx, PahoeBuffer *buf) {
     ctx->live_alloc_bytes = (ctx->live_alloc_bytes >= cap) ? (ctx->live_alloc_bytes - cap) : 0u;
     if (ctx->live_buffers > 0u) ctx->live_buffers -= 1u;
     if (ctx->batch_count > 0u) {
-        buf->next = ctx->pending_free;
-        ctx->pending_free = buf;
+        PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
+        buf->next = slot->pending_free;
+        slot->pending_free = buf;
+        slot->pending_free_bytes += cap;
+        ctx->pending_free_bytes += cap;
+    } else if (ctx->inflight_count > 0u) {
+        uint32_t last = (ctx->cur_slot + PAHOE_MAX_INFLIGHT - 1u) % PAHOE_MAX_INFLIGHT;
+        PahoeSubmitSlot *slot = &ctx->slots[last];
+        buf->next = slot->pending_free;
+        slot->pending_free = buf;
+        slot->pending_free_bytes += cap;
         ctx->pending_free_bytes += cap;
     } else {
         buf_recycle(ctx, buf);
@@ -1045,7 +1119,7 @@ int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, u
         set_error("upload size %llu exceeds buffer size %llu", (unsigned long long)size_bytes, (unsigned long long)buf->size);
         return -2;
     }
-    if (ctx->batch_count > 0u) {
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
         int32_t frc = pahoe_flush(ctx);
         if (frc != 0) return frc;
     }
@@ -1069,7 +1143,7 @@ int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst,
         set_error("download size %llu exceeds buffer size %llu", (unsigned long long)size_bytes, (unsigned long long)buf->size);
         return -2;
     }
-    if (ctx->batch_count > 0u) {
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
         int32_t frc = pahoe_flush(ctx);
         if (frc != 0) return frc;
     }
@@ -1189,7 +1263,7 @@ PahoeKernel *pahoe_kernel_create(
 
 void pahoe_kernel_destroy(PahoeContext *ctx, PahoeKernel *k) {
     if (!ctx || !k) return;
-    if (ctx->batch_count > 0u) {
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
         pahoe_flush(ctx);
     }
     if (k->pipeline) vkDestroyPipeline(ctx->device, k->pipeline, NULL);
@@ -1234,13 +1308,18 @@ int32_t pahoe_dispatch(
         if (frc != 0) return frc;
     }
 
+    PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
     if (ctx->batch_count == 0u) {
-        vkResetCommandBuffer(ctx->cmd_buf, 0);
+        if (slot->in_flight) {
+            int32_t wrc = wait_slot(ctx, ctx->cur_slot);
+            if (wrc != 0) return wrc;
+        }
+        vkResetCommandBuffer(slot->cmd_buf, 0);
         VkCommandBufferBeginInfo cbbi = {
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         };
-        VkResult rc = vkBeginCommandBuffer(ctx->cmd_buf, &cbbi);
+        VkResult rc = vkBeginCommandBuffer(slot->cmd_buf, &cbbi);
         if (rc != VK_SUCCESS) {
             set_error("vkBeginCommandBuffer failed (VkResult=%d)", (int)rc);
             return -3;
@@ -1253,7 +1332,7 @@ int32_t pahoe_dispatch(
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
         };
         vkCmdPipelineBarrier(
-            ctx->cmd_buf,
+            slot->cmd_buf,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0, 1, &mb, 0, NULL, 0, NULL
@@ -1263,7 +1342,7 @@ int32_t pahoe_dispatch(
     VkDescriptorSet dset = VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo dsai = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = ctx->batch_dpool,
+        .descriptorPool = slot->dpool,
         .descriptorSetCount = 1,
         .pSetLayouts = &k->dsl,
     };
@@ -1292,12 +1371,12 @@ int32_t pahoe_dispatch(
     }
     vkUpdateDescriptorSets(ctx->device, num_bufs, writes, 0, NULL);
 
-    vkCmdBindPipeline(ctx->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
-    vkCmdBindDescriptorSets(ctx->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->layout, 0, 1, &dset, 0, NULL);
+    vkCmdBindPipeline(slot->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
+    vkCmdBindDescriptorSets(slot->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->layout, 0, 1, &dset, 0, NULL);
     if (push_bytes > 0 && push_data) {
-        vkCmdPushConstants(ctx->cmd_buf, k->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push_data);
+        vkCmdPushConstants(slot->cmd_buf, k->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push_data);
     }
-    vkCmdDispatch(ctx->cmd_buf, gx, gy, gz);
+    vkCmdDispatch(slot->cmd_buf, gx, gy, gz);
     ctx->batch_count += 1u;
     return 0;
 }
@@ -1510,7 +1589,7 @@ int32_t pahoe_buf_export_external(
         set_error("cannot export a closed buffer");
         return -1;
     }
-    if (ctx->batch_count > 0u) {
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
         int32_t frc = pahoe_flush(ctx);
         if (frc != 0) return frc;
     }
@@ -1829,6 +1908,9 @@ int32_t pahoe_sem_import_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t
 
 void pahoe_sem_destroy(PahoeContext *ctx, PahoeSemaphore *sem) {
     if (!ctx || !sem) return;
+    if (ctx->inflight_count > 0u) {
+        wait_all_inflight(ctx);
+    }
     if (ctx->vkshare) {
         vkshare_semaphore_destroy(ctx->vkshare, &sem->handle);
     }
@@ -1840,19 +1922,25 @@ int32_t pahoe_flush_sync(
     PahoeSemaphore *wait_sem,
     uint64_t wait_value,
     PahoeSemaphore *signal_sem,
-    uint64_t signal_value
+    uint64_t signal_value,
+    int32_t wait
 ) {
     if (!ctx) {
         set_error("NULL context");
         return -1;
     }
+    PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
     int had_batch = (ctx->batch_count > 0u);
+    if (!had_batch && slot->in_flight) {
+        int32_t wrc = wait_slot(ctx, ctx->cur_slot);
+        if (wrc != 0) return wrc;
+    }
     if (had_batch) {
-        VkResult rc = vkEndCommandBuffer(ctx->cmd_buf);
+        VkResult rc = vkEndCommandBuffer(slot->cmd_buf);
         if (rc != VK_SUCCESS) {
             ctx->batch_count = 0u;
-            vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
-            drain_pending_free(ctx);
+            vkResetDescriptorPool(ctx->device, slot->dpool, 0);
+            drain_slot_pending_free(ctx, slot);
             set_error("vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
             return -4;
         }
@@ -1869,7 +1957,7 @@ int32_t pahoe_flush_sync(
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = had_batch ? 1u : 0u,
-        .pCommandBuffers = had_batch ? &ctx->cmd_buf : NULL,
+        .pCommandBuffers = had_batch ? &slot->cmd_buf : NULL,
     };
     if (wait_sem) {
         wait_sems[0] = wait_sem->handle.semaphore;
@@ -1897,26 +1985,23 @@ int32_t pahoe_flush_sync(
         si.pNext = &tssi;
     }
 
-    vkResetFences(ctx->device, 1, &ctx->fence);
-    VkResult rc = vkQueueSubmit(ctx->queue, 1, &si, ctx->fence);
+    vkResetFences(ctx->device, 1, &slot->fence);
+    VkResult rc = vkQueueSubmit(ctx->queue, 1, &si, slot->fence);
     if (rc != VK_SUCCESS) {
         if (had_batch) {
             ctx->batch_count = 0u;
-            vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
-            drain_pending_free(ctx);
+            vkResetDescriptorPool(ctx->device, slot->dpool, 0);
+            drain_slot_pending_free(ctx, slot);
         }
         set_error("vkQueueSubmit (sync) failed (VkResult=%d)", (int)rc);
         return -5;
     }
-    rc = vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX);
-    if (had_batch) {
-        ctx->batch_count = 0u;
-        vkResetDescriptorPool(ctx->device, ctx->batch_dpool, 0);
-        drain_pending_free(ctx);
-    }
-    if (rc != VK_SUCCESS) {
-        set_error("vkWaitForFences (sync) failed (VkResult=%d)", (int)rc);
-        return -6;
+    slot->in_flight = 1;
+    ctx->inflight_count += 1u;
+    ctx->batch_count = 0u;
+    ctx->cur_slot = (ctx->cur_slot + 1u) % PAHOE_MAX_INFLIGHT;
+    if (wait) {
+        return wait_all_inflight(ctx);
     }
     return 0;
 }

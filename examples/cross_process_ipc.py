@@ -94,15 +94,41 @@ def _run_worker(sock_fd: int) -> int:
                 with dlpack.import_semaphore(sem_fd, device=dev, handle_type="sync_fd") as in_sem:
                     with dlpack.export_semaphore(dev, handle_type="sync_fd") as out_sem:
                         kern(buf=shared, mult=3, add=5)
-                        dev.flush_sync(wait_sem=in_sem, signal_sem=out_sem)
+                        dev.flush_sync(wait_sem=in_sem, signal_sem=out_sem, wait=False)
                         out_fd = out_sem.export_sync_fd()
                         if out_fd >= 0:
                             ret_fds.append(out_fd)
                             ret_has_fd = True
+                        stats = dev.stats()
+                        try:
+                            _send_msg(
+                                sock,
+                                {
+                                    "has_sync_fd": ret_has_fd,
+                                    "downloads": int(stats.downloads),
+                                    "uploads": int(stats.uploads),
+                                },
+                                ret_fds,
+                            )
+                        finally:
+                            _close_fds(ret_fds)
+                            ret_fds = []
+                return 0
             elif sem_mode == "opaque_fd_timeline":
                 with dlpack.import_semaphore(sem_fd, device=dev, timeline=True, handle_type="opaque_fd") as sem:
                     kern(buf=shared, mult=3, add=5)
-                    dev.flush_sync(wait_sem=sem, wait_value=1, signal_sem=sem, signal_value=2)
+                    dev.flush_sync(wait_sem=sem, wait_value=1, signal_sem=sem, signal_value=2, wait=False)
+                    stats = dev.stats()
+                    _send_msg(
+                        sock,
+                        {
+                            "has_sync_fd": False,
+                            "downloads": int(stats.downloads),
+                            "uploads": int(stats.uploads),
+                        },
+                        [],
+                    )
+                return 0
             else:
                 kern(buf=shared, mult=3, add=5)
                 dev.sync()
@@ -173,10 +199,9 @@ def _run_parent() -> int:
                     "has_sync_fd": False,
                 }
                 if sem_mode == "sync_fd":
-                    out_sem = dlpack.export_semaphore(dev, handle_type="sync_fd")
-                    try:
+                    with dlpack.export_semaphore(dev, handle_type="sync_fd") as out_sem:
                         kern(buf=shared, mult=2, add=1)
-                        dev.flush_sync(signal_sem=out_sem)
+                        dev.flush_sync(signal_sem=out_sem, wait=False)
                         sync_fd = out_sem.export_sync_fd()
                         if sync_fd >= 0:
                             send_fds.append(sync_fd)
@@ -186,22 +211,20 @@ def _run_parent() -> int:
                         finally:
                             if sync_fd >= 0:
                                 os.close(sync_fd)
-                    finally:
-                        out_sem.close()
 
-                    reply, reply_fds = _recv_msg(parent_sock)
-                    try:
-                        ret_fd = reply_fds[0] if (reply.get("has_sync_fd") and reply_fds) else -1
-                        with dlpack.import_semaphore(ret_fd, device=dev, handle_type="sync_fd") as ret_sem:
-                            kern(buf=shared, mult=1, add=100)
-                            dev.flush_sync(wait_sem=ret_sem)
-                    finally:
-                        _close_fds(reply_fds)
+                        reply, reply_fds = _recv_msg(parent_sock)
+                        try:
+                            ret_fd = reply_fds[0] if (reply.get("has_sync_fd") and reply_fds) else -1
+                            with dlpack.import_semaphore(ret_fd, device=dev, handle_type="sync_fd") as ret_sem:
+                                kern(buf=shared, mult=1, add=100)
+                                dev.flush_sync(wait_sem=ret_sem)
+                        finally:
+                            _close_fds(reply_fds)
 
                 elif sem_mode == "opaque_fd_timeline":
                     with dlpack.export_semaphore(dev, timeline=True, initial_value=0) as tl_sem:
                         kern(buf=shared, mult=2, add=1)
-                        dev.flush_sync(signal_sem=tl_sem, signal_value=1)
+                        dev.flush_sync(signal_sem=tl_sem, signal_value=1, wait=False)
                         send_fds.append(tl_sem.fd)
                         meta["has_sync_fd"] = True
                         _send_msg(parent_sock, meta, send_fds)

@@ -335,9 +335,9 @@ def main() -> int:
                 cai_view = _CudaArrayView(cu_dptr.value, shared.shape, shared.dtype)
                 assert cai_view.__cuda_array_interface__["data"][0] == cu_dptr.value
 
-                # Pass 1 (Vulkan -> CUDA): compute on pahoe, signal timeline=1.
+                # Pass 1 (Vulkan -> CUDA): compute on pahoe, signal timeline=1 without blocking host.
                 kern(buf=shared, mult=2, add=1)
-                dev.flush_sync(signal_sem=sem, signal_value=1)
+                dev.flush_sync(signal_sem=sem, signal_value=1, wait=False)
 
                 wait_params = _CUDA_EXTERNAL_SEMAPHORE_PARAMS()
                 wait_params.params.fence.value = 1

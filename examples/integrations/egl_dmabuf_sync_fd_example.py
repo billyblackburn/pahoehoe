@@ -367,7 +367,7 @@ def main() -> int:
             if caps.semaphore_sync_fd:
                 with dlpack.export_semaphore(dev, handle_type="sync_fd") as sync_sem:
                     kern(buf=shared, mult=2, add=1)
-                    dev.flush_sync(signal_sem=sync_sem)
+                    dev.flush_sync(signal_sem=sync_sem, wait=False)
                     sync_fd = sync_sem.export_sync_fd()
                     if has_native_fence and sync_fd >= 0:
                         sync_attrs = (ctypes.c_int * 3)(

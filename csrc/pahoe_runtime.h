@@ -213,7 +213,8 @@ int32_t pahoe_flush_sync(
     PahoeSemaphore *wait_sem,
     uint64_t wait_value,
     PahoeSemaphore *signal_sem,
-    uint64_t signal_value
+    uint64_t signal_value,
+    int32_t wait
 );
 
 /* Zero-copy Vulkan DLPack capsule hooks */

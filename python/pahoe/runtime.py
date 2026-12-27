@@ -329,6 +329,7 @@ def _lib() -> ctypes.CDLL:
         ctypes.c_uint64,
         ctypes.c_void_p,
         ctypes.c_uint64,
+        ctypes.c_int32,
     ]
     lib.pahoe_flush_sync.restype = ctypes.c_int32
 
@@ -527,6 +528,9 @@ class ExternalSemaphore:
         """Temporarily import a ``SYNC_FD`` (``>= 0`` or ``-1`` already signaled) into this binary semaphore.
 
         ``vkshare`` duplicates ``fd`` internally when ``>= 0``; caller retains ownership of ``fd``.
+        Per Vulkan VUID ``01142``, do not call this on a semaphore still referenced by an
+        uncompleted ``flush_sync(..., wait=False)`` submit (use distinct semaphores per
+        in-flight pass or call ``device.sync()`` first).
         """
         if not self._ptr or not self._device._ptr:
             raise RuntimeError("ExternalSemaphore is closed")
@@ -1064,8 +1068,16 @@ class Device:
         wait_value: int = 0,
         signal_sem: Optional[ExternalSemaphore] = None,
         signal_value: int = 0,
+        wait: bool = True,
     ) -> None:
-        """Flush queued dispatches with optional external semaphore wait/signal synchronization."""
+        """Flush queued dispatches with optional external semaphore wait/signal synchronization.
+
+        When ``wait=False``, submits into the 4-slot in-flight ring and returns
+        immediately without calling ``vkWaitForFences`` so work can overlap on the GPU
+        across devices, processes, or external APIs. Subsequent host transfers
+        (``upload`` / ``download`` / ``to_numpy``), ``sync()``, ``export_external_buffer``,
+        and closing the device/semaphores automatically wait for all in-flight submits.
+        """
         if not self._ptr:
             raise RuntimeError("Device is closed")
         if wait_sem is not None:
@@ -1085,8 +1097,9 @@ class Device:
                 int(wait_value),
                 signal_sem._ptr if signal_sem is not None else None,
                 int(signal_value),
+                1 if wait else 0,
             )
-            if rc == 0:
+            if rc == 0 and wait:
                 self._record("syncs", 0, "flush_sync")
         if rc != 0:
             raise RuntimeError(f"pahoe_flush_sync failed: {_err()}")
