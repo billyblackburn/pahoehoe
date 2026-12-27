@@ -361,3 +361,51 @@ def test_cached_specialized_kernel_from_file(tmp_path):
         out = pahoe.zeros((64,), device=dev)
         k1(inp=pahoe.asarray(x_np, device=dev), outp=out)
         np.testing.assert_allclose(out.to_numpy(), x_np * 3.0, rtol=1e-5, atol=1e-5)
+
+
+def test_slangc_fallback_inline_reflection_and_cache(tmp_path, monkeypatch):
+    try:
+        from pahoe.cache import find_slangc
+
+        find_slangc()
+    except FileNotFoundError:
+        pytest.skip("slangc not available")
+    monkeypatch.setenv("PAHOE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr("pahoe.runtime.is_inprocess_slang_available", lambda: False)
+
+    rng = np.random.default_rng(21)
+    x_np = rng.normal(size=128).astype(np.float32)
+
+    with pahoe.Device(0) as dev:
+        kern = pahoe.compile_kernel(_SCALE_BIAS_SLANG, entry="scale_bias", device=dev)
+        assert kern.reflection is not None
+        assert kern.runtime_compile_info is not None and kern.runtime_compile_info.cache_hit is False
+        assert [(b.name, b.binding, b.writable) for b in kern.reflection.buffers] == [
+            ("x_buf", 0, False),
+            ("out_buf", 1, True),
+        ]
+        assert [(f.name, f.dtype, f.offset) for f in kern.reflection.push_fields] == [
+            ("n", "uint32", 0),
+            ("scale", "float32", 4),
+            ("bias", "float32", 8),
+        ]
+        x = pahoe.asarray(x_np, device=dev)
+        out = pahoe.zeros((128,), dtype=np.float32, device=dev)
+        kern(x_buf=x, out_buf=out, scale=2.5, bias=-1.25)
+        np.testing.assert_allclose(out.to_numpy(), x_np * 2.5 - 1.25, rtol=1e-5, atol=1e-5)
+
+        # File kernels take the same reflected fallback path.
+        mod_kern = dev.load_slang("ops/axpby_act.slang", entry="axpby_silu", num_buffers=3, push_bytes=12)
+        assert mod_kern.reflection is not None
+        assert "axpby_silu" in mod_kern.describe()
+
+    with pahoe.Device(0) as dev2:
+        kern2 = pahoe.compile_kernel(_SCALE_BIAS_SLANG, entry="scale_bias", device=dev2)
+        assert kern2.runtime_compile_info is not None
+        assert kern2.runtime_compile_info.cache_hit is True
+        assert kern2.reflection == kern.reflection
+
+        with pytest.raises(RuntimeError, match="requires the in-process"):
+            pahoe.compile_kernel(_SCALE_BIAS_SLANG, entry="scale_bias", device=dev2, optimize="high")
+        with pytest.raises(RuntimeError, match="requires the in-process"):
+            pahoe.compile_kernel(_SCALE_BIAS_SLANG, entry="scale_bias", device=dev2, specialize=["X"])

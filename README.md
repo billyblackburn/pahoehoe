@@ -129,7 +129,33 @@ Full surface matrix: [`docs/standards/README.md`](docs/standards/README.md) · R
 
 ## Write a custom Slang kernel
 
-Skip Vulkan binding and push-constant boilerplate — `pahoe.elementwise()` writes pure Slang underneath (inspectable via `kern.slang_source`), and `pahoe.show(kern)` prints the reflected GPU ABI:
+Every inline kernel goes through one API — `pahoe.slang_kernel(...)` compiles pure Slang and returns a reflected `pahoe.Kernel` with `.slang_source`, `.describe()`, `.summary()`, keyword dispatch, and content-addressed SPIR-V disk caching (in-process Slang with `slangc` fallback). Write arbitrary Slang directly — omit `buffers=` and the positional/`source=` string is full Slang source:
+
+```python
+kern = pahoe.slang_kernel(
+    r"""
+    [[vk::binding(0, 0)]] StructuredBuffer<float> x;
+    [[vk::binding(1, 0)]] RWStructuredBuffer<float> out_buf;
+    struct Params { uint n; float scale; };
+    [[vk::push_constant]] ConstantBuffer<Params> pc;
+
+    [shader("compute")] [numthreads(64, 1, 1)]
+    void scale_kernel(uint3 tid : SV_DispatchThreadID) {
+        if (tid.x >= pc.n) return;
+        out_buf[tid.x] = x[tid.x] * pc.scale;
+    }
+    """,
+    entry="scale_kernel",
+)
+kern(x=x, out_buf=out, scale=1.75)   # grid and n inferred from out's shape
+pahoe.show(kern)
+```
+
+The same function covers the other authoring styles:
+
+- **Built-in or file module:** `pahoe.slang_kernel(module="ops/axpby_act.slang", entry="axpby_silu")` compiles through the same reflected/cached path; inspect built-ins with `pahoe.shader_source(path)` and list them with `pahoe.shader_names()`.
+- **Body template:** pass `buffers={...}` to generate contiguous set-0 bindings, a `pc` push-constant struct, and an optional `pc.n` guard — `pahoe.slang_kernel("out[i] = pc.a * x[i];", buffers={"x": "float", "out": "rw float"}, params={"a": "float"})`. Typed buffers, `ByteAddressBuffer`s (`"byte"` / `"rw byte"`), custom `entry_args=`, and `helpers=` are supported; use `source=` for arbitrary declarations and signatures.
+- **Expression shorthand:** `pahoe.elementwise(...)` is a thin wrapper over `slang_kernel` — same `Kernel`, same ABI, same cache:
 
 ```python
 import pahoe
@@ -187,7 +213,7 @@ void saxpy_sin(uint3 tid : SV_DispatchThreadID) {
 ╰──────────────────────────────────────────────────╯
 ```
 
-Need stencils, reductions, or explicit indexing (`i`, `tid`, `pc.*`)? Use `pahoe.slang_kernel(...)` or raw `pahoe.compile_kernel(...)` — and inspect any `Array`, `Buffer`, `Device`, or `AdvisedReport` the same way with `pahoe.show(obj)`.
+For push-constant layouts with arrays or nested structs that reflection cannot pack as scalar/vector fields, pass raw `push=<bytes>` with explicit `grid=`/`threads=`. Inspect any `Array`, `Buffer`, `Kernel`, `Device`, or `AdvisedReport` with `pahoe.show(obj)`.
 
 ## Drop into SciPy
 

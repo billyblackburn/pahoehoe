@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import subprocess
 import sys
 
@@ -159,6 +160,126 @@ def test_elementwise_fused_expression():
 
         expected = np.float32(1.75) * x_np + np.sin(y_np)
         np.testing.assert_allclose(out.to_numpy(), expected, rtol=1e-5, atol=1e-5)
+
+
+def test_build_slang_source_byte_buffers_and_entry_args():
+    src = pahoe.build_slang_source(
+        "out.Store(i * 4u, x.Load(i * 4u));",
+        buffers={"x": "byte", "out": ("rw", "byte")},
+        params={"n": "uint"},
+        entry="copy_bytes",
+        entry_args="uint3 tid : SV_GroupThreadID",
+    )
+    assert "[[vk::binding(0, 0)]] ByteAddressBuffer x;" in src
+    assert "[[vk::binding(1, 0)]] RWByteAddressBuffer out;" in src
+    assert "void copy_bytes(uint3 tid : SV_GroupThreadID)" in src
+    assert "if (i >= pc.n) return;" in src
+
+    with pytest.raises(ValueError, match="auto_guard"):
+        pahoe.build_slang_source(
+            "out[i] = 1.0f;",
+            buffers={"out": "rw float"},
+            auto_guard=True,
+            entry_args="uint3 gid : SV_GroupID",
+        )
+    with pytest.raises(ValueError, match="entry_args cannot be empty"):
+        pahoe.build_slang_source("out[i] = 1.0f;", buffers={"out": "rw float"}, entry_args="  ")
+
+
+@pytest.mark.vulkan
+def test_slang_kernel_raw_source_and_builtin_module():
+    raw_src = r"""
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> out_buf;
+struct Params { uint n; float add; };
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+groupshared float tile[64];
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void raw_group_kernel(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
+    uint i = gid.x * 64u + tid.x;
+    tile[tid.x] = x[i];
+    GroupMemoryBarrierWithGroupSync();
+    if (i < pc.n) out_buf[i] = tile[tid.x] + pc.add;
+}
+"""
+    rng = np.random.default_rng(11)
+    x_np = rng.normal(size=128).astype(np.float32)
+    a_np = rng.normal(size=64).astype(np.float32)
+    b_np = rng.normal(size=64).astype(np.float32)
+
+    with pahoe.use_device(0):
+        kern = pahoe.slang_kernel(raw_src, entry="raw_group_kernel")
+        assert kern is pahoe.slang_kernel(source=raw_src, entry="raw_group_kernel")
+        assert kern.slang_source == raw_src
+        assert "raw_group_kernel(" in kern.describe()
+        assert "groupshared" in kern.slang_source
+        x = pahoe.asarray(x_np)
+        out = pahoe.zeros((128,), dtype=np.float32)
+        kern(x=x, out_buf=out, add=1.5)
+        np.testing.assert_allclose(out.to_numpy(), x_np + 1.5, rtol=1e-5, atol=1e-5)
+
+        # Built-in module source is inspectable and loads through the same API.
+        mod_src = pahoe.shader_source("ops/axpby_act.slang")
+        assert "axpby_silu" in mod_src
+        assert "ops/axpby_act.slang" in pahoe.shader_names()
+        mod_kern = pahoe.slang_kernel(module="ops/axpby_act.slang", entry="axpby_silu")
+        assert mod_kern.slang_source == mod_src
+        assert mod_kern.reflection is not None
+        a = pahoe.asarray(a_np)
+        b = pahoe.asarray(b_np)
+        fused = pahoe.zeros((64,), dtype=np.float32)
+        mod_kern(a_buf=a, b_buf=b, out_buf=fused, alpha=1.25, beta=-0.5)
+        z = np.float32(1.25) * a_np + np.float32(-0.5) * b_np
+        expected = z / (1.0 + np.exp(-z))
+        np.testing.assert_allclose(fused.to_numpy(), expected, rtol=1e-5, atol=1e-5)
+
+    with pytest.raises(ValueError, match="raw-Slang mode"):
+        pahoe.slang_kernel(source=raw_src, body="out[i] = 0;")
+    with pytest.raises(ValueError, match="raw-Slang mode"):
+        pahoe.slang_kernel(raw_src, params={"a": "float"})
+    with pytest.raises(ValueError, match="at least 1"):
+        pahoe.slang_kernel("out[i] = 0;", buffers={})
+    with pytest.raises(ValueError, match="not both"):
+        pahoe.slang_kernel(source=raw_src, module="ops/axpby_act.slang")
+    with pytest.raises(ValueError, match="requires body"):
+        pahoe.slang_kernel()
+
+
+@pytest.mark.vulkan
+def test_slang_kernel_raw_push_bytes():
+    src = r"""
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> out;
+struct Params { uint n; float4 v; float2 a[2]; float scale; };
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+[shader("compute")] [numthreads(8, 1, 1)]
+void raw_push_kernel(uint3 tid : SV_DispatchThreadID) {
+    out[tid.x] = pc.scale * (pc.a[0].x + pc.a[1].y);
+}
+"""
+    with pahoe.use_device(0):
+        kern = pahoe.slang_kernel(source=src, entry="raw_push_kernel")
+        assert kern.reflection is not None
+        assert kern.push_bytes == 64
+        fields = {f.name: (f.dtype, f.count, f.offset, f.size) for f in kern.reflection.push_fields}
+        assert fields["v"] == ("float32", 4, 16, 16)
+        assert fields["a"] == ("unknown", 1, 32, 16)
+        assert fields["scale"] == ("float32", 1, 48, 4)
+
+        out = pahoe.zeros((8,), dtype=np.float32)
+        raw = bytearray(64)
+        struct.pack_into("<I", raw, 0, 8)
+        struct.pack_into("<2f2f", raw, 32, 1.5, 2.0, 3.0, 2.25)
+        struct.pack_into("<f", raw, 48, 2.0)
+        kern(out=out, push=bytes(raw), grid=(1, 1, 1))
+        np.testing.assert_allclose(out.to_numpy(), np.full((8,), 7.5, np.float32))
+
+        with pytest.raises(ValueError, match="exactly 64 bytes"):
+            kern(out=out, push=bytes(raw[:-4]), grid=(1, 1, 1))
+        with pytest.raises(TypeError, match="Cannot pass both"):
+            kern(out=out, push=bytes(raw), scale=1.0)
+        with pytest.raises(TypeError, match="pass raw push="):
+            kern(out=out, v=(0.0, 0.0, 0.0, 0.0), a=(1.0, 2.0), scale=1.0)
 
 
 @pytest.mark.vulkan

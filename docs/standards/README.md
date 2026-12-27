@@ -58,7 +58,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   Xarray/Zarr/HDF5/Dask/Rasterio/Pillow/scikit-image/soundfile/laspy/trimesh/py-pde/PyVista/GeoStack.
   Mostly example/CI-tested bridge scripts, not new runtime promises.
 - **Custom-kernel apps & reference workloads** — `apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py`.
-  Built directly on the core Vulkan/Slang custom-kernel ABI (`compile_kernel`, reflection, `bwd_diff()` — see
+  Built directly on the core Vulkan/Slang custom-kernel ABI (`slang_kernel` / `compile_kernel`, reflection, `bwd_diff()` — see
   [`pahoe-programming-model.md`](pahoe-programming-model.md)) rather than the four array conformance surfaces;
   intentionally reference demos, not competing domain runtimes (`gguf`/`safetensors` are I/O + kernels only).
 - **Native `pahoe` extensions** — `linalg`, `sparse`, `spatial`, `random`, `fft`, `ndimage`.

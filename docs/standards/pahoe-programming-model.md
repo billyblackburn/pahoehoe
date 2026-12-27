@@ -117,17 +117,31 @@ standalone language compiler. Its stack is:
 
 ## 5. Custom-kernel ABI (Vulkan 1.2+ & Slang)
 
+- **One inline authoring API:** `pahoe.slang_kernel(source=...)` (or the first positional
+  argument when `buffers=` is omitted) compiles arbitrary Slang via `compile_kernel`;
+  `slang_kernel(module=...)` loads built-in or user `.slang` files (`pahoe.shader_source` /
+  `pahoe.shader_names` expose sources); `slang_kernel(body, buffers={...}, params={...})`
+  generates ABI boilerplate; and `elementwise(...)` is a thin expression shorthand over
+  `slang_kernel`. All return the same reflected `Kernel` with `.slang_source`, `.describe()`,
+  `.summary()`, keyword dispatch, and raw `push=<bytes>` support for push layouts that
+  reflection cannot pack as scalar/vector fields. `Device.cached_kernel(path, num_buffers,
+  push_bytes)` remains an internal-compatible file loader.
 - **Strict binding ABI:** Every kernel **MUST** use descriptor set `0`, contiguous
   `STORAGE_BUFFER` bindings `0..N-1` (`1 <= N <= 8`), and push constants `<= 128` bytes.
   Violations **MUST** fail loudly at pipeline creation / load time.
 - **SPIR-V compilation flags:** Upstream Slang compiles directly to SPIR-V with
   `-emit-spirv-directly -fvk-use-entrypoint-name -O0` (in-process `libslang-compiler.so` with
-  `PAHOE_SLANGC` / `slangc` fallback).
-- **Reflection & loud errors:** In-process reflection backs `Kernel.describe()`. Unknown kwargs,
+  `PAHOE_SLANGC` / `slangc` fallback). The `slangc` fallback applies to both file and inline
+  sources, parses `-reflection-json` into the same reflection metadata, and **MUST** raise loudly
+  for in-process-only features (link-time `specialize=` and optimization above `default`).
+- **Reflection & loud errors:** In-process reflection backs `Kernel.describe()` (with parsed
+  `slangc -reflection-json` as fallback, without custom user attributes). Unknown kwargs,
   missing push-constant fields, and missing entry points **MUST** raise explicit errors.
-- **SPIR-V disk cache:** Compiled `.spv` modules are cached under a SHA-256 key derived from the
-  compiler version, entry point, target/profile, defines, extra flags, source bytes, and all
-  included `.slang` module bytes (`PAHOE_CACHE_DIR` override).
+- **SPIR-V disk cache:** Compiled `.spv` modules and reflection `.json` sidecars are cached
+  under a SHA-256 key derived from the compiler version, entry point, target/profile,
+  optimization level, defines, extra flags, source bytes, specialization arguments, and all
+  included `.slang` module bytes (`PAHOE_CACHE_DIR` override). Both file and inline kernels use
+  the same cache directory and clearing removes both sidecars.
 - **Capability gating:** Optional Vulkan features (`shaderFloat64`, `shaderInt64`, external
   memory/semaphore extensions) **MUST** be gated on runtime `Device.info()` / `capabilities(dev)`
   probes and raise loudly when unavailable.

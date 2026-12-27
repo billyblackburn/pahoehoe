@@ -1,8 +1,9 @@
 """Content-addressed SHA-256 disk cache for Slang -> SPIR-V compilation.
 
-Hashes the .slang source file, all .slang modules in the include search paths,
-the entry point, target/profile, slangc compiler version, and extra flags so
-slangc is only invoked when inputs actually change.
+Used by both file-based and inline-source kernels: hashes the Slang source bytes,
+all ``.slang`` modules in the include search paths, the entry point, target/profile,
+optimization level, defines, extra flags, and compiler version so compilation only
+runs when inputs actually change.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ class CompileResult:
     cache_key: str
     cache_hit: bool
     compile_ms: float
+    reflection_json: Optional[str] = None
 
 
 def repo_root() -> Path:
@@ -54,6 +56,17 @@ def shader_path(rel: str | Path) -> Path:
     raise FileNotFoundError(f"Slang shader not found: {rel} (checked {candidate})")
 
 
+def shader_source(rel: str | Path) -> str:
+    """Return a built-in or user ``.slang`` file's source text."""
+    return shader_path(rel).read_text(encoding="utf-8")
+
+
+def shader_names() -> tuple[str, ...]:
+    """Return sorted built-in shader paths relative to the shader directory."""
+    root = shader_dir()
+    return tuple(sorted(str(p.relative_to(root)) for p in root.rglob("*.slang")))
+
+
 def cache_dir() -> Path:
     override = os.environ.get("PAHOE_CACHE_DIR")
     base = Path(override) if override else (Path.home() / ".cache" / "pahoehoe" / "spv")
@@ -67,7 +80,18 @@ def clear_cache() -> int:
     for f in d.glob("*.spv"):
         f.unlink(missing_ok=True)
         removed += 1
+    for f in d.glob("*.json"):
+        f.unlink(missing_ok=True)
     return removed
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def find_slangc() -> str:
@@ -120,9 +144,12 @@ def _compute_cache_key(
     defines: Sequence[str],
     extra_flags: Sequence[str],
     compiler_ver: str,
+    opt_level: int = 0,
 ) -> str:
     h = hashlib.sha256()
-    h.update(f"ver={compiler_ver}\nentry={entry}\ntarget={target}\nprofile={profile}\n".encode())
+    h.update(
+        f"ver={compiler_ver}\nentry={entry}\ntarget={target}\nprofile={profile}\nopt={int(opt_level)}\n".encode()
+    )
     for d in defines:
         h.update(f"D={d}\n".encode())
     for fl in extra_flags:
@@ -154,8 +181,15 @@ def compile_slang(
     defines: Sequence[str] = (),
     extra_flags: Sequence[str] = (),
     use_cache: bool = True,
+    opt_level: int = 0,
+    want_reflection: bool = False,
 ) -> CompileResult:
-    """Compile a ``.slang`` compute shader to SPIR-V with content-addressed caching."""
+    """Compile a ``.slang`` compute shader to SPIR-V with content-addressed caching.
+
+    ``want_reflection`` also emits/saves Slang's ``-reflection-json`` sidecar (used by
+    the external ``slangc`` fallback for inline kernels).  ``opt_level`` maps to
+    ``-O0..-O3`` and is part of the cache key.
+    """
     src_path = shader_path(source)
     inc_list = [shader_dir() / "core", shader_dir(), src_path.parent]
     if include_dirs:
@@ -179,38 +213,53 @@ def compile_slang(
         else:
             raise
 
-    key = _compute_cache_key(src_path, entry, target, profile, uniq_incs, defines, extra_flags, ver)
+    key = _compute_cache_key(src_path, entry, target, profile, uniq_incs, defines, extra_flags, ver, opt_level)
     out_spv = cache_dir() / f"{src_path.stem}_{entry}_{key}.spv"
+    out_json = out_spv.with_suffix(".json")
 
-    if use_cache and out_spv.is_file() and out_spv.stat().st_size > 0:
+    if (
+        use_cache
+        and out_spv.is_file()
+        and out_spv.stat().st_size > 0
+        and (not want_reflection or (out_json.is_file() and out_json.stat().st_size > 0))
+    ):
         t0 = time.perf_counter()
         data = out_spv.read_bytes()
+        refl_text = out_json.read_text(encoding="utf-8") if want_reflection else None
         return CompileResult(
             spv=data,
             spv_path=out_spv,
             cache_key=key,
             cache_hit=True,
             compile_ms=(time.perf_counter() - t0) * 1e3,
+            reflection_json=refl_text,
         )
 
     if exe is None:
-        from .slang_rt import compile_source_inprocess
+        from .slang_rt import _reflection_to_json, compile_source_inprocess
 
         res = compile_source_inprocess(
             src_path.read_text(encoding="utf-8"),
             entry=entry,
             module_name=src_path.stem,
             search_paths=uniq_incs,
+            optimize=opt_level,
+            use_cache=use_cache,
         )
         if not res.ok or not res.spv:
             raise RuntimeError(f"In-process Slang compile failed for {src_path.name}:{entry}\n{res.diagnostics}")
-        out_spv.write_bytes(res.spv)
+        _atomic_write_bytes(out_spv, res.spv)
+        refl_text = None
+        if want_reflection and res.reflection is not None:
+            refl_text = _reflection_to_json(res.reflection)
+            _atomic_write_bytes(out_json, refl_text.encode("utf-8"))
         return CompileResult(
             spv=res.spv,
             spv_path=out_spv,
             cache_key=key,
             cache_hit=False,
             compile_ms=res.compile_ms,
+            reflection_json=refl_text,
         )
 
     cmd = [
@@ -226,10 +275,12 @@ def compile_slang(
         entry,
         "-emit-spirv-directly",
         "-fvk-use-entrypoint-name",
-        "-O0",
+        f"-O{int(opt_level)}",
         "-o",
         str(out_spv),
     ]
+    if want_reflection:
+        cmd.extend(["-reflection-json", str(out_json)])
     for inc in uniq_incs:
         cmd.extend(["-I", str(inc)])
     for d in defines:
@@ -240,15 +291,22 @@ def compile_slang(
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     elapsed_ms = (time.perf_counter() - t0) * 1e3
     if proc.returncode != 0 or not out_spv.is_file():
+        out_json.unlink(missing_ok=True)
         raise RuntimeError(
             f"slangc failed (rc={proc.returncode}) for {src_path.name}:{entry}\n"
             f"cmd: {' '.join(cmd)}\n"
             f"stderr:\n{proc.stderr.strip()}"
         )
+    refl_text = None
+    if want_reflection:
+        if not out_json.is_file():
+            raise RuntimeError(f"slangc did not emit reflection JSON for {src_path.name}:{entry}")
+        refl_text = out_json.read_text(encoding="utf-8")
     return CompileResult(
         spv=out_spv.read_bytes(),
         spv_path=out_spv,
         cache_key=key,
         cache_hit=False,
         compile_ms=elapsed_ms,
+        reflection_json=refl_text,
     )

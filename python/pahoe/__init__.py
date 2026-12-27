@@ -18,7 +18,17 @@ from .array import (
     use_device,
     zeros,
 )
-from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
+from .cache import (
+    CompileResult,
+    cache_dir,
+    clear_cache,
+    compile_slang,
+    shader_dir,
+    shader_names,
+    shader_path,
+    shader_source,
+    slangc_version,
+)
 from .kernels import build_slang_source, elementwise, slang_kernel
 from .runtime import Buffer, Device, DeviceInfo, DeviceStats, Kernel, compile_kernel, sync_all_devices
 from .slang_rt import (
@@ -228,7 +238,9 @@ __all__ = [
     "compile_source_inprocess",
     "is_inprocess_slang_available",
     "shader_dir",
+    "shader_names",
     "shader_path",
+    "shader_source",
     "slangc_version",
     # Benchmarking
     "gpu_slug",

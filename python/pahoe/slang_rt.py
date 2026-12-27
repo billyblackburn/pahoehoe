@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
+import re
 import struct
+import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence, Union
 
-from .cache import repo_root, shader_dir
+from .cache import cache_dir, repo_root, shader_dir
 
 
 class _PahoeSlangOutput(ctypes.Structure):
@@ -101,7 +104,10 @@ class Reflection:
                 continue
             fc = fmt_map.get(fld.dtype)
             if not fc:
-                raise TypeError(f"Unsupported push-constant dtype {fld.dtype!r} for field {fld.name!r}")
+                raise TypeError(
+                    f"Push-constant field {fld.name!r} has layout dtype {fld.dtype!r} that reflection "
+                    f"cannot pack as a scalar/vector; pass raw push=<{self.push_bytes} bytes> instead"
+                )
             val = values[fld.name]
             if fld.count == 1:
                 packed = struct.pack("<" + fc, val)
@@ -121,6 +127,7 @@ class RuntimeCompileResult:
     reflection: Optional[Reflection]
     diagnostics: str
     compile_ms: float
+    cache_hit: bool = False
 
 
 def _find_slang_lib() -> Optional[Path]:
@@ -225,6 +232,319 @@ def _parse_attrs(raw_list: Any) -> tuple[UserAttribute, ...]:
     )
 
 
+def _attr_to_dict(attr: UserAttribute) -> dict[str, Any]:
+    return {"name": attr.name, "args": list(attr.args)}
+
+
+def _attr_from_dict(raw: Any) -> UserAttribute:
+    return UserAttribute(name=str(raw["name"]), args=tuple(raw.get("args", ())))
+
+
+def _reflection_to_json(refl: Reflection) -> str:
+    return json.dumps(
+        {
+            "entry": refl.entry,
+            "threadgroup": list(refl.threadgroup),
+            "buffers": [
+                {
+                    "name": b.name,
+                    "binding": b.binding,
+                    "set": b.set,
+                    "writable": b.writable,
+                    "used": b.used,
+                    "attributes": [_attr_to_dict(a) for a in b.attributes],
+                }
+                for b in refl.buffers
+            ],
+            "push_bytes": refl.push_bytes,
+            "push_used": refl.push_used,
+            "push_fields": [
+                {
+                    "name": f.name,
+                    "dtype": f.dtype,
+                    "count": f.count,
+                    "offset": f.offset,
+                    "size": f.size,
+                    "attributes": [_attr_to_dict(a) for a in f.attributes],
+                }
+                for f in refl.push_fields
+            ],
+            "attributes": [_attr_to_dict(a) for a in refl.attributes],
+        }
+    )
+
+
+def _parse_reflection(raw: dict[str, Any], entry: str) -> Reflection:
+    tg = tuple(int(v) for v in raw.get("threadgroup", [1, 1, 1]))
+    bufs = tuple(
+        sorted(
+            (
+                BufferBinding(
+                    name=b["name"],
+                    binding=int(b["binding"]),
+                    set=int(b["set"]),
+                    writable=bool(b["writable"]),
+                    used=bool(b.get("used", True)),
+                    attributes=tuple(_attr_from_dict(a) for a in (b.get("attributes") or ())),
+                )
+                for b in raw.get("buffers", [])
+            ),
+            key=lambda x: x.binding,
+        )
+    )
+    pfs = tuple(
+        PushField(
+            name=f["name"],
+            dtype=f["dtype"],
+            count=int(f["count"]),
+            offset=int(f["offset"]),
+            size=int(f["size"]),
+            attributes=tuple(_attr_from_dict(a) for a in (f.get("attributes") or ())),
+        )
+        for f in raw.get("push_fields", [])
+    )
+    return Reflection(
+        entry=raw.get("entry", entry),
+        threadgroup=(tg[0], tg[1], tg[2]) if len(tg) >= 3 else (1, 1, 1),
+        buffers=bufs,
+        push_bytes=int(raw.get("push_bytes", 0)),
+        push_fields=pfs,
+        push_used=bool(raw.get("push_used", True)),
+        attributes=tuple(_attr_from_dict(a) for a in (raw.get("attributes") or ())),
+    )
+
+
+def _compiler_fingerprint() -> str:
+    path = _find_slang_lib()
+    if path is None:
+        return "inprocess-slang"
+    try:
+        st = path.stat()
+        return f"inprocess-slang:{path.resolve()}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return "inprocess-slang"
+
+
+_MODULE_DIGEST_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _modules_digest(incs: Sequence[Path]) -> str:
+    h = hashlib.sha256()
+    seen: set[Path] = set()
+    for inc in incs:
+        if not inc.is_dir():
+            continue
+        for mod in sorted(inc.rglob("*.slang")):
+            rp = mod.resolve()
+            if rp in seen:
+                continue
+            seen.add(rp)
+            try:
+                st = rp.stat()
+            except OSError:
+                continue
+            key = (str(rp), st.st_mtime_ns, st.st_size)
+            digest = _MODULE_DIGEST_CACHE.get(key)
+            if digest is None:
+                try:
+                    digest = hashlib.sha256(rp.read_bytes()).hexdigest()
+                except OSError:
+                    continue
+                _MODULE_DIGEST_CACHE[key] = digest
+            h.update(str(mod.relative_to(inc)).encode("utf-8"))
+            h.update(b"\0")
+            h.update(digest.encode("ascii"))
+            h.update(b"\n")
+    return h.hexdigest()
+
+
+def _safe_cache_part(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", text)[:80] or "x"
+
+
+def _spv_used_resource_names(spv: bytes) -> tuple[set[str], set[str]]:
+    """Return ``(buffer_names, push_constant_names)`` actually emitted in SPIR-V.
+
+    Multi-entry ``.slang`` modules can declare different resource sets at overlapping
+    binding indices for different entry points; Slang's module-level reflection lists all
+    of them, while the linked SPIR-V contains only the variables used by the selected
+    entry point (retained with ``OpName`` debug names).
+    """
+    if len(spv) < 20 or len(spv) % 4 != 0:
+        return set(), set()
+    words = struct.unpack(f"<{len(spv) // 4}I", spv)
+    if words[0] != 0x07230203:
+        return set(), set()
+    names: dict[int, str] = {}
+    buf_ids: set[int] = set()
+    push_ids: set[int] = set()
+    i = 5
+    nwords = len(words)
+    while i < nwords:
+        w = words[i]
+        wc = w >> 16
+        op = w & 0xFFFF
+        if wc == 0 or i + wc > nwords:
+            break
+        if op == 5 and wc >= 3:  # OpName
+            raw = struct.pack(f"<{wc - 2}I", *words[i + 2 : i + wc])
+            names[words[i + 1]] = raw.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+        elif op == 59 and wc >= 4:  # OpVariable
+            rid = words[i + 2]
+            storage_class = words[i + 3]
+            if storage_class in (2, 12):  # Uniform / StorageBuffer
+                buf_ids.add(rid)
+            elif storage_class == 9:  # PushConstant
+                push_ids.add(rid)
+        i += wc
+    return ({names[i] for i in buf_ids if i in names}, {names[i] for i in push_ids if i in names})
+
+
+def _filter_reflection_with_spv(refl: Reflection, spv: bytes) -> Reflection:
+    """Drop overlapping module-level parameters not used by the selected entry point."""
+    bindings = [b.binding for b in refl.buffers]
+    if len(set(bindings)) == len(bindings):
+        return refl
+    used_names, _ = _spv_used_resource_names(spv)
+    if not used_names:
+        return refl
+    filtered = tuple(b for b in refl.buffers if b.name in used_names)
+    if not filtered:
+        return refl
+    return replace(refl, buffers=filtered)
+
+
+def _source_cache_paths(entry: str, module_name: str, key: str) -> tuple[Path, Path]:
+    stem = f"src_{_safe_cache_part(module_name)}_{_safe_cache_part(entry)}_{key}"
+    d = cache_dir()
+    return d / f"{stem}.spv", d / f"{stem}.json"
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+_SCALAR_TYPE_ALIASES = {
+    "half": "float16",
+    "float": "float32",
+    "double": "float64",
+    "int": "int32",
+    "uint": "uint32",
+    "int8_t": "int8",
+    "uint8_t": "uint8",
+    "int16_t": "int16",
+    "uint16_t": "uint16",
+    "int32_t": "int32",
+    "uint32_t": "uint32",
+    "int64_t": "int64",
+    "uint64_t": "uint64",
+}
+
+
+def _slangc_scalar_type(t: Any) -> tuple[str, int]:
+    """Mirror csrc/pahoe_slang.cpp push-field reflection from slangc JSON."""
+    if not isinstance(t, dict):
+        return "unknown", 1
+    kind = t.get("kind")
+    if kind == "scalar":
+        raw = str(t.get("scalarType", "unknown"))
+        return _SCALAR_TYPE_ALIASES.get(raw, raw), 1
+    if kind == "vector":
+        dtype, _ = _slangc_scalar_type(t.get("elementType"))
+        return dtype, int(t.get("elementCount", 1))
+    return "unknown", 1
+
+
+def _parse_slangc_reflection(raw: dict[str, Any], entry: str) -> Reflection:
+    """Convert ``slangc -reflection-json`` output into pahoehoe's :class:`Reflection`."""
+    entry_points = raw.get("entryPoints") or []
+    entry_info = next((ep for ep in entry_points if ep.get("name") == entry), None)
+    if entry_info is None and len(entry_points) == 1:
+        entry_info = entry_points[0]
+
+    tg_raw = (entry_info or {}).get("threadGroupSize") or [1, 1, 1]
+    tg = tuple(int(v) for v in tg_raw)
+    threadgroup = (tg[0], tg[1], tg[2]) if len(tg) >= 3 else (1, 1, 1)
+
+    used_by_name: dict[str, bool] = {}
+    for b in (entry_info or {}).get("bindings") or []:
+        name = b.get("name")
+        if not isinstance(name, str):
+            continue
+        binding = b.get("binding") or {}
+        used_val = b.get("used", binding.get("used", None))
+        if used_val is not None:
+            used_by_name[name] = bool(used_val)
+
+    buffers: list[BufferBinding] = []
+    push_fields: list[PushField] = []
+    push_bytes = 0
+
+    for p in raw.get("parameters") or []:
+        if not isinstance(p, dict):
+            continue
+        pname = str(p.get("name") or f"buf{len(buffers)}")
+        binding = p.get("binding") or {}
+        bkind = binding.get("kind")
+        ptype = p.get("type") or {}
+        if bkind == "pushConstantBuffer":
+            elem = ptype.get("elementType") or {}
+            evl_binding = ((ptype.get("elementVarLayout") or {}).get("binding")) or {}
+            if "size" in evl_binding:
+                push_bytes = int(evl_binding["size"])
+            elif elem.get("sizes"):
+                first = elem["sizes"][0] or {}
+                if "value" in first:
+                    push_bytes = int(first["value"])
+            for f in elem.get("fields") or []:
+                if not isinstance(f, dict):
+                    continue
+                fb = f.get("binding") or {}
+                dtype, count = _slangc_scalar_type(f.get("type"))
+                push_fields.append(
+                    PushField(
+                        name=str(f.get("name") or ""),
+                        dtype=dtype,
+                        count=count,
+                        offset=int(fb.get("offset", 0)),
+                        size=int(fb.get("size", 0)),
+                    )
+                )
+            if push_bytes == 0 and push_fields:
+                push_bytes = max(f.offset + f.size for f in push_fields)
+            continue
+
+        if bkind != "descriptorTableSlot" and ptype.get("kind") != "resource":
+            continue
+        if "index" not in binding:
+            continue
+        access = ptype.get("access")
+        writable = access in ("readWrite", "write")
+        buffers.append(
+            BufferBinding(
+                name=pname,
+                binding=int(binding["index"]),
+                set=int(binding.get("space", binding.get("set", 0))),
+                writable=writable,
+                used=used_by_name.get(pname, True),
+            )
+        )
+
+    return Reflection(
+        entry=entry_info.get("name", entry) if entry_info else entry,
+        threadgroup=threadgroup,
+        buffers=tuple(sorted(buffers, key=lambda x: x.binding)),
+        push_bytes=push_bytes,
+        push_fields=tuple(push_fields),
+        push_used=push_bytes > 0,
+    )
+
+
 def compile_source_inprocess(
     source_code: str,
     *,
@@ -233,6 +553,7 @@ def compile_source_inprocess(
     search_paths: Optional[Iterable[str | Path]] = None,
     specialize: Optional[Sequence[str]] = None,
     optimize: Union[str, int] = "default",
+    use_cache: bool = True,
 ) -> RuntimeCompileResult:
     """Compile a Slang source string in-process to SPIR-V and reflect its layout.
 
@@ -263,6 +584,38 @@ def compile_source_inprocess(
     spec_t = ctypes.c_char_p * len(spec_list)
     c_specs = spec_t(*spec_list) if spec_list else None
 
+    cache_key: Optional[str] = None
+    spv_path: Optional[Path] = None
+    json_path: Optional[Path] = None
+    if use_cache:
+        h = hashlib.sha256()
+        h.update(b"pahoe-source-v1\n")
+        h.update(f"ver={_compiler_fingerprint()}\nentry={entry}\nmodule={module_name}\nopt={opt_level}\n".encode("utf-8"))
+        for spec in (specialize or ()):
+            h.update(f"spec={spec}\n".encode("utf-8"))
+        h.update(b"--MODULES--\n")
+        h.update(_modules_digest([Path(p) for p in incs]).encode("ascii"))
+        h.update(b"\n--SRC--\n")
+        h.update(source_code.encode("utf-8"))
+        cache_key = h.hexdigest()[:32]
+        spv_path, json_path = _source_cache_paths(entry, module_name, cache_key)
+        if spv_path.is_file() and json_path.is_file():
+            try:
+                t0 = time.perf_counter()
+                spv_cached = spv_path.read_bytes()
+                refl_cached = _parse_reflection(json.loads(json_path.read_text(encoding="utf-8")), entry)
+                refl_cached = _filter_reflection_with_spv(refl_cached, spv_cached)
+                return RuntimeCompileResult(
+                    True,
+                    spv_cached,
+                    refl_cached,
+                    "",
+                    (time.perf_counter() - t0) * 1e3,
+                    True,
+                )
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                pass
+
     t0 = time.perf_counter()
     ptr = lib.pahoe_slang_compile_source_ex(
         module_name.encode("utf-8"),
@@ -288,43 +641,74 @@ def compile_source_inprocess(
         refl_obj: Optional[Reflection] = None
         if out.reflection_json:
             raw = json.loads(out.reflection_json.decode("utf-8"))
-            tg = tuple(int(v) for v in raw.get("threadgroup", [1, 1, 1]))
-            bufs = tuple(
-                sorted(
-                    (
-                        BufferBinding(
-                            name=b["name"],
-                            binding=int(b["binding"]),
-                            set=int(b["set"]),
-                            writable=bool(b["writable"]),
-                            used=bool(b.get("used", True)),
-                            attributes=_parse_attrs(b.get("attributes")),
-                        )
-                        for b in raw.get("buffers", [])
-                    ),
-                    key=lambda x: x.binding,
-                )
-            )
-            pfs = tuple(
-                PushField(
-                    name=f["name"],
-                    dtype=f["dtype"],
-                    count=int(f["count"]),
-                    offset=int(f["offset"]),
-                    size=int(f["size"]),
-                    attributes=_parse_attrs(f.get("attributes")),
-                )
-                for f in raw.get("push_fields", [])
-            )
-            refl_obj = Reflection(
-                entry=raw.get("entry", entry),
-                threadgroup=(tg[0], tg[1], tg[2]),
-                buffers=bufs,
-                push_bytes=int(raw.get("push_bytes", 0)),
-                push_fields=pfs,
-                push_used=bool(raw.get("push_used", True)),
-                attributes=_parse_attrs(raw.get("attributes")),
-            )
-        return RuntimeCompileResult(True, spv, refl_obj, diag, elapsed_ms)
+            refl_obj = _filter_reflection_with_spv(_parse_reflection(raw, entry), spv)
+        if use_cache and cache_key and spv_path is not None and json_path is not None:
+            try:
+                if refl_obj is not None:
+                    _atomic_write_bytes(json_path, _reflection_to_json(refl_obj).encode("utf-8"))
+                else:
+                    json_path.unlink(missing_ok=True)
+                _atomic_write_bytes(spv_path, spv)
+            except OSError:
+                pass
+        return RuntimeCompileResult(True, spv, refl_obj, diag, elapsed_ms, False)
     finally:
         lib.pahoe_slang_free_output(ptr)
+
+
+def compile_source_slangc(
+    source_code: str,
+    *,
+    entry: str = "main",
+    module_name: str = "live_shader",
+    search_paths: Optional[Iterable[str | Path]] = None,
+    specialize: Optional[Sequence[str]] = None,
+    optimize: Union[str, int] = "default",
+    use_cache: bool = True,
+) -> RuntimeCompileResult:
+    """Fallback inline-source compiler using the external ``slangc`` executable.
+
+    Used only when ``libpahoe_slang.so`` cannot be loaded.  Reflection is parsed from
+    ``slangc -reflection-json`` and cached alongside the SPIR-V (without custom user
+    attributes, which require the in-process compiler); link-time ``specialize`` is
+    not supported by this path and raises loudly.
+    """
+    from .cache import compile_slang, find_slangc
+
+    opt_level = _normalize_opt_level(optimize)
+    if specialize:
+        raise RuntimeError(
+            "Link-time specialization (specialize=...) requires the in-process Slang compiler "
+            "(libpahoe_slang.so); install/build the pahoehoe native extension or omit specialize=."
+        )
+    if opt_level > 1:
+        raise RuntimeError(
+            "Using optimize= above 'default' with the slangc fallback requires the in-process "
+            "Slang compiler (libpahoe_slang.so); use optimize='default' or 'none' instead."
+        )
+    try:
+        find_slangc()
+    except FileNotFoundError as exc:
+        err = inprocess_slang_error()
+        detail = f" (in-process compiler error: {err})" if err else ""
+        raise FileNotFoundError(
+            "No Slang compiler available for inline kernels: libpahoe_slang.so could not be loaded "
+            f"and slangc was not found{detail}."
+        ) from exc
+
+    with tempfile.TemporaryDirectory(prefix="pahoe_inline_") as td:
+        src_file = Path(td) / f"{_safe_cache_part(module_name)}.slang"
+        src_file.write_text(source_code, encoding="utf-8")
+        inc_dirs = [Path(p) for p in search_paths] if search_paths is not None else None
+        cr = compile_slang(
+            src_file,
+            entry=entry,
+            include_dirs=inc_dirs,
+            use_cache=use_cache,
+            opt_level=0,
+            want_reflection=True,
+        )
+    refl_obj: Optional[Reflection] = None
+    if cr.reflection_json:
+        refl_obj = _filter_reflection_with_spv(_parse_slangc_reflection(json.loads(cr.reflection_json), entry), cr.spv)
+    return RuntimeCompileResult(True, cr.spv, refl_obj, "", cr.compile_ms, cr.cache_hit)

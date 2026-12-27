@@ -17,7 +17,14 @@ import numpy as np
 
 from ._pretty import fmt_bytes, render_box
 from .cache import CompileResult, compile_slang, repo_root, shader_path
-from .slang_rt import Reflection, RuntimeCompileResult, _normalize_opt_level, compile_source_inprocess
+from .slang_rt import (
+    Reflection,
+    RuntimeCompileResult,
+    _normalize_opt_level,
+    compile_source_inprocess,
+    compile_source_slangc,
+    is_inprocess_slang_available,
+)
 
 
 class _PahoeDeviceInfoC(ctypes.Structure):
@@ -743,6 +750,7 @@ class Kernel:
         *,
         grid: Optional[Tuple[int, int, int]] = None,
         threads: Optional[int | Tuple[int, ...]] = None,
+        push: Optional[bytes] = None,
         **kwargs,
     ) -> None:
         """Reflect-driven dispatch: pass buffers/Arrays and push-constant fields by Slang name.
@@ -751,16 +759,27 @@ class Kernel:
         (if given) or from the shape of the first writable buffer using the reflected
         ``[numthreads(tx, ty, tz)]`` threadgroup size. Missing ``n``, ``width``, or ``height``
         push-constant fields are also auto-populated from that buffer's shape.
+
+        For push-constant layouts that reflection cannot model as scalar/vector fields
+        (arrays, matrices, nested structs), pass ``push=<raw bytes>`` and omit the push-field
+        keyword arguments; explicit ``grid``/``threads`` still control the dispatch.
         """
         if self.reflection is None:
             raise RuntimeError("Keyword dispatch requires reflection metadata (use compile_kernel / load_slang_source).")
 
-        known_names = {bb.name for bb in self.reflection.buffers} | {f.name for f in self.reflection.push_fields}
+        push_field_names = {f.name for f in self.reflection.push_fields}
+        known_names = {bb.name for bb in self.reflection.buffers} | push_field_names
         unknown = [k for k in kwargs if k not in known_names]
         if unknown:
             raise TypeError(
                 f"Unexpected keyword argument(s) for kernel {self.reflection.entry!r}: {', '.join(sorted(unknown))}"
             )
+        if push is not None:
+            supplied_push = sorted(k for k in kwargs if k in push_field_names)
+            if supplied_push:
+                raise TypeError(
+                    f"Cannot pass both raw push= bytes and push-constant keyword argument(s): {', '.join(supplied_push)}"
+                )
 
         bufs: list[object] = []
         target_buf: object | None = None
@@ -811,8 +830,15 @@ class Kernel:
                 if "height" in field_names and "height" not in push_vals:
                     push_vals["height"] = int(shape[-2])
 
-        push = self.reflection.pack_push(push_vals, strict=True)
-        self.dispatch(bufs, grid, push=push)
+        if push is None:
+            packed_push = self.reflection.pack_push(push_vals, strict=True)
+        else:
+            packed_push = bytes(push)
+            if len(packed_push) != self.reflection.push_bytes:
+                raise ValueError(
+                    f"Raw push= must be exactly {self.reflection.push_bytes} bytes for {self.reflection.entry!r}, got {len(packed_push)}"
+                )
+        self.dispatch(bufs, grid, push=packed_push)
 
     def dispatch(
         self,
@@ -1062,7 +1088,13 @@ class Device:
         num_buffers: int,
         push_bytes: int = 0,
     ) -> Kernel:
-        """Load and cache a compiled Slang kernel on this Device (thread-safe)."""
+        """Load and cache a compiled ``.slang`` file kernel on this Device (thread-safe).
+
+        Retained for built-in operators and compatibility; user-authored kernels should use
+        :func:`pahoe.slang_kernel` or :func:`pahoe.compile_kernel`.  When reflection is
+        available (in-process Slang or the ``slangc`` fallback), the returned :class:`Kernel`
+        supports keyword dispatch and ``num_buffers``/``push_bytes`` are informational.
+        """
         key = (str(source), entry, int(num_buffers), int(push_bytes))
         with self._lock:
             kern = self._kernel_cache.get(key)
@@ -1317,6 +1349,35 @@ class Device:
         extra_flags: Sequence[str] = (),
         use_cache: bool = True,
     ) -> Kernel:
+        """Load a ``.slang`` file kernel through the same compiled/reflected path as inline kernels.
+
+        The file is read and compiled through :meth:`load_slang_source` (in-process Slang with
+        ``slangc`` fallback) using the content-addressed source cache and reflection metadata.
+        Multi-entry built-in modules whose selected entry uses overlapping or non-contiguous
+        bindings fall back to the explicit ``num_buffers`` / ``push_bytes`` ABI; ``defines`` /
+        ``extra_flags`` (``slangc``-only) also use the explicit path without reflection.
+        """
+        if not defines and not extra_flags:
+            path = shader_path(source)
+            search_paths = [path.parent]
+            if include_dirs:
+                search_paths.extend(include_dirs)
+            try:
+                kern = self.load_slang_source(
+                    path.read_text(encoding="utf-8"),
+                    entry=entry,
+                    module_name=path.stem,
+                    search_paths=search_paths,
+                    use_cache=use_cache,
+                )
+            except ValueError:
+                # Multi-entry built-in modules may reuse bindings across entries or omit a
+                # middle binding for a particular entry; fall back to the explicit ABI below.
+                kern = None
+            if kern is not None:
+                if kern.num_buffers == int(num_buffers) and kern.push_bytes == int(push_bytes):
+                    return kern
+                kern.close()
         res = compile_slang(
             source,
             entry=entry,
@@ -1348,18 +1409,27 @@ class Device:
         search_paths: Optional[Iterable[str | Path]] = None,
         specialize: Optional[Sequence[str]] = None,
         optimize: str | int = "default",
+        use_cache: bool = True,
     ) -> Kernel:
-        """Compile Slang source in-process via libslang-compiler.so with full reflection."""
-        res = compile_source_inprocess(
+        """Compile Slang source with reflection, using the in-process compiler or ``slangc`` fallback.
+
+        The in-process ``libslang-compiler.so`` bridge provides full reflection (including user
+        attributes) and link-time specialization.  If it is unavailable, the same source path is
+        compiled through ``slangc`` with parsed ``-reflection-json`` metadata (no user attributes
+        or ``specialize=``).
+        """
+        compile_fn = compile_source_inprocess if is_inprocess_slang_available() else compile_source_slangc
+        res = compile_fn(
             source_code,
             entry=entry,
             module_name=module_name,
             search_paths=search_paths,
             specialize=specialize,
             optimize=optimize,
+            use_cache=use_cache,
         )
         if not res.ok or res.reflection is None:
-            raise RuntimeError(f"In-process Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
+            raise RuntimeError(f"Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
         refl = res.reflection
         if len(refl.buffers) == 0:
             raise ValueError(
@@ -1403,25 +1473,31 @@ class Device:
         entry: str = "main",
         specialize: Sequence[str] = (),
         optimize: str | int = "high",
+        use_cache: bool = True,
     ) -> Kernel:
         """Compile and cache a link-time-specialized Slang kernel from a shader file."""
         spec_key = tuple(str(s) for s in specialize)
         opt_key = _normalize_opt_level(optimize)
         key = ("__spec_file__", str(rel_path), entry, spec_key, opt_key)
-        with self._lock:
-            kern = self._kernel_cache.get(key)
-            if kern is None:
-                p = Path(rel_path) if Path(rel_path).is_file() else shader_path(str(rel_path))
-                kern = self.load_slang_source(
-                    p.read_text(encoding="utf-8"),
-                    entry=entry,
-                    module_name=p.stem,
-                    search_paths=[p.parent],
-                    specialize=spec_key,
-                    optimize=opt_key,
-                )
+        if use_cache:
+            with self._lock:
+                kern = self._kernel_cache.get(key)
+                if kern is not None:
+                    return kern
+        p = Path(rel_path) if Path(rel_path).is_file() else shader_path(str(rel_path))
+        kern = self.load_slang_source(
+            p.read_text(encoding="utf-8"),
+            entry=entry,
+            module_name=p.stem,
+            search_paths=[p.parent],
+            specialize=spec_key,
+            optimize=opt_key,
+            use_cache=use_cache,
+        )
+        if use_cache:
+            with self._lock:
                 self._kernel_cache[key] = kern
-            return kern
+        return kern
 
     def close(self) -> None:
         if self._ptr:
@@ -1470,12 +1546,17 @@ def compile_kernel(
     search_paths: Optional[Iterable[str | Path]] = None,
     specialize: Optional[Sequence[str]] = None,
     optimize: str | int = "default",
+    module_name: Optional[str] = None,
+    use_cache: bool = True,
 ) -> Kernel:
-    """Compile a Slang compute kernel in-process with reflection, caching, and auto-grid dispatch.
+    """Compile a Slang compute kernel from source text with reflection and auto-grid dispatch.
 
-    If ``entry`` is omitted, the first ``[shader("compute")]`` entry point in ``source_code``
-    is selected automatically (falling back to ``"main"``). Compiled pipelines are cached on
-    the target ``Device`` by ``(sha256(source_code), entry, specialize, optimize)``.
+    This is the raw, general inline-kernel entry point; :func:`pahoe.slang_kernel` adds a
+    boilerplate generator on top of it.  If ``entry`` is omitted, the first
+    ``[shader("compute")]`` entry point in ``source_code`` is selected automatically (falling
+    back to ``"main"``).  Successful compiles are cached on disk by source/entry/specialization/
+    optimization/compiler fingerprint (``use_cache=False`` bypasses it) and on the target
+    ``Device``.
     """
     from .array import default_device
 
@@ -1487,16 +1568,21 @@ def compile_kernel(
     spec_key = tuple(str(s) for s in (specialize or ()))
     opt_key = _normalize_opt_level(optimize)
     src_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()[:24]
-    cache_key = ("__source__", src_hash, entry, spec_key, opt_key)
-    kern = dev._kernel_cache.get(cache_key)
-    if kern is None:
-        kern = dev.load_slang_source(
-            source_code,
-            entry=entry,
-            module_name=f"kern_{src_hash[:12]}",
-            search_paths=search_paths,
-            specialize=spec_key,
-            optimize=opt_key,
-        )
+    mod_name = module_name or f"kern_{src_hash[:12]}"
+    cache_key = ("__source__", src_hash, entry, spec_key, opt_key, mod_name)
+    if use_cache:
+        kern = dev._kernel_cache.get(cache_key)
+        if kern is not None:
+            return kern
+    kern = dev.load_slang_source(
+        source_code,
+        entry=entry,
+        module_name=mod_name,
+        search_paths=search_paths,
+        specialize=spec_key,
+        optimize=opt_key,
+        use_cache=use_cache,
+    )
+    if use_cache:
         dev._kernel_cache[cache_key] = kern
     return kern
