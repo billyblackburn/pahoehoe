@@ -723,17 +723,28 @@ def main() -> int:
             assert st.uploads == 0 and st.upload_bytes == 0, f"Unexpected host uploads: {st}"
             assert st.downloads == 0 and st.download_bytes == 0, f"Unexpected host downloads: {st}"
 
-            # Release per-frame return semaphores cleanly after GL finishes.
+            # Verification readback while VkDevice is still live (NVIDIA invalidates
+            # shared GL/EGL context state if VkDevice is destroyed before GL teardown).
             gl.glFinish()
             dev.sync()
+            rendered = np.empty((h, w, 4), dtype=np.uint8)
+            gl_bind_fbo(GL_FRAMEBUFFER, gl_fbo)
+            gl.glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rendered.ctypes.data_as(ctypes.c_void_p))
+            gl.glFinish()
+
+            for s in gl_sems:
+                if s.value and gl_delete_sem is not None:
+                    gl_delete_sem(1, ctypes.byref(s))
+            gl_sems.clear()
+            if gl_pbo.value:
+                gl.glDeleteBuffers(1, ctypes.byref(gl_pbo))
+                gl_pbo = ctypes.c_uint(0)
+            if gl_mem.value and gl_delete_mem is not None:
+                gl_delete_mem(1, ctypes.byref(gl_mem))
+                gl_mem = ctypes.c_uint(0)
+            gl.glFinish()
             for sem in keep_g2v_sems:
                 sem.close()
-
-        # Verification readback (NOT part of the zero-copy pipeline loop).
-        rendered = np.empty((h, w, 4), dtype=np.uint8)
-        gl_bind_fbo(GL_FRAMEBUFFER, gl_fbo)
-        gl.glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rendered.ctypes.data_as(ctypes.c_void_p))
-        gl.glFinish()
 
         ref_spec = np.fft.rfft2(img_np)
         ref_blur = np.fft.irfft2(ref_spec * np.fft.rfft2(_build_kernel_padded(gauss, h, w)), s=(h, w))

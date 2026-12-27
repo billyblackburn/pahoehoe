@@ -998,7 +998,7 @@ def main() -> int:
             _wbs = pahoe.fft.rfft2(_wb)
             _wgx = pahoe.fft.irfft2(_wbs * sx_spec, s=(h, w))
             _we = pahoe.sqrt(_wgx * _wgx)
-            write_feat(blur=_wb, edges=_we, feat=shared_feat)
+            write_feat(blur=_wb, edges=_we, feat=shared_feat, n=h * w)
             if shared_feat_cu is not None:
                 pack_rgba_feat(feat=shared_feat_cu, rgba=shared_rgba, edge_gain=EDGE_GAIN, blur_mix=BLUR_MIX)
             dev.sync()
@@ -1026,7 +1026,7 @@ def main() -> int:
                 gx = pahoe.fft.irfft2(b_spec * sx_spec, s=(h, w))
                 gy = pahoe.fft.irfft2(b_spec * sy_spec, s=(h, w))
                 edges = pahoe.sqrt(gx * gx + gy * gy)
-                write_feat(blur=blur, edges=edges, feat=shared_feat)
+                write_feat(blur=blur, edges=edges, feat=shared_feat, n=h * w)
                 dev.flush_sync(signal_sem=tl_sem, signal_value=1, wait=False)
 
                 # Stage 2 (CUDA): wait on timeline=1 on non-blocking CUstream.
