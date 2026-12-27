@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Tuple, Uni
 
 import numpy as np
 
+from ._pretty import fmt_bytes, render_box
 from .runtime import Buffer, Device
 
 __array_api_version__ = "2025.12"
@@ -1176,6 +1177,29 @@ class Array:
 
     def __repr__(self) -> str:
         return f"pahoe.Array(shape={self._shape}, dtype={self.dtype}, device={self.device.name!r})"
+
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a zero-transfer Unicode box summary of this Array's metadata and backing Buffer."""
+        buf = self._buffer
+        state = "live" if buf._ptr else "closed"
+        logical_bytes = self.size * self.dtype.itemsize
+        backing_bytes = buf.nbytes if buf._ptr else 0
+        size_str = (
+            fmt_bytes(logical_bytes)
+            if backing_bytes == logical_bytes or not buf._ptr
+            else f"{fmt_bytes(logical_bytes)} (backing {fmt_bytes(backing_bytes)})"
+        )
+        rows = [
+            ("shape", str(self._shape)),
+            ("dtype", str(self.dtype)),
+            ("elements", f"{self.size:,}"),
+            ("size", size_str),
+            ("device", self.device.name if self.device._ptr else "closed"),
+            ("device_local", str(buf.is_device_local) if buf._ptr else "n/a"),
+            ("external", str(buf.is_external) if buf._ptr else "n/a"),
+            ("buffer", state),
+        ]
+        return render_box("Array", [(None, rows)], color=color)
 
     def __getitem__(self, key) -> "Array":
         return _slice_array(self, key)

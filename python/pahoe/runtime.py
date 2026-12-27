@@ -71,6 +71,23 @@ class DeviceInfo:
             parts.append("i64")
         return " · ".join(parts)
 
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a formatted Unicode box describing this Vulkan device's capabilities."""
+        driver_desc = " ".join(part for part in (self.driver_name, self.driver_info) if part) or "n/a"
+        rows = [
+            ("name", self.name),
+            ("vulkan_api", self.api_version),
+            ("driver", driver_desc),
+            ("pci_ids", f"vendor=0x{self.vendor_id:04x} device=0x{self.device_id:04x}"),
+            ("subgroup_size", str(self.subgroup_size)),
+            ("max_wg_size", str(self.max_workgroup_size)),
+            ("max_push_const", f"{self.max_push_constant_size} B"),
+            ("memory_mode", self.memory_mode),
+            ("float64 / int64", f"{self.has_float64} / {self.has_int64}"),
+            ("validation", str(self.validation_enabled)),
+        ]
+        return render_box(f"DeviceInfo · {self.name}", [(None, rows)], color=color)
+
 
 class _PahoeMemoryInfoC(ctypes.Structure):
     _fields_ = [
@@ -194,6 +211,16 @@ class DeviceStats:
             f"downloads={self.downloads} ({fmt_bytes(self.download_bytes)}) | "
             f"syncs={self.syncs}"
         )
+
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a formatted Unicode box of dispatch and transfer counters."""
+        rows = [
+            ("dispatches", f"{self.dispatches:,}"),
+            ("uploads", f"{self.uploads:,} ({fmt_bytes(self.upload_bytes)})"),
+            ("downloads", f"{self.downloads:,} ({fmt_bytes(self.download_bytes)})"),
+            ("syncs", f"{self.syncs:,}"),
+        ]
+        return render_box("DeviceStats", [(None, rows)], color=color)
 
 
 def _find_lib() -> Path:
@@ -412,6 +439,20 @@ class Buffer:
     def is_external(self) -> bool:
         return bool(self._ptr and _lib().pahoe_buf_is_external(self._ptr))
 
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a zero-transfer Unicode box summary of this Vulkan Buffer."""
+        state = "live" if self._ptr else "closed"
+        rows = [
+            ("shape", str(self.shape)),
+            ("dtype", str(self.dtype)),
+            ("size", fmt_bytes(self.nbytes)),
+            ("device", self._device.name if self._device._ptr else "closed"),
+            ("device_local", str(self.is_device_local) if self._ptr else "n/a"),
+            ("external", str(self.is_external) if self._ptr else "n/a"),
+            ("state", state),
+        ]
+        return render_box("Buffer", [(None, rows)], color=color)
+
     def upload(self, arr: np.ndarray) -> None:
         if not self._ptr:
             raise RuntimeError("Cannot upload to a closed Buffer")
@@ -522,6 +563,18 @@ class ExternalSemaphore:
     @property
     def device(self) -> "Device":
         return self._device
+
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a formatted Unicode box summary of this ExternalSemaphore."""
+        state = "live" if (self._ptr and self._device._ptr) else "closed"
+        rows = [
+            ("handle_type", self._handle_type),
+            ("mode", "timeline" if self._timeline else "binary"),
+            ("fd", str(self._fd)),
+            ("device", self._device.name if self._device._ptr else "closed"),
+            ("state", state),
+        ]
+        return render_box("ExternalSemaphore", [(None, rows)], color=color)
 
     def export_sync_fd(self) -> int:
         """Export a one-shot ``sync_file`` fd (``FD_CLOEXEC`` or ``-1`` if already signaled).
@@ -927,22 +980,54 @@ class Device:
             if self._ptr:
                 _lib().pahoe_reset_peak_memory(self._ptr)
 
-    def memory_summary(self) -> str:
-        """Return a human-readable memory/transfer summary."""
+    def memory_summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a human-readable Unicode box memory/transfer summary."""
         m = self.memory_info()
         mb = float(1 << 20)
         free = f"{m['free_mb']:.2f} MB" if m["free_mb"] is not None else "n/a (VK_EXT_memory_budget unavailable)"
-        return "\n".join(
-            [
-                f"=== Vulkan Memory Summary ({self.name}) ===",
-                f"  Live Allocated : {m['allocated_mb']:8.3f} MB ({m['live_buffers']:,} buffers)",
-                f"  Cached (pool)  : {m['pool_mb']:8.3f} MB",
-                f"  Reserved       : {m['reserved_mb']:8.3f} MB",
-                f"  Peak Reserved  : {m['peak_mb']:8.3f} MB",
-                f"  Device Free    : {free} / {m['total_mb']:.2f} MB heap",
-                f"  Alloc / Free   : {m['total_allocs']:,} / {m['total_frees']:,}",
-                f"  H2D / D2H Copy : {m['upload_bytes'] / mb:.3f} MB up / {m['download_bytes'] / mb:.3f} MB down",
-            ]
+        rows = [
+            ("Live Allocated", f"{m['allocated_mb']:.3f} MB ({m['live_buffers']:,} buffers)"),
+            ("Cached (pool)", f"{m['pool_mb']:.3f} MB"),
+            ("Reserved", f"{m['reserved_mb']:.3f} MB"),
+            ("Peak Reserved", f"{m['peak_mb']:.3f} MB"),
+            ("Device Free", f"{free} / {m['total_mb']:.2f} MB heap"),
+            ("Alloc / Free", f"{m['total_allocs']:,} / {m['total_frees']:,}"),
+            ("H2D / D2H Copy", f"{m['upload_bytes'] / mb:.3f} MB up / {m['download_bytes'] / mb:.3f} MB down"),
+        ]
+        return render_box(f"Vulkan Memory Summary ({self.name})", [(None, rows)], color=color)
+
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a formatted Unicode box combining hardware info, stats, and memory usage."""
+        if not self._ptr:
+            return render_box(f"Device [{self._index}]", [(None, [("state", "closed")])], color=color)
+        info = self.info()
+        st = self.stats()
+        m = self.memory_info()
+        driver_desc = " ".join(part for part in (info.driver_name, info.driver_info) if part) or "n/a"
+        hw_rows = [
+            ("vulkan_api", info.api_version),
+            ("driver", driver_desc),
+            ("subgroup_size", str(info.subgroup_size)),
+            ("memory_mode", info.memory_mode),
+            ("float64 / int64", f"{info.has_float64} / {info.has_int64}"),
+        ]
+        stat_rows = [
+            ("dispatches", f"{st.dispatches:,}"),
+            ("uploads", f"{st.uploads:,} ({fmt_bytes(st.upload_bytes)})"),
+            ("downloads", f"{st.downloads:,} ({fmt_bytes(st.download_bytes)})"),
+            ("syncs", f"{st.syncs:,}"),
+        ]
+        mem_rows = [
+            ("live", f"{m['allocated_mb']:.3f} MB ({m['live_buffers']:,} buffers)"),
+            ("pool / reserved", f"{m['pool_mb']:.3f} MB / {m['reserved_mb']:.3f} MB"),
+            ("peak", f"{m['peak_mb']:.3f} MB"),
+        ]
+        if m["free_mb"] is not None:
+            mem_rows.append(("heap free", f"{m['free_mb']:.2f} MB / {m['total_mb']:.2f} MB"))
+        return render_box(
+            f"Device [{self._index}] · {info.name}",
+            [("Hardware", hw_rows), ("Stats", stat_rows), ("Memory", mem_rows)],
+            color=color,
         )
 
     def _dummy_buffer(self) -> Buffer:

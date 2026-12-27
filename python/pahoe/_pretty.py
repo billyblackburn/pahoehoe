@@ -130,3 +130,32 @@ def render_box(
 
     lines.append(_rule("╰", "╯"))
     return "\n".join(lines)
+
+
+def format_summary(obj: object, *, color: Optional[bool] = None) -> str:
+    """Return a formatted Unicode box summary for pahoehoe runtime objects."""
+    box_fn = getattr(obj, "box", None)
+    if callable(box_fn):
+        return str(box_fn(color=color))
+    summary_fn = getattr(obj, "summary", None)
+    if callable(summary_fn):
+        try:
+            return str(summary_fn(color=color))
+        except TypeError:
+            return str(summary_fn())
+    describe_fn = getattr(obj, "describe", None)
+    if callable(describe_fn):
+        return render_box(type(obj).__name__, [(None, [("summary", str(describe_fn()))])], color=color)
+    return render_box(type(obj).__name__, [(None, [("repr", repr(obj))])], color=color)
+
+
+def show(obj: object, *, color: Optional[bool] = None, file: object = None) -> None:
+    """Print a pretty Unicode box summary of any pahoehoe object (Array, Kernel, Device, Buffer, etc.)."""
+    target = sys.stdout if file is None else file
+    use_ansi = color
+    if use_ansi is None and target is not sys.stdout:
+        if os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb":
+            use_ansi = False
+        else:
+            use_ansi = bool(getattr(target, "isatty", lambda: False)())
+    print(format_summary(obj, color=use_ansi), file=target)

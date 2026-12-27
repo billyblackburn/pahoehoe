@@ -243,3 +243,49 @@ def test_pretty_formatting_and_doctor(capsys, monkeypatch):
     assert payload["pahoehoe"] == pahoe.__version__
     assert payload["smoke_test"]["ok"] is True
     assert payload["smoke_test"]["values"] == [10.0, 11.0, 12.0, 13.0]
+
+
+@pytest.mark.vulkan
+def test_show_and_object_summaries(capsys):
+    def _assert_aligned_box(text: str, title_prefix: str) -> None:
+        assert not _ANSI_RE.search(text)
+        lines = text.splitlines()
+        assert lines[0].startswith(f"╭─ {title_prefix}")
+        assert lines[-1].startswith("╰")
+        assert len({len(line) for line in lines}) == 1, f"Unaligned box:\n{text}"
+
+    with pahoe.use_device(0) as dev:
+        arr = pahoe.zeros((16, 4), dtype=np.float32)
+        bool_arr = pahoe.zeros((8,), dtype=np.bool_)
+        buf = dev.buffer((32,), dtype=np.float32)
+        info = dev.info()
+        stats = dev.stats()
+        k = pahoe.elementwise("x + 1.0f", inputs=("x",))
+
+        dev.reset_stats()
+        _assert_aligned_box(arr.summary(color=False), "Array")
+        _assert_aligned_box(bool_arr.summary(color=False), "Array")
+        assert "backing" in bool_arr.summary(color=False)
+        assert dev.stats().downloads == 0  # zero-transfer invariant
+
+        _assert_aligned_box(buf.summary(color=False), "Buffer")
+        _assert_aligned_box(info.summary(color=False), "DeviceInfo")
+        _assert_aligned_box(stats.summary(color=False), "DeviceStats")
+        _assert_aligned_box(dev.summary(color=False), "Device [0]")
+        _assert_aligned_box(dev.memory_summary(color=False), "Vulkan Memory Summary")
+        _assert_aligned_box(k.summary(color=False), "Kernel")
+
+        with pahoe.advised("demo", device=dev, quiet=True) as rep:
+            _ = arr + 1.0
+        _assert_aligned_box(rep.box(color=False), "Advised · demo")
+
+        pahoe.show(arr, color=False)
+        _assert_aligned_box(capsys.readouterr().out.rstrip("\n"), "Array")
+        pahoe.show(rep, color=False)
+        _assert_aligned_box(capsys.readouterr().out.rstrip("\n"), "Advised · demo")
+        pahoe.show(42, color=False)
+        _assert_aligned_box(capsys.readouterr().out.rstrip("\n"), "int")
+
+        if dev.external_memory_caps().get("semaphore_sync_fd_export"):
+            with dev.create_external_semaphore(handle_type="sync_fd") as sem:
+                _assert_aligned_box(sem.summary(color=False), "ExternalSemaphore")

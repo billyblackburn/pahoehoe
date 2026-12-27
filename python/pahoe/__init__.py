@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from . import array, cache, runtime, slang_rt
+from ._pretty import show
 from .advise import AdvisedReport, advise_history, advised, clear_advise_history, format_bytes
 from .array import (
     Array,
@@ -169,6 +170,7 @@ __all__ = [
     "advised",
     "clear_advise_history",
     "format_bytes",
+    "show",
     "Buffer",
     "Device",
     "DeviceInfo",

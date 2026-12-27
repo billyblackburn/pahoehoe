@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Optional
 
 from . import runtime
+from ._pretty import render_box
 from .runtime import Device, DeviceStats
 
 
@@ -85,6 +86,29 @@ class AdvisedReport:
             )
         lines.extend(f"  hint: {hint}" for hint in self.hints)
         return "\n".join(lines)
+
+    def box(self, *, color: Optional[bool] = None) -> str:
+        """Return a formatted Unicode box summary of this profiling report."""
+        exec_rows = [
+            ("elapsed", f"{self.elapsed_ms:.3f} ms"),
+            ("dispatches", f"{self.dispatches:,}"),
+            ("uploads", f"{self.uploads:,} ({format_bytes(self.upload_bytes)})"),
+            ("downloads", f"{self.downloads:,} ({format_bytes(self.download_bytes)})"),
+            ("syncs", f"{self.syncs:,}"),
+        ]
+        sections: list[tuple[Optional[str], list[tuple[str, str]]]] = [("Timing & Traffic", exec_rows)]
+        if self.allocs or self.allocated_delta_bytes or self.reserved_delta_bytes or self.pool_delta_bytes:
+            mem_rows = [
+                ("new allocs", f"{self.allocs:,}"),
+                ("live delta", format_bytes(self.allocated_delta_bytes)),
+                ("reserved delta", format_bytes(self.reserved_delta_bytes)),
+                ("pool delta", format_bytes(self.pool_delta_bytes)),
+                ("peak", format_bytes(self.peak_bytes)),
+            ]
+            sections.append(("Memory", mem_rows))
+        if self.hints:
+            sections.append(("Hints", [("", h) for h in self.hints]))
+        return render_box(f"Advised · {self.label}", sections, color=color)
 
     def __str__(self) -> str:
         return self.summary()
