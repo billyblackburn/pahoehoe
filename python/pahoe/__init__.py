@@ -14,6 +14,7 @@ from .array import (
     full,
     linspace,
     ones,
+    use_device,
     zeros,
 )
 from .cache import CompileResult, cache_dir, clear_cache, compile_slang, shader_dir, shader_path, slangc_version
@@ -27,6 +28,7 @@ from .slang_rt import (
     compile_source_inprocess,
     is_inprocess_slang_available,
 )
+from .sugar import build_slang_source, elementwise, slang_kernel
 
 _LAZY_SUBMODULES = frozenset(
     {
@@ -172,12 +174,16 @@ __all__ = [
     "DeviceInfo",
     "DeviceStats",
     "Kernel",
+    "build_slang_source",
+    "elementwise",
+    "slang_kernel",
     "ScipyObjective",
     "SlangLinearOperator",
     "SlangOdeRhs",
     "SlangResiduals",
     "compile_kernel",
     "default_device",
+    "use_device",
     "default_rng",
     "least_squares_slang",
     "linear_operator",

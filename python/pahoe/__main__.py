@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 import pahoe
+from pahoe._pretty import green, red, render_box, use_color
 from pahoe.slang_rt import inprocess_slang_error
 
 _DOCTOR_PROBE_SLANG = """
@@ -48,15 +49,22 @@ def _cmd_doctor(device_index: int, *, list_devices: bool = False, as_json: bool 
         if as_json:
             print(json.dumps({"device_count": n, "devices": devs_out}, indent=2))
         else:
-            print(f"Found {n} Vulkan physical device(s):")
+            ansi = use_color()
+            rows: list[tuple[str, str]] = []
             for d in devs_out:
                 if "error" in d:
-                    print(f"  [{d['index']}] unavailable ({d['error']})")
+                    rows.append((f"[{d['index']}]", red(f"✗ unavailable ({d['error']})", ansi)))
                 else:
-                    print(
-                        f"  [{d['index']}] {d['name']} "
-                        f"(Vulkan {d['vulkan_api']}, subgroup={d['subgroup_size']}, {d['memory_mode']})"
+                    rows.append(
+                        (
+                            f"[{d['index']}]",
+                            f"{d['name']} · Vulkan {d['vulkan_api']} · "
+                            f"subgroup {d['subgroup_size']} · {d['memory_mode']}",
+                        )
                     )
+            if not rows:
+                rows.append(("", red("✗ No Vulkan physical devices found", ansi)))
+            print(render_box(f"Vulkan Devices ({n})", [(None, rows)], color=ansi))
         return 0 if n > 0 else 1
 
     cdir = pahoe.cache_dir()
@@ -127,35 +135,57 @@ def _cmd_doctor(device_index: int, *, list_devices: bool = False, as_json: bool 
         print(json.dumps(report, indent=2))
         return rc
 
-    print(f"pahoehoe      : {report['pahoehoe']}")
-    print(f"shaders_dir   : {report['shaders_dir']}")
-    print(f"spv_cache     : {cdir} ({len(spvs)} files, {total_kb:.1f} KiB)")
-    print(f"slangc        : {report['slangc']}")
+    ansi = use_color()
     ip = report["inprocess_rt"]
-    if ip["ok"]:
-        print(f"inprocess_rt  : OK (compiled {ip['spv_bytes']} B SPIR-V in {ip['compile_ms']:.1f} ms)")
-    else:
-        print(f"inprocess_rt  : unavailable ({ip.get('error')})")
+    ip_status = (
+        green(f"✓ OK (compiled {ip['spv_bytes']} B SPIR-V in {ip['compile_ms']:.1f} ms)", ansi)
+        if ip["ok"]
+        else red(f"✗ unavailable ({ip.get('error')})", ansi)
+    )
+    runtime_rows: list[tuple[str, str]] = [
+        ("pahoehoe", str(report["pahoehoe"])),
+        ("shaders_dir", str(report["shaders_dir"])),
+        ("spv_cache", f"{cdir} ({len(spvs)} files, {total_kb:.1f} KiB)"),
+        ("slangc", str(report["slangc"])),
+        ("inprocess_rt", ip_status),
+    ]
+
+    sections: list[tuple[str | None, list[tuple[str, str]]]] = [("Runtime", runtime_rows)]
     dev_r = report["device"]
     if dev_r and "error" not in dev_r:
-        print(f"device[{device_index}]     : {dev_r['name']}")
-        print(f"vulkan_api    : {dev_r['vulkan_api']}")
+        dev_rows: list[tuple[str, str]] = [
+            ("name", str(dev_r["name"])),
+            ("vulkan_api", str(dev_r["vulkan_api"])),
+        ]
         driver_desc = " ".join(part for part in (dev_r["driver_name"], dev_r["driver_info"]) if part)
         if driver_desc:
-            print(f"driver        : {driver_desc}")
-        print(
-            f"pci_ids       : vendor={dev_r['vendor_id']} "
-            f"device={dev_r['device_id']} driver_version={dev_r['driver_version']}"
+            dev_rows.append(("driver", driver_desc))
+        dev_rows.extend(
+            [
+                (
+                    "pci_ids",
+                    f"vendor={dev_r['vendor_id']} device={dev_r['device_id']} driver_version={dev_r['driver_version']}",
+                ),
+                ("subgroup_size", str(dev_r["subgroup_size"])),
+                ("max_wg_size", str(tuple(dev_r["max_workgroup_size"]))),
+                ("max_push_const", f"{dev_r['max_push_constant_size']} B"),
+                ("memory_mode", str(dev_r["memory_mode"])),
+                ("validation", str(dev_r["validation"])),
+            ]
         )
-        print(f"subgroup_size : {dev_r['subgroup_size']}")
-        print(f"max_wg_size   : {tuple(dev_r['max_workgroup_size'])}")
-        print(f"max_push_const: {dev_r['max_push_constant_size']} B")
-        print(f"memory_mode   : {dev_r['memory_mode']}")
-        print(f"validation    : {dev_r['validation']}")
+        sections.append((f"Device [{device_index}]", dev_rows))
         st = report["smoke_test"]
-        print(f"smoke_test    : {'OK' if st['ok'] else 'FAILED'} ({st.get('values', st.get('error'))})")
+        st_text = (
+            green(f"✓ OK ({st.get('values')})", ansi)
+            if st["ok"]
+            else red(f"✗ FAILED ({st.get('error', st.get('values'))})", ansi)
+        )
+        sections.append(("Smoke Test", [("result", st_text)]))
     else:
-        print(f"device[{device_index}]     : unavailable ({dev_r.get('error') if dev_r else 'unknown'})")
+        err_msg = dev_r.get("error") if dev_r else "unknown"
+        sections.append((f"Device [{device_index}]", [("status", red(f"✗ unavailable ({err_msg})", ansi))]))
+
+    print(render_box(f"pahoehoe doctor · v{report['pahoehoe']}", sections, color=ansi))
     return rc
 
 

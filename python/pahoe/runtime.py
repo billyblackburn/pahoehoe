@@ -15,6 +15,7 @@ from typing import Iterable, Optional, Sequence, Tuple
 
 import numpy as np
 
+from ._pretty import fmt_bytes, render_box
 from .cache import CompileResult, compile_slang, repo_root, shader_path
 from .slang_rt import Reflection, RuntimeCompileResult, _normalize_opt_level, compile_source_inprocess
 
@@ -61,6 +62,14 @@ class DeviceInfo:
     @property
     def memory_mode(self) -> str:
         return "unified_zero_copy" if (self.has_unified_memory and not self.force_staging) else "discrete_staging"
+
+    def __str__(self) -> str:
+        parts = [f"{self.name}", f"Vulkan {self.api_version}", f"subgroup {self.subgroup_size}", self.memory_mode]
+        if self.has_float64:
+            parts.append("fp64")
+        if self.has_int64:
+            parts.append("i64")
+        return " · ".join(parts)
 
 
 class _PahoeMemoryInfoC(ctypes.Structure):
@@ -177,6 +186,14 @@ class DeviceStats:
     downloads: int = 0
     download_bytes: int = 0
     syncs: int = 0
+
+    def __str__(self) -> str:
+        return (
+            f"dispatches={self.dispatches} | "
+            f"uploads={self.uploads} ({fmt_bytes(self.upload_bytes)}) | "
+            f"downloads={self.downloads} ({fmt_bytes(self.download_bytes)}) | "
+            f"syncs={self.syncs}"
+        )
 
 
 def _find_lib() -> Path:
@@ -584,6 +601,7 @@ class Kernel:
         runtime_compile_info: Optional[RuntimeCompileResult] = None,
         entry: str = "main",
         source: str = "",
+        slang_source: Optional[str] = None,
     ):
         self._device = device
         self._ptr = ptr
@@ -594,6 +612,7 @@ class Kernel:
         self.runtime_compile_info = runtime_compile_info
         self.entry = entry
         self.source = source
+        self.slang_source = slang_source
         self._label = f"{Path(source).name}:{entry}" if source else entry
 
     def describe(self) -> str:
@@ -613,6 +632,55 @@ class Kernel:
             parts.append(f"{pf.name}: {tname}{suffix}")
         tx, ty, tz = r.threadgroup
         return f"{r.entry}({', '.join(parts)}) [numthreads({tx}, {ty}, {tz})]"
+
+    def summary(self, *, color: Optional[bool] = None) -> str:
+        """Return a formatted multi-line Unicode summary box for this compiled Kernel."""
+        if self.reflection is None:
+            return render_box(
+                f"Kernel · {self.entry}",
+                [
+                    (
+                        None,
+                        [
+                            ("entry", self.entry),
+                            ("buffers", str(self.num_buffers)),
+                            ("push_bytes", f"{self.push_bytes} B"),
+                        ],
+                    )
+                ],
+                color=color,
+            )
+        r = self.reflection
+        tx, ty, tz = r.threadgroup
+        exec_rows: list[tuple[str, str]] = [
+            ("threadgroup", f"({tx}, {ty}, {tz})"),
+            ("device", self._device.name),
+        ]
+        if self.runtime_compile_info is not None:
+            rc = self.runtime_compile_info
+            exec_rows.append(("spirv", f"{len(rc.spv)} B in {rc.compile_ms:.1f} ms"))
+
+        buf_rows: list[tuple[str, str]] = []
+        for bb in r.buffers:
+            mode = "rw" if bb.writable else "ro"
+            val = bb.name if bb.used else f"{bb.name} (unused)"
+            buf_rows.append((f"[{bb.binding}] {mode}", val))
+
+        auto_fields = {"n", "width", "height"}
+        push_rows: list[tuple[str, str]] = []
+        for pf in r.push_fields:
+            tname = pf.dtype if pf.count == 1 else f"{pf.dtype}[{pf.count}]"
+            if pf.name in auto_fields:
+                tname = f"{tname} (auto)"
+            push_rows.append((pf.name, tname))
+        push_rows.append(("total", f"{self.push_bytes} B"))
+
+        sections: list[tuple[Optional[str], Sequence[tuple[str, str]]]] = [
+            ("Execution", exec_rows),
+            ("Buffers", buf_rows),
+            ("Push constants", push_rows),
+        ]
+        return render_box(f"Kernel · {r.entry}", sections, color=color)
 
     def __repr__(self) -> str:
         return f"pahoe.Kernel<{self.describe()}>"
@@ -1240,6 +1308,7 @@ class Device:
                 runtime_compile_info=res,
                 entry=entry,
                 source=module_name,
+                slang_source=source_code,
             )
 
     def cached_specialized_kernel(

@@ -5,6 +5,7 @@ All notable changes to `pahoehoe` are documented here.
 ## [Unreleased]
 
 ### Added
+- **Kernel authoring & terminal readability ergonomics (`python/pahoe/sugar.py`, `python/pahoe/_pretty.py`, `python/pahoe/runtime.py`, `python/pahoe/array.py`, `python/pahoe/__main__.py`):** added zero-dependency `pahoe.slang_kernel()`, `pahoe.elementwise()`, and `pahoe.build_slang_source()` pure-Slang builders (with `.slang_source` inspection on compiled kernels), thread-local `with pahoe.use_device(...)` scoping, concise `__str__()` formatting for `DeviceInfo` and `DeviceStats`, `Kernel.summary()` Unicode box output, and cleaner Unicode/ANSI `pahoe doctor` tables (honoring `NO_COLOR` and TTY detection while keeping `--json` schemas unchanged).
 - **GPU-native remaining `complex64` unary ops and `pow` (`shaders/array/complex_ops.slang`, `python/pahoe/array.py`):** added C99 Annex G kernels for `log1p`, `expm1`, `asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`, and `complex64` `pow` (with `exp(b*log(a))` branch-cut semantics, zero/unit-exponent handling, scalar/broadcast support, and large-magnitude guards), removing these ops from the host fallback path. Added zero-host-download residency, 49-point C99 special-value grids, large-magnitude, scalar/broadcast, and 0-D/empty coverage in `tests/conformance/array_api/test_complex_gpu_unary.py`.
 
 ### Changed

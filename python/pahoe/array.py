@@ -5,10 +5,12 @@ from __future__ import annotations
 import atexit
 import builtins
 import collections
+import contextlib
 import math
 import struct
+import threading
 import types
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -401,13 +403,54 @@ def _implements(*np_funcs: Any) -> Callable[[Callable[..., Any]], Callable[..., 
     return decorator
 
 
+_DEVICE_LOCAL = threading.local()
+
+
 def default_device() -> Device:
-    """Return (and lazily create) the process-wide default Vulkan Device(0)."""
+    """Return the active scoped Device (from ``use_device``) or lazily create Device(0)."""
+    stack = getattr(_DEVICE_LOCAL, "stack", None)
+    if stack:
+        dev = stack[-1]
+        if not dev._ptr:
+            raise RuntimeError("Scoped default Device is closed")
+        return dev
     global _DEFAULT_DEVICE
     if _DEFAULT_DEVICE is None or _DEFAULT_DEVICE._ptr == 0:
         _DEFAULT_DEVICE = Device(0)
         atexit.register(_close_default_device)
     return _DEFAULT_DEVICE
+
+
+@contextlib.contextmanager
+def use_device(device: Union[Device, int]) -> Iterator[Device]:
+    """Temporarily bind ``default_device()`` on the current thread to ``device``.
+
+    Passing an integer device index opens a temporary :class:`Device` and closes it
+    when exiting the ``with`` block; passing an existing :class:`Device` leaves its
+    lifetime under caller control.
+    """
+    owned = False
+    if isinstance(device, int) and not isinstance(device, bool):
+        dev = Device(device)
+        owned = True
+    elif isinstance(device, Device):
+        if not device._ptr:
+            raise RuntimeError("Cannot use a closed Device")
+        dev = device
+    else:
+        raise TypeError("use_device() expects a pahoe.Device or integer device index")
+
+    stack = getattr(_DEVICE_LOCAL, "stack", None)
+    if stack is None:
+        stack = []
+        _DEVICE_LOCAL.stack = stack
+    stack.append(dev)
+    try:
+        yield dev
+    finally:
+        stack.pop()
+        if owned:
+            dev.close()
 
 
 def _close_default_device() -> None:
