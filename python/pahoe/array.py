@@ -1739,6 +1739,8 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
                 "unary_log": ("c64_log", complex64),
                 "unary_log2": ("c64_log2", complex64),
                 "unary_log10": ("c64_log10", complex64),
+                "unary_expm1": ("c64_expm1", complex64),
+                "unary_log1p": ("c64_log1p", complex64),
                 "unary_sqrt": ("c64_sqrt", complex64),
                 "unary_sin": ("c64_sin", complex64),
                 "unary_cos": ("c64_cos", complex64),
@@ -1746,6 +1748,12 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
                 "unary_sinh": ("c64_sinh", complex64),
                 "unary_cosh": ("c64_cosh", complex64),
                 "unary_tanh": ("c64_tanh", complex64),
+                "unary_asin": ("c64_asin", complex64),
+                "unary_acos": ("c64_acos", complex64),
+                "unary_atan": ("c64_atan", complex64),
+                "unary_asinh": ("c64_asinh", complex64),
+                "unary_acosh": ("c64_acosh", complex64),
+                "unary_atanh": ("c64_atanh", complex64),
             }.get(entry)
             if c64_unary is not None:
                 c_entry, out_dt = c64_unary
@@ -2205,9 +2213,9 @@ def _complex_unary_special_cases(z_np: np.ndarray, entry: str, out: np.ndarray) 
     if entry == "unary_expm1":
         put((re == 0) & (im == 0), 0j)
         put(np.isposinf(re) & (im == 0), complex(float("inf"), 0.0))
-        put(np.isposinf(re) & np.isposinf(im), complex(float("inf"), float("nan")))
+        put(np.isposinf(re) & np.isinf(im), complex(float("inf"), float("nan")))
         put(np.isposinf(re) & np.isnan(im), complex(float("inf"), float("nan")))
-        put(np.isneginf(re) & np.isposinf(im), complex(-1.0, 0.0))
+        put(np.isneginf(re) & np.isinf(im), complex(-1.0, 0.0))
         put(np.isneginf(re) & np.isnan(im), complex(-1.0, 0.0))
         put(np.isnan(re) & (im == 0), complex(float("nan"), 0.0))
     elif entry == "unary_acosh":
@@ -2299,8 +2307,8 @@ def _binary(a, b, op_name: str) -> Array:
         else:
             out_sem = common
 
-    # Fallback for >4D broadcast shapes (GPU kernels are 4D) and complex powers
-    # (NumPy's IEEE complex pow covers both complex64 and complex128).
+    # Fallback for >4D broadcast shapes (GPU kernels are 4D) and complex128 powers
+    # (NumPy's IEEE complex pow covers complex128).
     shapes = []
     if isinstance(a, Array):
         shapes.append(a.shape)
@@ -2320,7 +2328,7 @@ def _binary(a, b, op_name: str) -> Array:
     )
     use_host_fallback = (
         op_ndim > 4
-        or (op_name == "pow" and common in (complex64, complex128))
+        or (op_name == "pow" and common == complex128)
         or (has_host_int and not can_gpu_host_int)
     )
     if use_host_fallback:
@@ -2430,7 +2438,7 @@ def _binary(a, b, op_name: str) -> Array:
         return Array(out_buf, out_shape, dtype=out_sem)
 
     if common == complex64:
-        c64_ops = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3, "equal": 4, "not_equal": 5}
+        c64_ops = {"add": 0, "subtract": 1, "multiply": 2, "divide": 3, "equal": 4, "not_equal": 5, "pow": 6}
         if op_name not in c64_ops:
             raise NotImplementedError(f"Binary op {op_name!r} is not implemented for complex64")
         c_op = c64_ops[op_name]

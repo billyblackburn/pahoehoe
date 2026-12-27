@@ -21,12 +21,13 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   **1496 passed / 0 failed / 5 skipped** (at `max-examples=2` and `10`; 2024.12 added mixed
   advanced indexing and IEEE `floor_divide`/`remainder` edge fixes; 2025.12 added
   `broadcast_shapes`, `eig`/`eigvals`, tuple returns, and the `max dimensions` capability).
-  Remaining sub-32-bit slicing/sorting/scans, `int64`/`uint64` sorting/scans/matmul, remaining
-  complex transcendentals/`pow`, general `eig`/`eigvals`, and >4D/advanced indexing use host-staged
+  Remaining sub-32-bit slicing/sorting/scans, `int64`/`uint64` sorting/scans/matmul, `complex128`
+  transcendentals/`pow`, general `eig`/`eigvals`, and >4D/advanced indexing use host-staged
   fallbacks (non-`int32` integer fill/copy/cast/unary/binary/reductions/`where`/`permute_dims`/
   `broadcast_to`, 32/64/128-bit 4D basic slice `__setitem__`, `complex64` `exp`/`exp2`/`log`/
-  `log2`/`log10`/`sqrt`/`sin`/`cos`/`tan`/`sinh`/`cosh`/`tanh`/`square`/`reciprocal`, and
-  `complex128` `neg`/`square`/`reciprocal` are GPU-native).
+  `log2`/`log10`/`log1p`/`expm1`/`sqrt`/`sin`/`cos`/`tan`/`sinh`/`cosh`/`tanh`/`asin`/`acos`/
+  `atan`/`asinh`/`acosh`/`atanh`/`pow`/`square`/`reciprocal`, and `complex128` `neg`/`square`/
+  `reciprocal` are GPU-native).
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
   zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,
@@ -68,7 +69,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 ### P0 — Conformance Surfaces
 - [x] **Array API 2025.12:** Pass full official suite (`1496 passed / 0 failed / 5 skipped` at `max-examples=2` and `10`; `tests/conformance/array_api/`).
-- [x] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment, scalar control-flow readbacks) and ship native GPU `complex64` `square`/`reciprocal`/`exp` + `complex128` `neg`/`square`/`reciprocal` kernels (`docs/standards/array-api.md`).
+- [x] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment, scalar control-flow readbacks) and ship native GPU `complex64` `exp`/`exp2`/`log`/`log2`/`log10`/`log1p`/`expm1`/`sqrt`/trig/hyperbolic/inverse-trig/`pow` + `complex128` `neg`/`square`/`reciprocal` kernels (`docs/standards/array-api.md`).
 - [x] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkshare` commit `5a44f2e` with `SYNC_FD` support).
 - [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, 62 passed / 1 skipped).
 - [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`).

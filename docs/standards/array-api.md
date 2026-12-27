@@ -99,13 +99,14 @@ moves data across devices.
     `bincount`/`histogram`/`rankdata` (plus `int64`/`uint64` when `shaderInt64` is absent).
 - **Complex transcendentals and `pow`:**
   - **GPU-native (zero host downloads):** `complex64` (`neg`, `abs`, `square`, `reciprocal`,
-    `exp`, `exp2`, `log`, `log2`, `log10`, `sqrt`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`
-    with C99 Annex G special-value handling, `conj`, `real`, `imag`, `angle`, `+`, `-`, `*`, `/`,
-    `==`, `!=`, `matmul`) and `complex128` (`neg`, `abs`, `square`, `reciprocal`, `conj`, `real`,
-    `imag`, `+`, `-`, `*`, `/`, `matmul`).
-  - **Host-staged:** remaining complex transcendentals (`log1p`, `expm1`, inverse trig/hyperbolic,
-    and `complex128` transcendentals, since SPIR-V `GLSL.std.450` lacks `float64`
-    transcendentals) and complex `pow` stay on NumPy's IEEE/C99 complex paths.
+    `exp`, `exp2`, `log`, `log2`, `log10`, `log1p`, `expm1`, `sqrt`, `sin`, `cos`, `tan`, `sinh`,
+    `cosh`, `tanh`, `asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`, `pow`, `conj`, `real`,
+    `imag`, `angle`, `+`, `-`, `*`, `/`, `==`, `!=`, `matmul` with C99 Annex G special-value
+    handling) and `complex128` (`neg`, `abs`, `square`, `reciprocal`, `conj`, `real`, `imag`,
+    `+`, `-`, `*`, `/`, `matmul`).
+  - **Host-staged:** `complex128` transcendentals and `pow` (since SPIR-V `GLSL.std.450` lacks
+    `float64` transcendentals) stay on NumPy's IEEE/C99 complex paths; `complex64` `pow` with
+    `>4D` broadcast shapes stages through the same host fallback.
 - **`>4D` broadcast/shape ops and advanced indexing:**
   - **GPU-native (zero host downloads):** 4D basic slice `__setitem__` across 32/64/128-bit
     dtypes (`float32`, `int32`, `uint32`, `bool_`, `float64`, `complex64`, `int64`, `uint64`,
@@ -124,9 +125,9 @@ moves data across devices.
 
 ## Remaining work
 
-- Consider native GPU kernels for non-`int32` integer widths, remaining complex transcendentals
-  and `pow`, `eig`/`eigvals`, `>4D` host fallback paths, and basic slice assignment (optional
-  performance work after conformance).
+- Consider native GPU kernels for non-`int32` integer widths, `complex128` transcendentals and
+  `pow`, `eig`/`eigvals`, `>4D` host fallback paths, and sub-32-bit packed slice assignment
+  (optional performance work after conformance).
 - Keep 2025.12 green at deeper example counts and in the opt-in Lavapipe + VVL CI workflow;
   future Array API revisions can follow the same delta approach.
 

@@ -2,6 +2,11 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [Unreleased]
+
+### Added
+- **GPU-native remaining `complex64` unary ops and `pow` (`shaders/array/complex_ops.slang`, `python/pahoe/array.py`):** added C99 Annex G kernels for `log1p`, `expm1`, `asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`, and `complex64` `pow` (with `exp(b*log(a))` branch-cut semantics, zero/unit-exponent handling, scalar/broadcast support, and large-magnitude guards), removing these ops from the host fallback path. Added zero-host-download residency, 49-point C99 special-value grids, large-magnitude, scalar/broadcast, and 0-D/empty coverage in `tests/conformance/array_api/test_complex_gpu_unary.py`.
+
 ## [0.4.0] - 2026-12-27
 
 Conformance, interop, and performance release — **455 passed, 1 skipped** on AMD RADV + VVL and **454 passed, 2 skipped** on Mesa Lavapipe + VVL (**1496 passed / 0 failed / 5 skipped** on the official Array API 2025.12 suite), Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, with `numpy` as the sole required dependency.

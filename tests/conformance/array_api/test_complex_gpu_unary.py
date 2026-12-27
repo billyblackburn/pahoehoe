@@ -52,6 +52,14 @@ def _assert_complex_matches(got: np.ndarray, expected: np.ndarray, *, atol: floa
         ("sinh", pahoe.sinh),
         ("cosh", pahoe.cosh),
         ("tanh", pahoe.tanh),
+        ("log1p", pahoe.log1p),
+        ("expm1", pahoe.expm1),
+        ("asin", pahoe.asin),
+        ("acos", pahoe.acos),
+        ("atan", pahoe.atan),
+        ("asinh", pahoe.asinh),
+        ("acosh", pahoe.acosh),
+        ("atanh", pahoe.atanh),
     ],
 )
 def test_complex64_unary_gpu_resident_and_values(name: str, fn) -> None:
@@ -72,6 +80,14 @@ def test_complex64_unary_gpu_resident_and_values(name: str, fn) -> None:
         "sinh": np.sinh,
         "cosh": np.cosh,
         "tanh": np.tanh,
+        "log1p": np.log1p,
+        "expm1": np.expm1,
+        "asin": np.arcsin,
+        "acos": np.arccos,
+        "atan": np.arctan,
+        "asinh": np.arcsinh,
+        "acosh": np.arccosh,
+        "atanh": np.arctanh,
     }[name]
     rng = np.random.default_rng(123)
     vals = (rng.normal(scale=2.0, size=(16, 17)) + 1j * rng.normal(scale=2.0, size=(16, 17))).astype(np.complex64)
@@ -113,6 +129,14 @@ def test_complex64_unary_gpu_resident_and_values(name: str, fn) -> None:
         ("sinh", pahoe.sinh, np.sinh),
         ("cosh", pahoe.cosh, np.cosh),
         ("tanh", pahoe.tanh, np.tanh),
+        ("log1p", pahoe.log1p, np.log1p),
+        ("expm1", pahoe.expm1, np.expm1),
+        ("asin", pahoe.asin, np.arcsin),
+        ("acos", pahoe.acos, np.arccos),
+        ("atan", pahoe.atan, np.arctan),
+        ("asinh", pahoe.asinh, np.arcsinh),
+        ("acosh", pahoe.acosh, np.arccosh),
+        ("atanh", pahoe.atanh, np.arctanh),
     ],
 )
 def test_complex64_transcendentals_c99_special_grid(name: str, fn, np_fn) -> None:
@@ -120,6 +144,24 @@ def test_complex64_transcendentals_c99_special_grid(name: str, fn, np_fn) -> Non
     grid = np.array([complex(r, i) for r in vals for i in vals], dtype=np.complex64)
     with np.errstate(all="ignore"):
         expected = np_fn(grid).astype(np.complex64)
+    re = np.real(grid)
+    im = np.imag(grid)
+    if name == "expm1":
+        # Array API 2025.12 / C99 Annex G cases where NumPy leaves NaN.
+        expected = expected.copy()
+
+        def put(mask: np.ndarray, value: complex) -> None:
+            nonlocal expected
+            expected = np.where(mask, np.asarray(value, dtype=np.complex64), expected)
+
+        put((re == 0) & (im == 0), 0j)
+        put(np.isposinf(re) & (im == 0), complex(float("inf"), 0.0))
+        put(np.isposinf(re) & (np.isinf(im) | np.isnan(im)), complex(float("inf"), float("nan")))
+        put(np.isneginf(re) & (np.isinf(im) | np.isnan(im)), complex(-1.0, 0.0))
+        put(np.isnan(re) & (im == 0), complex(float("nan"), 0.0))
+    elif name == "acosh":
+        expected = expected.copy()
+        expected[(re == 0) & np.isnan(im)] = np.complex64(complex(float("nan"), np.pi / 2.0))
 
     dev = pahoe.default_device()
     x = pahoe.asarray(grid, dtype=np.complex64, device=dev)
@@ -184,13 +226,130 @@ def test_complex64_large_normal_magnitudes() -> None:
         (pahoe.log, np.log),
         (pahoe.log2, np.log2),
         (pahoe.log10, np.log10),
+        (pahoe.log1p, np.log1p),
         (pahoe.sqrt, np.sqrt),
         (pahoe.tanh, np.tanh),
         (pahoe.tan, np.tan),
+        (pahoe.asinh, np.arcsinh),
+        (pahoe.acosh, np.arccosh),
+        (pahoe.atanh, np.arctanh),
+        (pahoe.asin, np.arcsin),
+        (pahoe.acos, np.arccos),
+        (pahoe.atan, np.arctan),
     ):
         with np.errstate(all="ignore"):
             expected = np_fn(pts).astype(np.complex64)
         _assert_complex_matches(fn(x).to_numpy(), expected, atol=1e-5, rtol=1e-4)
+
+    # expm1 on large finite real parts without huge-imag hardware trig range reduction.
+    expm1_pts = np.array([100.0 + 0.5j, -100.0 + 0.5j, 1e38 + 0.0j, -1e38 + 0.0j], dtype=np.complex64)
+    expm1_x = pahoe.asarray(expm1_pts, dtype=np.complex64, device=dev)
+    got = pahoe.expm1(expm1_x).to_numpy()
+    _assert_complex_matches(got[0:1], np.asarray([complex(float("inf"), float("inf"))], dtype=np.complex64), atol=1e-5, rtol=1e-4)
+    _assert_complex_matches(got[1:2], np.asarray([-1.0 + 0.0j], dtype=np.complex64), atol=1e-5, rtol=1e-4)
+    _assert_complex_matches(got[2:3], np.asarray([complex(float("inf"), 0.0)], dtype=np.complex64), atol=1e-5, rtol=1e-4)
+    _assert_complex_matches(got[3:4], np.asarray([-1.0 + 0.0j], dtype=np.complex64), atol=1e-5, rtol=1e-4)
+
+
+def test_complex64_pow_gpu_resident_and_values() -> None:
+    rng = np.random.default_rng(789)
+    a_np = (rng.normal(size=(8, 1, 5)) + 1j * rng.normal(size=(8, 1, 5))).astype(np.complex64)
+    a_np = np.where(np.abs(a_np) < 0.25, np.complex64(1.25 - 0.75j), a_np)
+    b_np = (rng.normal(scale=1.25, size=(1, 7, 5)) + 1j * rng.normal(scale=1.25, size=(1, 7, 5))).astype(np.complex64)
+
+    dev = pahoe.default_device()
+    a = pahoe.asarray(a_np, dtype=np.complex64, device=dev)
+    b = pahoe.asarray(b_np, dtype=np.complex64, device=dev)
+
+    s0 = dev.stats()
+    y = pahoe.pow(a, b)
+    y_scalar = pahoe.pow(a, 1.5 - 0.5j)
+    y_rscalar = pahoe.pow(1.25 + 0.75j, b)
+    y_float = pahoe.pow(a, 2.5)
+    y_op = a ** 2.0
+    y_rop = 2.0 ** a
+    s1 = dev.stats()
+    assert y.dtype == np.complex64 and y.shape == (8, 7, 5)
+    assert y_scalar.shape == (8, 1, 5) and y_rscalar.shape == (1, 7, 5)
+    assert y_float.shape == (8, 1, 5) and y_op.shape == (8, 1, 5) and y_rop.shape == (8, 1, 5)
+    assert s1.downloads == s0.downloads, "complex64 pow triggered host download"
+    assert s1.uploads == s0.uploads, "complex64 pow triggered host upload"
+    assert s1.dispatches > s0.dispatches, "complex64 pow did not dispatch GPU kernel"
+
+    with np.errstate(all="ignore"):
+        _assert_complex_matches(y.to_numpy(), np.power(a_np, b_np).astype(np.complex64), atol=1e-4, rtol=1e-4)
+        _assert_complex_matches(
+            y_scalar.to_numpy(),
+            np.power(a_np, np.complex64(1.5 - 0.5j)).astype(np.complex64),
+            atol=1e-4,
+            rtol=1e-4,
+        )
+        _assert_complex_matches(
+            y_rscalar.to_numpy(),
+            np.power(np.complex64(1.25 + 0.75j), b_np).astype(np.complex64),
+            atol=1e-4,
+            rtol=1e-4,
+        )
+        _assert_complex_matches(
+            y_float.to_numpy(), np.power(a_np, np.float32(2.5)).astype(np.complex64), atol=1e-4, rtol=1e-4
+        )
+        _assert_complex_matches(
+            y_op.to_numpy(), np.power(a_np, np.float32(2.0)).astype(np.complex64), atol=1e-4, rtol=1e-4
+        )
+        _assert_complex_matches(
+            y_rop.to_numpy(), np.power(np.float32(2.0), a_np).astype(np.complex64), atol=1e-4, rtol=1e-4
+        )
+
+    # 0-D and empty arrays stay on the native path.
+    sc = pahoe.asarray(np.complex64(1.5 - 0.5j), device=dev)
+    sc_out = pahoe.pow(sc, sc)
+    assert sc_out.shape == ()
+    _assert_complex_matches(
+        sc_out.to_numpy(),
+        np.asarray(np.power(np.complex64(1.5 - 0.5j), np.complex64(1.5 - 0.5j))),
+        atol=1e-5,
+        rtol=1e-5,
+    )
+    empty = pahoe.asarray(np.empty((0,), dtype=np.complex64), device=dev)
+    empty_out = pahoe.pow(empty, sc)
+    assert empty_out.shape == (0,) and empty_out.dtype == np.complex64
+
+
+def test_complex64_pow_special_values() -> None:
+    cases = [
+        (0j, 0j),
+        (0j, complex(-0.0, -0.0)),
+        (complex(float("inf"), 0.0), 0j),
+        (complex(float("nan"), float("nan")), 0j),
+        (0j, 2 + 0j),
+        (0j, complex(float("inf"), 0.0)),
+        (0j, complex(1.0, float("nan"))),
+        (0j, -1 + 0j),
+        (0j, 1j),
+        (0j, complex(float("-inf"), 0.0)),
+        (complex(float("nan"), 2.0), 1 + 0j),
+        (complex(float("inf"), 0.0), 1 + 0j),
+        (complex(float("inf"), 0.0), 2 + 0j),
+        (2 + 0j, complex(float("inf"), 0.0)),
+        (2 + 0j, complex(float("-inf"), 0.0)),
+        (2 + 0j, complex(0.0, float("inf"))),
+        (complex(-2.0, 0.0), complex(0.0, float("inf"))),
+        (1 + 0j, 2.5 - 1.25j),
+        (-1 + 0j, 0.5 + 0j),
+        (-1 - 0j, 0.5 + 0j),
+    ]
+    bases = np.array([c[0] for c in cases], dtype=np.complex64)
+    exps = np.array([c[1] for c in cases], dtype=np.complex64)
+    dev = pahoe.default_device()
+    x = pahoe.asarray(bases, dtype=np.complex64, device=dev)
+    y = pahoe.asarray(exps, dtype=np.complex64, device=dev)
+    s0 = dev.stats()
+    got = pahoe.pow(x, y)
+    s1 = dev.stats()
+    assert s1.downloads == s0.downloads and s1.uploads == s0.uploads
+    with np.errstate(all="ignore"):
+        expected = np.power(bases, exps).astype(np.complex64)
+    _assert_complex_matches(got.to_numpy(), expected, atol=1e-4, rtol=1e-4)
 
 
 @pytest.mark.parametrize(

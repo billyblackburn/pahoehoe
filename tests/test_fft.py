@@ -147,7 +147,7 @@ def test_complex64_array_ops_and_interop(dev):
     np.testing.assert_allclose(np.stack([a, a], axis=0).to_numpy(), np.stack([a_np, a_np], axis=0), atol=1e-6)
     np.testing.assert_allclose(np.from_dlpack(a), a_np, atol=1e-6)
 
-    # Complex transcendentals are supported for complex64 (host-staged fallback).
+    # Complex transcendentals are GPU-native for complex64.
     np.testing.assert_allclose(pahoe.exp(a).to_numpy(), np.exp(a_np), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(pahoe.sqrt(a).to_numpy(), np.sqrt(a_np), rtol=1e-4, atol=1e-4)
 

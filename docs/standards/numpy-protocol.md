@@ -20,7 +20,7 @@
 
 - **Integer widths beyond `int32`:** `int8`, `int16`, `int64`, `uint8`, `uint16`, `uint32`, and `uint64` are stored natively in Vulkan buffers, but ops whose shaders assume 32-bit `int32` slots currently stage through host NumPy.
   - *Why:* Avoiding separate shader variants for 7 extra integer widths keeps SPIR-V compile time and runtime complexity small while preserving exact results.
-- **Complex & >4D paths:** complex transcendentals/`pow`, general `eig`/`eigvals`, >4D shape ops, and basic slice assignment use host-staged fallbacks for correctness.
+- **Complex & >4D paths:** `complex128` transcendentals/`pow`, general `eig`/`eigvals`, >4D shape ops, and sub-32-bit packed slice assignment use host-staged fallbacks for correctness.
   - *Why:* Guarantees exact IEEE/LAPACK parity without inflating kernel maintenance for low-frequency edge paths.
 - **Unimplemented calls:** unsupported ufunc methods (`at`, `reduceat`), `where=` without `out=`, `initial=` on reductions, and unimplemented NumPy array functions return `NotImplemented` cleanly so NumPy's protocol negotiation fails loudly or defers as specified.
   - *Why:* Returning `NotImplemented` avoids silently producing wrong or uninitialized outputs when full NumPy semantics aren't implemented.

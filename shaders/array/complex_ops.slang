@@ -370,6 +370,248 @@ float2 c64_tanh_val(float2 v) {
     return float2(sx2 / d, sin(t2) / d);
 }
 
+float c64_log1p_real(float x) {
+    if (isnan(x) || x < -1.0f) return asfloat(0x7FC00000u);
+    if (x == -1.0f) return asfloat(0xFF800000u);
+    if (isinf(x)) return x;
+    float u = 1.0f + x;
+    if (u == 1.0f) return x;
+    return log(u) * (x / (u - 1.0f));
+}
+
+float c64_expm1_real(float x) {
+    if (isnan(x)) return x;
+    if (abs(x) < 0.5f) {
+        return x * (1.0f + x * (0.5f + x * (1.0f / 6.0f + x * (1.0f / 24.0f + x * (1.0f / 120.0f + x * (1.0f / 720.0f + x * (1.0f / 5040.0f + x * (1.0f / 40320.0f))))))));
+    }
+    return exp(x) - 1.0f;
+}
+
+float2 c64_log1p_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(x)) {
+        if (isinf(y)) return float2(pinf, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isnan(y)) {
+        if (isinf(x)) return float2(pinf, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isinf(y)) {
+        if (isinf(x)) {
+            float im = (x > 0.0f) ? c_copysign(C_PI_4, y) : c_copysign(C_3PI_4, y);
+            return float2(pinf, im);
+        }
+        return float2(pinf, c_copysign(C_PI_2, y));
+    }
+    if (isinf(x)) {
+        if (x > 0.0f) return float2(pinf, c_copysign(0.0f, y));
+        return float2(pinf, c_copysign(C_PI, y));
+    }
+    if (abs(x) < 1e10f && abs(y) < 1e10f && x >= -0.5f) {
+        float t = 2.0f * x + x * x + y * y;
+        return float2(0.5f * c64_log1p_real(t), c_atan2(y, 1.0f + x));
+    }
+    return c64_log_val(float2(1.0f + x, y));
+}
+
+float2 c64_expm1_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (y == 0.0f) {
+        if (isnan(x)) return float2(qnan, 0.0f);
+        if (isinf(x)) return (x > 0.0f) ? float2(pinf, 0.0f) : float2(-1.0f, y);
+        if (x == 0.0f) return float2(0.0f, 0.0f);
+        return float2(c64_expm1_real(x), c_copysign(0.0f, y));
+    }
+    if (isnan(x)) return float2(qnan, qnan);
+    if (isnan(y)) {
+        if (isinf(x)) return (x > 0.0f) ? float2(pinf, qnan) : float2(-1.0f, 0.0f);
+        return float2(qnan, qnan);
+    }
+    if (isinf(y)) {
+        if (isinf(x)) return (x > 0.0f) ? float2(pinf, qnan) : float2(-1.0f, 0.0f);
+        return float2(qnan, qnan);
+    }
+    if (isinf(x)) {
+        if (x < 0.0f) return float2(-1.0f, c_copysign(0.0f, sin(y)));
+        float cy = cos(y);
+        float sy = sin(y);
+        return float2(c_copysign(pinf, cy), c_copysign(pinf, sy));
+    }
+    float ex = exp(x);
+    float em1 = c64_expm1_real(x);
+    float cy = cos(y);
+    float sy = sin(y);
+    float sh = sin(0.5f * y);
+    return float2(em1 * cy - 2.0f * sh * sh, ex * sy);
+}
+
+float2 c64_asinh_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float ninf = asfloat(0xFF800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(x)) {
+        if (y == 0.0f) return float2(qnan, y);
+        if (isinf(y)) return float2((y > 0.0f) ? pinf : ninf, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isnan(y)) {
+        if (isinf(x)) return float2(x, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isinf(y)) {
+        if (isinf(x)) {
+            return float2(x, (y > 0.0f) ? C_PI_4 : -C_PI_4);
+        }
+        return float2(c_copysign(pinf, x), (y > 0.0f) ? C_PI_2 : -C_PI_2);
+    }
+    if (isinf(x)) {
+        return float2(x, c_copysign(0.0f, y));
+    }
+    if (x == 0.0f) {
+        if (y == 0.0f) return float2(x, y);
+        float ay = abs(y);
+        if (ay <= 1.0f) return float2(x, asin(y));
+        return float2(c_copysign(acosh(ay), x), c_copysign(C_PI_2, y));
+    }
+    if (y == 0.0f) return float2(asinh(x), y);
+    bool neg = x < 0.0f;
+    float2 u = neg ? -v : v;
+    float2 r;
+    float hi = max(abs(u.x), abs(u.y));
+    if (hi > 1e16f) {
+        // asinh(z) ~ +-log(2z): avoid z*z overflow and u + sqrt(z^2+1) cancellation.
+        float2 L = c64_log_val(u);
+        r = float2(L.x + C_LN2, L.y);
+    } else {
+        // log(z + sqrt(z^2+1)) = log1p(z + z^2 / (sqrt(z^2+1) + 1)).
+        float2 z2 = cmul(u, u);
+        float2 sq = c64_sqrt_val(z2 + float2(1.0f, 0.0f));
+        float2 t = u + cdiv(z2, sq + float2(1.0f, 0.0f));
+        r = c64_log1p_val(t);
+    }
+    return neg ? -r : r;
+}
+
+float2 c64_acosh_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float pinf = asfloat(0x7F800000u);
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(x)) {
+        if (isinf(y)) return float2(pinf, qnan);
+        return float2(qnan, qnan);
+    }
+    if (isnan(y)) {
+        if (isinf(x)) return float2(pinf, qnan);
+        if (x == 0.0f) return float2(qnan, C_PI_2);
+        return float2(qnan, qnan);
+    }
+    if (isinf(y)) {
+        if (isinf(x)) {
+            float im = (y > 0.0f) ? ((x > 0.0f) ? C_PI_4 : C_3PI_4)
+                                  : ((x > 0.0f) ? -C_PI_4 : -C_3PI_4);
+            return float2(pinf, im);
+        }
+        return float2(pinf, (y > 0.0f) ? C_PI_2 : -C_PI_2);
+    }
+    if (isinf(x)) {
+        if (x > 0.0f) return float2(pinf, c_copysign(0.0f, y));
+        return float2(pinf, c_copysign(C_PI, y));
+    }
+    if (y == 0.0f) {
+        if (x >= 1.0f) return float2(acosh(x), y);
+        if (x <= -1.0f) return float2(acosh(-x), c_copysign(C_PI, y));
+        return float2(0.0f, c_copysign(acos(x), y));
+    }
+    float2 d = v - float2(1.0f, 0.0f);
+    float2 w = cmul(c64_sqrt_val(d), c64_sqrt_val(v + float2(1.0f, 0.0f)));
+    if (max(abs(x), abs(y)) > 1e16f) {
+        // acosh(z) ~ log(2z): avoid v + w overflow on very large magnitudes.
+        float2 L = c64_log_val(v);
+        return float2(L.x + C_LN2, L.y);
+    }
+    return c64_log1p_val(d + w);
+}
+
+float2 c64_atanh_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(x)) {
+        if (isinf(y)) return float2(0.0f, (y > 0.0f) ? C_PI_2 : -C_PI_2);
+        return float2(qnan, qnan);
+    }
+    if (isnan(y)) {
+        if (x == 0.0f) return float2(x, qnan);
+        if (isinf(x)) return float2(c_copysign(0.0f, x), qnan);
+        return float2(qnan, qnan);
+    }
+    if (isinf(y)) {
+        return float2(c_copysign(0.0f, x), c_copysign(C_PI_2, y));
+    }
+    if (isinf(x)) {
+        return float2(c_copysign(0.0f, x), c_copysign(C_PI_2, y));
+    }
+    if (x == 0.0f) return float2(x, atan(y));
+    if (y == 0.0f) {
+        if (x == 1.0f) return float2(asfloat(0x7F800000u), y);
+        if (x == -1.0f) return float2(asfloat(0xFF800000u), y);
+    }
+    return 0.5f * (c64_log1p_val(v) - c64_log1p_val(-v));
+}
+
+float2 c64_atan_val(float2 v) {
+    if (isnan(v.y) && isinf(v.x)) {
+        return float2((v.x > 0.0f) ? C_PI_2 : -C_PI_2, 0.0f);
+    }
+    if (v.y == 0.0f) return float2(atan(v.x), v.y);
+    if (v.x == 0.0f && abs(v.y) <= 1.0f) return float2(c_copysign(0.0f, v.x), atanh(v.y));
+    float2 w = c64_atanh_val(float2(-v.y, v.x));
+    return float2(w.y, -w.x);
+}
+
+float2 c64_asin_val(float2 v) {
+    float x = v.x;
+    float y = v.y;
+    float qnan = asfloat(0x7FC00000u);
+    if (isnan(y) && isinf(x)) return float2(qnan, x);
+    if (y == 0.0f) {
+        if (isnan(x)) return float2(qnan, qnan);
+        float ax = abs(x);
+        if (ax <= 1.0f) return float2(asin(x), y);
+        return float2(c_copysign(C_PI_2, x), c_copysign(acosh(ax), y));
+    }
+    float2 w = c64_asinh_val(float2(-y, x));
+    return float2(w.y, -w.x);
+}
+
+float2 c64_acos_val(float2 v) {
+    if (isnan(v.y) && isinf(v.x)) return float2(asfloat(0x7FC00000u), asfloat(0xFF800000u));
+    float2 w = c64_asin_val(v);
+    return float2(C_PI_2 - w.x, -w.y);
+}
+
+float2 c64_pow_val(float2 a, float2 b) {
+    // Array API / C99 branch cut: exp(b * log(a)), with zero/unit exponent handling.
+    float qnan = asfloat(0x7FC00000u);
+    if (b.x == 0.0f && b.y == 0.0f) return float2(1.0f, 0.0f);
+    if (b.x == 1.0f && b.y == 0.0f) return a;
+    if (a.x == 0.0f && a.y == 0.0f) {
+        if (b.x > 0.0f) return float2(0.0f, 0.0f);
+        return float2(qnan, qnan);
+    }
+    return c64_exp_val(cmul(b, c64_log_val(a)));
+}
+
 [shader("compute")] [numthreads(256, 1, 1)]
 void c64_exp2(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
@@ -422,6 +664,54 @@ void c64_cosh(uint3 tid : SV_DispatchThreadID) {
 void c64_tanh(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
     if (i < pc.p0) store_c64(i, c64_tanh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_log1p(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_log1p_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_expm1(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_expm1_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_asinh(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_asinh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_acosh(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_acosh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_atanh(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_atanh_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_atan(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_atan_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_asin(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_asin_val(load_c64(A, i)));
+}
+
+[shader("compute")] [numthreads(256, 1, 1)]
+void c64_acos(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i < pc.p0) store_c64(i, c64_acos_val(load_c64(A, i)));
 }
 
 [shader("compute")] [numthreads(256, 1, 1)]
@@ -552,7 +842,8 @@ void c64_binary(uint3 tid : SV_DispatchThreadID) {
     if (pc.p1 == 0u) r = a + b;
     else if (pc.p1 == 1u) r = a - b;
     else if (pc.p1 == 2u) r = cmul(a, b);
-    else r = cdiv(a, b);
+    else if (pc.p1 == 3u) r = cdiv(a, b);
+    else r = c64_pow_val(a, b);
     store_c64(i, r);
 }
 

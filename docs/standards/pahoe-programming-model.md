@@ -98,9 +98,9 @@ standalone language compiler. Its stack is:
   correctness:
   - Non-`int32` integer widths (`int8`, `int16`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`)
     for ops whose shaders assume 32-bit `int32` slots.
-  - Complex transcendentals and `pow`.
+  - `complex128` transcendentals and `pow` (and `complex64` `pow` above 4D).
   - General `linalg.eig` / `linalg.eigvals`.
-  - `> 4D` shape ops and basic slice assignment.
+  - `> 4D` shape ops and sub-32-bit packed slice assignment.
   - Default CPU-staged DLPack (`__dlpack_device__() == (1, 0)`).
   - Fallbacks **MUST** remain observable through `Device.stats()` / `PAHOE_TRACE=1`.
 - **External memory & sync (`kDLVulkan = 7` / vendored `vkshare`):**
