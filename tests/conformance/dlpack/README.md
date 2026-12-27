@@ -18,6 +18,6 @@ semaphore ping-pong when `sem_opaque=0`). See
 [`docs/standards/dlpack.md`](../../../docs/standards/dlpack.md) for the full contract, current
 limitations, and verification matrix. Standalone cross-API external-memory/semaphore demos
 (Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus ROCm/HIP and Level Zero scaffolds) live in
-[`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare); see
-[`docs/vendors.md`](https://github.com/billyblackburn/vkshare/blob/main/docs/vendors.md) for
+[`billyblackburn/vkinterop`](https://github.com/billyblackburn/vkinterop); see
+[`docs/vendors.md`](https://github.com/billyblackburn/vkinterop/blob/main/docs/vendors.md) for
 handle-type details.

@@ -93,7 +93,7 @@ class _PahoeMemoryInfoC(ctypes.Structure):
 
 class _PahoeExternalMemoryCapsC(ctypes.Structure):
     _fields_ = [
-        ("has_vkshare", ctypes.c_int32),
+        ("has_vkinterop", ctypes.c_int32),
         ("external_memory_fd", ctypes.c_int32),
         ("external_memory_dma_buf", ctypes.c_int32),
         ("external_semaphore_fd", ctypes.c_int32),
@@ -284,7 +284,7 @@ def _lib() -> ctypes.CDLL:
     ]
     lib.pahoe_dispatch.restype = ctypes.c_int32
 
-    # External memory (vkshare), external semaphores & zero-copy Vulkan DLPack hooks
+    # External memory (vkinterop), external semaphores & zero-copy Vulkan DLPack hooks
     lib.pahoe_device_external_memory_caps.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(_PahoeExternalMemoryCapsC),
@@ -483,7 +483,7 @@ class ExternalSemaphore:
     - ``OPAQUE_FD`` (binary or timeline): when created via
       ``Device.create_external_semaphore()``, ``self.fd`` exposes the owned
       ``FD_CLOEXEC`` file descriptor until ``close()``. When imported via
-      ``Device.import_external_semaphore(fd)``, ``vkshare`` duplicates ``fd``
+      ``Device.import_external_semaphore(fd)``, ``vkinterop`` duplicates ``fd``
       internally (caller retains ownership of ``fd``) and ``self.fd`` is ``-1``.
     - ``SYNC_FD`` (binary one-shot Linux ``sync_file``): created with
       ``self.fd == -1``; call ``export_sync_fd()`` after ``flush_sync(signal_sem=...)``
@@ -544,7 +544,7 @@ class ExternalSemaphore:
     def import_sync_fd(self, fd: int) -> None:
         """Temporarily import a ``SYNC_FD`` (``>= 0`` or ``-1`` already signaled) into this binary semaphore.
 
-        ``vkshare`` duplicates ``fd`` internally when ``>= 0``; caller retains ownership of ``fd``.
+        ``vkinterop`` duplicates ``fd`` internally when ``>= 0``; caller retains ownership of ``fd``.
         Per Vulkan VUID ``01142``, do not call this on a semaphore still referenced by an
         uncompleted ``flush_sync(..., wait=False)`` submit (use distinct semaphores per
         in-flight pass or call ``device.sync()`` first).
@@ -1031,7 +1031,7 @@ class Device:
         )
 
     def external_memory_caps(self) -> dict[str, object]:
-        """Return Vulkan external-memory and semaphore interop capabilities probed via vkshare."""
+        """Return Vulkan external-memory and semaphore interop capabilities probed via vkinterop."""
         if not self._ptr:
             raise RuntimeError("Device is closed")
         raw = _PahoeExternalMemoryCapsC()
@@ -1043,7 +1043,7 @@ class Device:
             "opaque_fd" if raw.default_handle_type == 1 else ("dma_buf" if raw.default_handle_type == 0 else None)
         )
         return {
-            "has_vkshare": bool(raw.has_vkshare),
+            "has_vkinterop": bool(raw.has_vkinterop),
             "external_memory_fd": bool(raw.external_memory_fd),
             "external_memory_dma_buf": bool(raw.external_memory_dma_buf),
             "external_semaphore_fd": bool(raw.external_semaphore_fd),

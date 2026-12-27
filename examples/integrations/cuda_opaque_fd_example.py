@@ -4,7 +4,7 @@ Stepping in for: host-staged DLPack copies across mismatched backends
 (``kDLVulkan = 7`` <-> ``kDLCUDA = 2``). Standard DLPack has no Linux external
 memory FD or semaphore fields, so ``torch.from_dlpack(vulkan_arr)`` cannot
 share GPU memory directly. Here ``pahoe`` exports a Linux ``OPAQUE_FD`` buffer
-and timeline semaphore via vendored ``vkshare``, and CUDA imports both into a
+and timeline semaphore via vendored ``vkinterop``, and CUDA imports both into a
 ``CUdeviceptr`` with zero host copies and GPU-side timeline synchronization.
 
 No vendor SDK is imported by ``pahoehoe`` core — this standalone example lazily

@@ -8,7 +8,7 @@
 
 - [`pahoe-programming-model.md`](pahoe-programming-model.md) — Normative programming-model & runtime-contract spec (dispatch, residency, device ownership, custom-kernel ABI, conformance).
 - [`array-api.md`](array-api.md) — Python Array API 2025.12 namespace, baseline, gap checklist.
-- [`dlpack.md`](dlpack.md) — DLPack protocol (CPU-staged default + zero-copy `kDLVulkan` via vendored `vkshare`).
+- [`dlpack.md`](dlpack.md) — DLPack protocol (CPU-staged default + zero-copy `kDLVulkan` via vendored `vkinterop`).
 - [`arrow-c-data.md`](arrow-c-data.md) — Arrow C Data Interface / `pahoe.arrow` notes.
 - [`numpy-protocol.md`](numpy-protocol.md) — NEP-13 / NEP-18 NumPy compatibility layer.
 
@@ -30,8 +30,8 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   `reciprocal` are GPU-native).
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
-  zero-copy `kDLVulkan = 7` via vendored `vkshare` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,
-  external timeline semaphores; `SYNC_FD` binary semaphores also available in vendored `vkshare`).
+  zero-copy `kDLVulkan = 7` via vendored `vkinterop` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,
+  external timeline semaphores; `SYNC_FD` binary semaphores also available in vendored `vkinterop`).
   Tested on RADV + VVL and Lavapipe + VVL.
 - **Arrow C Data** — [`pahoe.arrow`](../../python/pahoe/arrow/),
   [`docs/standards/arrow-c-data.md`](arrow-c-data.md),
@@ -70,7 +70,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 ### P0 — Conformance Surfaces
 - [x] **Array API 2025.12:** Pass full official suite (`1496 passed / 0 failed / 5 skipped` at `max-examples=2` and `10`; `tests/conformance/array_api/`).
 - [x] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment, scalar control-flow readbacks) and ship native GPU `complex64` `exp`/`exp2`/`log`/`log2`/`log10`/`log1p`/`expm1`/`sqrt`/trig/hyperbolic/inverse-trig/`pow` + `complex128` `neg`/`square`/`reciprocal` kernels (`docs/standards/array-api.md`).
-- [x] **DLPack:** Wire `vkshare` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkshare` `v0.2.0` commit `0667869` with `SYNC_FD` and multi-plane DRM/DMA-BUF plane-layout support).
+- [x] **DLPack:** Wire `vkinterop` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkinterop` `v0.3.0` commit `d57d872` with `SYNC_FD` and multi-plane DRM/DMA-BUF plane-layout support).
 - [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, 62 passed / 1 skipped).
 - [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`).
 - [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`).

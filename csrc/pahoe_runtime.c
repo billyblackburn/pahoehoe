@@ -12,7 +12,7 @@
 #endif
 #include "pahoe_runtime.h"
 #include "pahoe_bindings.h"
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -52,7 +52,7 @@ struct PahoeBuffer {
     uint64_t allocation_size; /* Vulkan memory allocation size (external buffers) */
     uint32_t bucket;
     int32_t is_device_local;  /* 1 = discrete VRAM (uses staging copy), 0 = host-mapped */
-    int32_t is_external;      /* 1 = vkshare-backed external memory (never pooled) */
+    int32_t is_external;      /* 1 = vkinterop-backed external memory (never pooled) */
     int32_t export_fd;        /* owned CLOEXEC export fd for shareable created buffers, or -1 */
     int32_t ext_handle_type;  /* PAHOE_EXT_HANDLE_* */
     int32_t dedicated_allocation;
@@ -61,7 +61,7 @@ struct PahoeBuffer {
 };
 
 struct PahoeSemaphore {
-    vkshare_semaphore_t handle;
+    vkinterop_semaphore_t handle;
     int32_t timeline;
     int32_t handle_type;
 };
@@ -103,7 +103,7 @@ struct PahoeContext {
     char driver_info[128];
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem_props;
-    vkshare_device_t *vkshare;
+    vkinterop_device_t *vkinterop;
     PahoeExternalMemoryCaps ext_caps;
 
     /* Reusable host-visible staging buffer for discrete DEVICE_LOCAL transfers */
@@ -661,10 +661,10 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
     ctx->ext_caps.default_handle_type = -1;
     memcpy(ctx->ext_caps.device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid));
-    if (vkshare_device_create(ctx->instance, ctx->phys, ctx->device, &ctx->vkshare) == VK_SUCCESS && ctx->vkshare) {
-        vkshare_caps_t vcaps = {0};
-        if (vkshare_device_caps(ctx->vkshare, &vcaps) == VK_SUCCESS) {
-            ctx->ext_caps.has_vkshare = 1;
+    if (vkinterop_device_create(ctx->instance, ctx->phys, ctx->device, &ctx->vkinterop) == VK_SUCCESS && ctx->vkinterop) {
+        vkinterop_caps_t vcaps = {0};
+        if (vkinterop_device_caps(ctx->vkinterop, &vcaps) == VK_SUCCESS) {
+            ctx->ext_caps.has_vkinterop = 1;
             ctx->ext_caps.external_memory_fd = vcaps.external_memory_fd ? 1 : 0;
             ctx->ext_caps.external_memory_dma_buf = (use_ext_mem_fd && vcaps.external_memory_dma_buf) ? 1 : 0;
             ctx->ext_caps.external_semaphore_fd = vcaps.external_semaphore_fd ? 1 : 0;
@@ -677,13 +677,13 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
             if (vcaps.external_memory_fd) {
                 VkExternalMemoryFeatureFlags feats = 0;
-                vkshare_buffer_info_t probe = {
+                vkinterop_buffer_info_t probe = {
                     .size = 4096u,
                     .usage = PAHOE_EXT_BUF_USAGE,
-                    .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
-                    .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+                    .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
+                    .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
                 };
-                if (vkshare_query_buffer_support(ctx->vkshare, &probe, &feats) == VK_SUCCESS) {
+                if (vkinterop_query_buffer_support(ctx->vkinterop, &probe, &feats) == VK_SUCCESS) {
                     ctx->ext_caps.opaque_fd_buffer_export =
                         (feats & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? 1 : 0;
                     ctx->ext_caps.opaque_fd_buffer_import =
@@ -691,8 +691,8 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
                 }
                 if (ctx->ext_caps.external_memory_dma_buf) {
                     feats = 0;
-                    probe.handle_type = VKSHARE_HANDLE_DMA_BUF;
-                    if (vkshare_query_buffer_support(ctx->vkshare, &probe, &feats) == VK_SUCCESS) {
+                    probe.handle_type = VKINTEROP_HANDLE_DMA_BUF;
+                    if (vkinterop_query_buffer_support(ctx->vkinterop, &probe, &feats) == VK_SUCCESS) {
                         ctx->ext_caps.dma_buf_buffer_export =
                             (feats & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? 1 : 0;
                         ctx->ext_caps.dma_buf_buffer_import =
@@ -872,9 +872,9 @@ void pahoe_ctx_destroy(PahoeContext *ctx) {
             if (ctx->slots[i].fence) vkDestroyFence(ctx->device, ctx->slots[i].fence, NULL);
         }
         if (ctx->cmd_pool) vkDestroyCommandPool(ctx->device, ctx->cmd_pool, NULL);
-        if (ctx->vkshare) {
-            vkshare_device_destroy(ctx->vkshare);
-            ctx->vkshare = NULL;
+        if (ctx->vkinterop) {
+            vkinterop_device_destroy(ctx->vkinterop);
+            ctx->vkinterop = NULL;
         }
         vkDestroyDevice(ctx->device, NULL);
     }
@@ -1382,7 +1382,7 @@ int32_t pahoe_dispatch(
 }
 
 /* =========================================================================
- * External memory (vkshare), external semaphores & zero-copy Vulkan DLPack
+ * External memory (vkinterop), external semaphores & zero-copy Vulkan DLPack
  * ========================================================================= */
 
 typedef struct {
@@ -1452,8 +1452,8 @@ static int32_t resolve_handle_type(
         set_error("NULL context or output handle type");
         return -1;
     }
-    if (!ctx->vkshare || !ctx->ext_caps.has_vkshare || !ctx->ext_caps.external_memory_fd) {
-        set_error("Vulkan external memory (VK_KHR_external_memory_fd / vkshare) is not available on this device");
+    if (!ctx->vkinterop || !ctx->ext_caps.has_vkinterop || !ctx->ext_caps.external_memory_fd) {
+        set_error("Vulkan external memory (VK_KHR_external_memory_fd / vkinterop) is not available on this device");
         return -2;
     }
     if (handle_type < 0) {
@@ -1533,23 +1533,23 @@ PahoeBuffer *pahoe_buf_create_external(PahoeContext *ctx, uint64_t size_bytes, i
         return NULL;
     }
     uint64_t vk_size = size_bytes > 0 ? size_bytes : 4u;
-    vkshare_buffer_info_t info = {
+    vkinterop_buffer_info_t info = {
         .size = vk_size,
         .usage = PAHOE_EXT_BUF_USAGE,
-        .handle_type = (vkshare_handle_type_t)resolved,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = (vkinterop_handle_type_t)resolved,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
     };
-    vkshare_buffer_t vkbuf = {0};
+    vkinterop_buffer_t vkbuf = {0};
     int fd = -1;
-    VkResult rc = vkshare_export_buffer(ctx->vkshare, &info, &vkbuf, &fd);
+    VkResult rc = vkinterop_export_buffer(ctx->vkinterop, &info, &vkbuf, &fd);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_export_buffer failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_export_buffer failed (%d): %s", (int)rc, vkinterop_last_error());
         return NULL;
     }
     PahoeBuffer *buf = (PahoeBuffer *)calloc(1, sizeof(PahoeBuffer));
     if (!buf) {
         if (fd >= 0) close(fd);
-        vkshare_buffer_destroy(ctx->vkshare, &vkbuf);
+        vkinterop_buffer_destroy(ctx->vkinterop, &vkbuf);
         set_error("out of host memory");
         return NULL;
     }
@@ -1616,24 +1616,24 @@ int32_t pahoe_buf_export_external(
     if (rrc != 0) return rrc;
 
     uint64_t vk_size = buf->size > 0 ? buf->size : 4u;
-    vkshare_buffer_info_t info = {
+    vkinterop_buffer_info_t info = {
         .size = vk_size,
         .usage = PAHOE_EXT_BUF_USAGE,
-        .handle_type = (vkshare_handle_type_t)resolved,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = (vkinterop_handle_type_t)resolved,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
     };
-    vkshare_buffer_t tmp = {0};
+    vkinterop_buffer_t tmp = {0};
     int fd = -1;
-    VkResult rc = vkshare_export_buffer(ctx->vkshare, &info, &tmp, &fd);
+    VkResult rc = vkinterop_export_buffer(ctx->vkinterop, &info, &tmp, &fd);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_export_buffer failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_export_buffer failed (%d): %s", (int)rc, vkinterop_last_error());
         return -5;
     }
     if (buf->size > 0) {
         int32_t crc = copy_buffer_sync(ctx, buf->buffer, tmp.buffer, buf->size);
         if (crc != 0) {
             if (fd >= 0) close(fd);
-            vkshare_buffer_destroy(ctx->vkshare, &tmp);
+            vkinterop_buffer_destroy(ctx->vkinterop, &tmp);
             return crc;
         }
     }
@@ -1644,7 +1644,7 @@ int32_t pahoe_buf_export_external(
     out_desc->size = buf->size;
     out_desc->allocation_size = tmp.allocation_size;
     memcpy(out_desc->device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid));
-    vkshare_buffer_destroy(ctx->vkshare, &tmp);
+    vkinterop_buffer_destroy(ctx->vkinterop, &tmp);
     return 0;
 }
 
@@ -1663,21 +1663,21 @@ PahoeBuffer *pahoe_buf_import_external(
         return NULL;
     }
     uint64_t vk_size = size_bytes > 0 ? size_bytes : 4u;
-    vkshare_buffer_info_t info = {
+    vkinterop_buffer_info_t info = {
         .size = vk_size,
         .usage = PAHOE_EXT_BUF_USAGE,
-        .handle_type = (vkshare_handle_type_t)resolved,
-        .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+        .handle_type = (vkinterop_handle_type_t)resolved,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
     };
-    vkshare_buffer_t vkbuf = {0};
-    VkResult rc = vkshare_import_buffer(ctx->vkshare, &info, fd, &vkbuf);
+    vkinterop_buffer_t vkbuf = {0};
+    VkResult rc = vkinterop_import_buffer(ctx->vkinterop, &info, fd, &vkbuf);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_import_buffer failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_import_buffer failed (%d): %s", (int)rc, vkinterop_last_error());
         return NULL;
     }
     PahoeBuffer *buf = (PahoeBuffer *)calloc(1, sizeof(PahoeBuffer));
     if (!buf) {
-        vkshare_buffer_destroy(ctx->vkshare, &vkbuf);
+        vkinterop_buffer_destroy(ctx->vkinterop, &vkbuf);
         set_error("out of host memory");
         return NULL;
     }
@@ -1721,12 +1721,12 @@ PahoeSemaphore *pahoe_sem_create_external(
             set_error("SYNC_FD external semaphores must be binary (timeline=0)");
             return NULL;
         }
-        if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_export) {
+        if (!ctx->vkinterop || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_export) {
             set_error("external SYNC_FD semaphore export is not supported on this device");
             return NULL;
         }
-        vkshare_semaphore_info_t info = {
-            .handle_type = VKSHARE_HANDLE_SYNC_FD,
+        vkinterop_semaphore_info_t info = {
+            .handle_type = VKINTEROP_HANDLE_SYNC_FD,
             .timeline = VK_FALSE,
             .initial_value = 0u,
         };
@@ -1735,9 +1735,9 @@ PahoeSemaphore *pahoe_sem_create_external(
             set_error("out of host memory");
             return NULL;
         }
-        VkResult rc = vkshare_create_semaphore(ctx->vkshare, &info, &sem->handle);
+        VkResult rc = vkinterop_create_semaphore(ctx->vkinterop, &info, &sem->handle);
         if (rc != VK_SUCCESS) {
-            set_error("vkshare_create_semaphore (SYNC_FD) failed (%d): %s", (int)rc, vkshare_last_error());
+            set_error("vkinterop_create_semaphore (SYNC_FD) failed (%d): %s", (int)rc, vkinterop_last_error());
             free(sem);
             return NULL;
         }
@@ -1746,7 +1746,7 @@ PahoeSemaphore *pahoe_sem_create_external(
         *out_fd = -1;
         return sem;
     }
-    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_export) {
+    if (!ctx->vkinterop || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_export) {
         set_error("external OPAQUE_FD semaphore export is not supported on this device");
         return NULL;
     }
@@ -1754,8 +1754,8 @@ PahoeSemaphore *pahoe_sem_create_external(
         set_error("timeline semaphores are not enabled/supported on this device");
         return NULL;
     }
-    vkshare_semaphore_info_t info = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t info = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = timeline ? VK_TRUE : VK_FALSE,
         .initial_value = timeline ? initial_value : 0u,
     };
@@ -1765,9 +1765,9 @@ PahoeSemaphore *pahoe_sem_create_external(
         return NULL;
     }
     int fd = -1;
-    VkResult rc = vkshare_export_semaphore(ctx->vkshare, &info, &sem->handle, &fd);
+    VkResult rc = vkinterop_export_semaphore(ctx->vkinterop, &info, &sem->handle, &fd);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_export_semaphore failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_export_semaphore failed (%d): %s", (int)rc, vkinterop_last_error());
         free(sem);
         return NULL;
     }
@@ -1800,12 +1800,12 @@ PahoeSemaphore *pahoe_sem_import_external(
             set_error("invalid SYNC_FD fd %d (expected >= 0 or -1 for already signaled)", fd);
             return NULL;
         }
-        if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_import) {
+        if (!ctx->vkinterop || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_import) {
             set_error("external SYNC_FD semaphore import is not supported on this device");
             return NULL;
         }
-        vkshare_semaphore_info_t info = {
-            .handle_type = VKSHARE_HANDLE_SYNC_FD,
+        vkinterop_semaphore_info_t info = {
+            .handle_type = VKINTEROP_HANDLE_SYNC_FD,
             .timeline = VK_FALSE,
             .initial_value = 0u,
         };
@@ -1814,9 +1814,9 @@ PahoeSemaphore *pahoe_sem_import_external(
             set_error("out of host memory");
             return NULL;
         }
-        VkResult rc = vkshare_import_semaphore(ctx->vkshare, &info, fd, &sem->handle);
+        VkResult rc = vkinterop_import_semaphore(ctx->vkinterop, &info, fd, &sem->handle);
         if (rc != VK_SUCCESS) {
-            set_error("vkshare_import_semaphore (SYNC_FD) failed (%d): %s", (int)rc, vkshare_last_error());
+            set_error("vkinterop_import_semaphore (SYNC_FD) failed (%d): %s", (int)rc, vkinterop_last_error());
             free(sem);
             return NULL;
         }
@@ -1828,7 +1828,7 @@ PahoeSemaphore *pahoe_sem_import_external(
         set_error("invalid OPAQUE_FD semaphore fd %d", fd);
         return NULL;
     }
-    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_import) {
+    if (!ctx->vkinterop || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_opaque_fd_import) {
         set_error("external OPAQUE_FD semaphore import is not supported on this device");
         return NULL;
     }
@@ -1836,8 +1836,8 @@ PahoeSemaphore *pahoe_sem_import_external(
         set_error("timeline semaphores are not enabled/supported on this device");
         return NULL;
     }
-    vkshare_semaphore_info_t info = {
-        .handle_type = VKSHARE_HANDLE_OPAQUE_FD,
+    vkinterop_semaphore_info_t info = {
+        .handle_type = VKINTEROP_HANDLE_OPAQUE_FD,
         .timeline = timeline ? VK_TRUE : VK_FALSE,
         .initial_value = 0u,
     };
@@ -1846,9 +1846,9 @@ PahoeSemaphore *pahoe_sem_import_external(
         set_error("out of host memory");
         return NULL;
     }
-    VkResult rc = vkshare_import_semaphore(ctx->vkshare, &info, fd, &sem->handle);
+    VkResult rc = vkinterop_import_semaphore(ctx->vkinterop, &info, fd, &sem->handle);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_import_semaphore failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_import_semaphore failed (%d): %s", (int)rc, vkinterop_last_error());
         free(sem);
         return NULL;
     }
@@ -1867,14 +1867,14 @@ int32_t pahoe_sem_export_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t
         set_error("pahoe_sem_export_sync_fd requires a binary SYNC_FD semaphore");
         return -1;
     }
-    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_export) {
+    if (!ctx->vkinterop || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_export) {
         set_error("external SYNC_FD semaphore export is not supported on this device");
         return -1;
     }
     int fd = -1;
-    VkResult rc = vkshare_export_sync_fd(ctx->vkshare, &sem->handle, &fd);
+    VkResult rc = vkinterop_export_sync_fd(ctx->vkinterop, &sem->handle, &fd);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_export_sync_fd failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_export_sync_fd failed (%d): %s", (int)rc, vkinterop_last_error());
         return -1;
     }
     *out_fd = fd;
@@ -1894,13 +1894,13 @@ int32_t pahoe_sem_import_sync_fd(PahoeContext *ctx, PahoeSemaphore *sem, int32_t
         set_error("invalid SYNC_FD fd %d (expected >= 0 or -1 for already signaled)", fd);
         return -1;
     }
-    if (!ctx->vkshare || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_import) {
+    if (!ctx->vkinterop || !ctx->ext_caps.external_semaphore_fd || !ctx->ext_caps.semaphore_sync_fd_import) {
         set_error("external SYNC_FD semaphore import is not supported on this device");
         return -1;
     }
-    VkResult rc = vkshare_import_sync_fd(ctx->vkshare, &sem->handle, fd);
+    VkResult rc = vkinterop_import_sync_fd(ctx->vkinterop, &sem->handle, fd);
     if (rc != VK_SUCCESS) {
-        set_error("vkshare_import_sync_fd failed (%d): %s", (int)rc, vkshare_last_error());
+        set_error("vkinterop_import_sync_fd failed (%d): %s", (int)rc, vkinterop_last_error());
         return -1;
     }
     return 0;
@@ -1911,8 +1911,8 @@ void pahoe_sem_destroy(PahoeContext *ctx, PahoeSemaphore *sem) {
     if (ctx->inflight_count > 0u) {
         wait_all_inflight(ctx);
     }
-    if (ctx->vkshare) {
-        vkshare_semaphore_destroy(ctx->vkshare, &sem->handle);
+    if (ctx->vkinterop) {
+        vkinterop_semaphore_destroy(ctx->vkinterop, &sem->handle);
     }
     free(sem);
 }

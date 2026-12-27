@@ -1,4 +1,4 @@
-"""Zero-copy Vulkan compute -> EGL/OpenGL texture render via ``vkshare``.
+"""Zero-copy Vulkan compute -> EGL/OpenGL texture render via ``vkinterop``.
 
 Stepping in for: CPU readbacks between Vulkan image processing and an OpenGL/EGL
 display pipeline. Standard DLPack cannot hand a GPU buffer or a Linux ``sync_file``

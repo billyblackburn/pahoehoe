@@ -29,8 +29,8 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`geopandas_example.py`](geopandas_example.py) — `to_geopandas` GeoDataFrame bridge
 - [`lonboard_example.py`](lonboard_example.py) — `to_lonboard_layer` map layer bridge
 
-### DLPack & `vkshare` external interop (`pahoe.dlpack`)
-- [`dlpack_example.py`](dlpack_example.py) — standard CPU DLPack + zero-copy `kDLVulkan` (`vkshare`) cross-device sharing
+### DLPack & `vkinterop` external interop (`pahoe.dlpack`)
+- [`dlpack_example.py`](dlpack_example.py) — standard CPU DLPack + zero-copy `kDLVulkan` (`vkinterop`) cross-device sharing
 - [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) — zero-copy `pahoe.Array` ↔ CUDA (`CUdeviceptr` / CuPy / PyTorch) via `OPAQUE_FD` buffer + timeline semaphore (`ctypes`, no SDK in core; verified live on NVIDIA RTX 3070)
 - [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) — zero-copy `pahoe.Array` compute-to-EGL/OpenGL interop via `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync`) + `DMA_BUF` export check (`ctypes`, no SDK in core; verified live on Steam Deck RADV ↔ `radeonsi` and NVIDIA RTX 3060 `615.71.09`)
 - [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py) — zero-copy 3-frame Vulkan compute -> EGL/OpenGL RGBA8 texture render (`OPAQUE_FD` PBO + `SYNC_FD` into offscreen FBO, using FFT blur + Sobel edges as the sample workload), asserting `Device.stats()` zero host transfers (verified live on Steam Deck RADV ↔ `radeonsi` and NVIDIA RTX 3060 `615.71.09`)
@@ -915,8 +915,8 @@ PyTorch and ExecuTorch stay out of scope as custom wrappers — use standard DLP
 (`kDLVulkan` ↔ `kDLVulkan`; mismatched backends such as Vulkan ↔ CUDA PyTorch stage through host memory).
 Standalone cross-API zero-copy examples (Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus
 SDK-gated ROCm/HIP and Level Zero scaffolds; see
-[`docs/vendors.md`](https://github.com/billyblackburn/vkshare/blob/main/docs/vendors.md))
-live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare).
+[`docs/vendors.md`](https://github.com/billyblackburn/vkinterop/blob/main/docs/vendors.md))
+live in [`billyblackburn/vkinterop`](https://github.com/billyblackburn/vkinterop).
 
 Requires no optional packages beyond `numpy` and a Vulkan 1.2+ loader.
 
@@ -929,7 +929,7 @@ from pahoe import dlpack
 x = pahoe.asarray(np.arange(8, dtype=np.float32), device=dev)
 arr = np.from_dlpack(x)
 
-# Zero-copy kDLVulkan (device_type = 7) across Vulkan device contexts via vkshare
+# Zero-copy kDLVulkan (device_type = 7) across Vulkan device contexts via vkinterop
 shared = dlpack.empty_shareable((8,), np.float32, device=dev)
 cap = shared.__dlpack__(dl_device=(dlpack.DLPACK_DEVICE_VULKAN, dev.index), copy=False)
 other = dlpack.import_vulkan_dlpack(cap, device=other_dev)
@@ -1097,7 +1097,7 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
   **Narwhals** and **Ibis** are dataframe-agnostic / relational front ends that meet pahoehoe at
   the same PyArrow boundary.
 - **DLPack** defaults to CPU-staged `(1, 0)` for NumPy/Array API consumers and exposes zero-copy
-  `kDLVulkan = 7` + raw `OPAQUE_FD` / `DMA_BUF` FDs via vendored `vkshare`.
+  `kDLVulkan = 7` + raw `OPAQUE_FD` / `DMA_BUF` FDs via vendored `vkinterop`.
 - **Polars GPU engine** (`engine="gpu"`) and **cuDF/hipDF** are NVIDIA/AMD-native engines, not
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
 - **SciPy** GPU calls require `scipy` to be installed; without it the corresponding bridge

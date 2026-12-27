@@ -1,4 +1,4 @@
-"""DLPack & vkshare protocol conformance tests (CPU-staged default + kDLVulkan GPU path)."""
+"""DLPack & vkinterop protocol conformance tests (CPU-staged default + kDLVulkan GPU path)."""
 
 from __future__ import annotations
 

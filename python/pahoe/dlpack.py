@@ -1,19 +1,19 @@
-"""DLPack & vkshare external-memory protocol surface for ``pahoe.Array``.
+"""DLPack & vkinterop external-memory protocol surface for ``pahoe.Array``.
 
 Two interoperable layers sit on the same Vulkan runtime (``csrc/pahoe_runtime.c``
-with vendored ``vkshare``):
+with vendored ``vkinterop``):
 
 1. **CPU-staged default (``__dlpack_device__`` → ``(kDLCPU, 0)``):**
    Preserves seamless compatibility with NumPy, SciPy, and Array API 2025.12 consumers
    that expect CPU memory pointers.
-2. **Zero-copy Vulkan GPU sharing (``kDLVulkan = 7`` + ``vkshare`` FD/semaphore):**
+2. **Zero-copy Vulkan GPU sharing (``kDLVulkan = 7`` + ``vkinterop`` FD/semaphore):**
    - ``export_vulkan_dlpack(arr)`` / ``import_vulkan_dlpack(cap)`` and
      ``arr.__dlpack__(dl_device=(7, dev_idx))`` exchange standard DLPack v1.0
      (``dltensor_versioned``) and legacy v0.8 (``dltensor``) PyCapsules carrying a
      ``PahoeVulkanDLPackHandle`` payload (Linux ``OPAQUE_FD`` / ``DMA_BUF`` FD,
      allocation size, dedicated flag, and GPU UUID).
    - ``empty_shareable``, ``export_external_buffer``, ``import_external_buffer``,
-     ``export_semaphore``, and ``import_semaphore`` expose the underlying ``vkshare``
+     ``export_semaphore``, and ``import_semaphore`` expose the underlying ``vkinterop``
      primitives directly for cross-process Vulkan and Vulkan ↔ CUDA/ROCm interop.
 
 See ``docs/standards/dlpack.md`` for the full contract.
@@ -128,7 +128,7 @@ def _resolve_device(device: Any = None):
 
 @dataclass(frozen=True)
 class DLPackCapabilities:
-    """Report what the current runtime can honestly do for DLPack & vkshare handoff."""
+    """Report what the current runtime can honestly do for DLPack & vkinterop handoff."""
 
     cpu_staged_export: bool
     vulkan_device_export: bool
@@ -230,7 +230,7 @@ def _runtime_has_symbol(name: str) -> bool:
 
 
 def capabilities(device: Any = None) -> DLPackCapabilities:
-    """Return honest DLPack & vkshare external-memory capabilities for ``device``."""
+    """Return honest DLPack & vkinterop external-memory capabilities for ``device``."""
     hooks = tuple(
         name
         for name in (_NATIVE_VULKAN_EXPORT_SYMBOL, _NATIVE_VULKAN_IMPORT_SYMBOL)
@@ -284,7 +284,7 @@ def capabilities(device: Any = None) -> DLPackCapabilities:
     timeline_ok = bool(raw_caps.get("timeline_semaphore"))
     drm_mod_ok = bool(raw_caps.get("image_drm_format_modifier"))
     hooks_ok = len(hooks) == 2
-    vk_ok = bool(raw_caps.get("has_vkshare") and hooks_ok and (opaque_ok or dmabuf_ok))
+    vk_ok = bool(raw_caps.get("has_vkinterop") and hooks_ok and (opaque_ok or dmabuf_ok))
     default_ht = raw_caps.get("default_handle_type")
     uuid_bytes = raw_caps.get("device_uuid")
 
@@ -436,7 +436,7 @@ def export_vulkan_dlpack(
     handle_type: str = "auto",
     copy: Optional[bool] = None,
 ):
-    """Export a ``kDLVulkan`` (device type 7) DLPack PyCapsule backed by ``vkshare``.
+    """Export a ``kDLVulkan`` (device type 7) DLPack PyCapsule backed by ``vkinterop``.
 
     - For shareable buffers (``empty_shareable(...)`` / ``dev.buffer(..., shareable=True)``),
       ``copy=None`` or ``copy=False`` shares the backing memory FD directly with zero copy.
@@ -452,7 +452,7 @@ def export_vulkan_dlpack(
     if not vulkan_dlpack_supported(dev):
         raise NotImplementedError(
             f"Vulkan GPU DLPack export is not available on device {dev.name!r}: "
-            "VK_KHR_external_memory_fd / vkshare buffer support is missing. "
+            "VK_KHR_external_memory_fd / vkinterop buffer support is missing. "
             "Use array.__dlpack__() for CPU-staged handoff."
         )
     code, bits, lanes = _check_vulkan_dtype(array.dtype, "DLPack export")
@@ -524,7 +524,7 @@ def import_vulkan_dlpack(capsule: Any, *, device: Any = None):
     if not vulkan_dlpack_supported(dev):
         raise NotImplementedError(
             f"Vulkan GPU DLPack import is not available on device {dev.name!r}: "
-            "VK_KHR_external_memory_fd / vkshare buffer support is missing. "
+            "VK_KHR_external_memory_fd / vkinterop buffer support is missing. "
             "Use pahoe.from_dlpack() for CPU-staged handoff."
         )
 
@@ -562,7 +562,7 @@ def empty_shareable(
     device: Any = None,
     handle_type: str = "auto",
 ):
-    """Allocate a zero-copy shareable Vulkan ``pahoe.Array`` backed by ``vkshare``."""
+    """Allocate a zero-copy shareable Vulkan ``pahoe.Array`` backed by ``vkinterop``."""
     from .array import Array, _normalize_dtype, _normalize_shape, _pad_buffer_shape
 
     dt = _normalize_dtype(dtype)
@@ -579,14 +579,14 @@ def export_external_buffer(
     handle_type: str = "auto",
     copy: Optional[bool] = None,
 ) -> ExternalBufferHandle:
-    """Export an ``FD_CLOEXEC`` external-memory buffer handle (via ``vkshare``)."""
+    """Export an ``FD_CLOEXEC`` external-memory buffer handle (via ``vkinterop``)."""
     from .runtime import _err, _lib, _normalize_handle_type_code, _PahoeExternalBufferDescC
 
     dev = array.device
     if not vulkan_dlpack_supported(dev):
         raise NotImplementedError(
             f"External buffer export is not available on device {dev.name!r}: "
-            "VK_KHR_external_memory_fd / vkshare buffer support is missing."
+            "VK_KHR_external_memory_fd / vkinterop buffer support is missing."
         )
     _check_vulkan_dtype(array.dtype, "external buffer export")
     if copy is False and not array.buffer.is_external:
@@ -628,7 +628,7 @@ def import_external_buffer(
     device: Any = None,
     handle_type: Optional[str] = None,
 ):
-    """Import an ``ExternalBufferHandle`` or raw Linux FD into a ``pahoe.Array`` via ``vkshare``.
+    """Import an ``ExternalBufferHandle`` or raw Linux FD into a ``pahoe.Array`` via ``vkinterop``.
 
     The FD is duplicated internally with ``FD_CLOEXEC``; the caller retains ownership of
     ``handle_or_fd`` / raw ``fd``.
@@ -640,7 +640,7 @@ def import_external_buffer(
     if not vulkan_dlpack_supported(dev):
         raise NotImplementedError(
             f"External buffer import is not available on device {dev.name!r}: "
-            "VK_KHR_external_memory_fd / vkshare buffer support is missing."
+            "VK_KHR_external_memory_fd / vkinterop buffer support is missing."
         )
 
     if isinstance(handle_or_fd, ExternalBufferHandle):
@@ -676,7 +676,7 @@ def export_semaphore(
     initial_value: int = 0,
     handle_type: str = "opaque_fd",
 ):
-    """Create an exportable external semaphore (``opaque_fd`` or binary ``sync_fd``) via ``vkshare``."""
+    """Create an exportable external semaphore (``opaque_fd`` or binary ``sync_fd``) via ``vkinterop``."""
     return _resolve_device(device).create_external_semaphore(
         timeline=timeline,
         initial_value=initial_value,
@@ -691,7 +691,7 @@ def import_semaphore(
     timeline: Optional[bool] = None,
     handle_type: str = "opaque_fd",
 ):
-    """Import an external semaphore (``opaque_fd`` or binary ``sync_fd``) via ``vkshare``."""
+    """Import an external semaphore (``opaque_fd`` or binary ``sync_fd``) via ``vkinterop``."""
     return _resolve_device(device).import_external_semaphore(
         fd,
         timeline=timeline,

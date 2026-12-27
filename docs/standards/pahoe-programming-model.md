@@ -103,7 +103,7 @@ standalone language compiler. Its stack is:
   - `> 4D` shape ops and sub-32-bit packed slice assignment.
   - Default CPU-staged DLPack (`__dlpack_device__() == (1, 0)`).
   - Fallbacks **MUST** remain observable through `Device.stats()` / `PAHOE_TRACE=1`.
-- **External memory & sync (`kDLVulkan = 7` / vendored `vkshare`):**
+- **External memory & sync (`kDLVulkan = 7` / vendored `vkinterop`):**
   - Opt-in via `empty_shareable`, `export_vulkan_dlpack`, `export_external_buffer`,
     `import_external_buffer`, `export_semaphore`, `import_semaphore`, and `Device.flush_sync`.
   - `export_vulkan_dlpack(arr, copy=False)` **MUST** alias the backing memory FD or raise
@@ -113,7 +113,7 @@ standalone language compiler. Its stack is:
   - `pahoe.dlpack.capabilities(dev)` **MUST** report only dynamically probed device support
     (`OPAQUE_FD`, `DMA_BUF`, external/timeline semaphores).
   - DLPack GPU zero-copy is same-backend only (`kDLVulkan` ↔ `kDLVulkan`). Cross-API zero-copy
-    demos live in [`billyblackburn/vkshare`](https://github.com/billyblackburn/vkshare).
+    demos live in [`billyblackburn/vkinterop`](https://github.com/billyblackburn/vkinterop).
 
 ## 5. Custom-kernel ABI (Vulkan 1.2+ & Slang)
 

@@ -1,4 +1,4 @@
-"""Cross-process zero-copy Vulkan GPU IPC using ``vkshare`` + Unix ``SCM_RIGHTS``.
+"""Cross-process zero-copy Vulkan GPU IPC using ``vkinterop`` + Unix ``SCM_RIGHTS``.
 
 Demonstrates two separate Python processes (never ``fork()`` after Vulkan init)
 sharing a single ``pahoe.Array`` backing buffer and synchronizing GPU compute

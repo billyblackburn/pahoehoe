@@ -16,7 +16,7 @@ typedef struct PahoeBuffer PahoeBuffer;
 typedef struct PahoeKernel PahoeKernel;
 typedef struct PahoeSemaphore PahoeSemaphore;
 
-/* External memory / semaphore handle types (aligned with vkshare_handle_type_t). */
+/* External memory / semaphore handle types (aligned with vkinterop_handle_type_t). */
 #define PAHOE_EXT_HANDLE_DMA_BUF 0
 #define PAHOE_EXT_HANDLE_OPAQUE_FD 1
 #define PAHOE_EXT_HANDLE_SYNC_FD 2
@@ -70,7 +70,7 @@ typedef struct PahoeDeviceInfo {
 } PahoeDeviceInfo;
 
 typedef struct PahoeExternalMemoryCaps {
-    int32_t has_vkshare;
+    int32_t has_vkinterop;
     int32_t external_memory_fd;
     int32_t external_memory_dma_buf;
     int32_t external_semaphore_fd;
@@ -175,7 +175,7 @@ int32_t pahoe_dispatch(
     uint32_t gz
 );
 
-/* External memory (vkshare) & semaphore interop */
+/* External memory (vkinterop) & semaphore interop */
 int32_t pahoe_device_external_memory_caps(const PahoeContext *ctx, PahoeExternalMemoryCaps *out);
 PahoeBuffer *pahoe_buf_create_external(PahoeContext *ctx, uint64_t size_bytes, int32_t handle_type);
 int32_t pahoe_buf_is_external(const PahoeBuffer *buf);

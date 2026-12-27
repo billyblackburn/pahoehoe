@@ -1,10 +1,10 @@
-"""DLPack plugin: standard CPU DLPack + zero-copy kDLVulkan (vkshare) buffer sharing.
+"""DLPack plugin: standard CPU DLPack + zero-copy kDLVulkan (vkinterop) buffer sharing.
 
 Stepping in for: framework-specific tensor wrappers. Any DLPack consumer (NumPy, CPU
 PyTorch tensors, JAX, etc.) interoperates directly through ``__dlpack__`` /
 ``pahoe.from_dlpack``, while Vulkan-aware processes share GPU buffers directly via
 ``kDLVulkan`` (``device_type = 7``) and Linux ``OPAQUE_FD`` / ``DMA_BUF`` handles
-backed by vendored ``vkshare``.
+backed by vendored ``vkinterop``.
 
 Requires no optional dependencies beyond ``numpy`` and a Vulkan 1.2+ loader.
 
@@ -41,7 +41,7 @@ def main() -> None:
                 assert dev_a.stats().downloads == 0 and dev_b.stats().uploads == 0
                 np.testing.assert_array_equal(shared_b.to_numpy(), src)
 
-                # 3. Direct vkshare FD handoff (useful for cross-process / external runtimes).
+                # 3. Direct vkinterop FD handoff (useful for cross-process / external runtimes).
                 with dlpack.export_external_buffer(shared_a) as ext:
                     imported = dlpack.import_external_buffer(ext, device=dev_b)
                     np.testing.assert_array_equal(imported.to_numpy(), src)

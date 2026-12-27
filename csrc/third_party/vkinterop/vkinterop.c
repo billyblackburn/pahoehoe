@@ -1,10 +1,10 @@
 /*
- * vkshare — generic Linux Vulkan external memory + external semaphore bridge.
+ * vkinterop — generic Linux Vulkan external memory + external semaphore bridge.
  *
  * Uses only standard Vulkan extensions; never creates a VkDevice or VkQueue and
  * never submits work on the caller's behalf.
  */
-#include "vkshare.h"
+#include "vkinterop.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +17,7 @@
 
 static _Thread_local char g_last_error[512] = "";
 
-struct vkshare_device {
+struct vkinterop_device {
     VkInstance instance;
     VkPhysicalDevice physical_device;
     VkDevice device;
@@ -100,7 +100,7 @@ static VkBool32 has_device_extension(VkPhysicalDevice physical_device, const cha
     return found;
 }
 
-static VkBool32 drm_modifier_plane_count(const vkshare_device_t *device,
+static VkBool32 drm_modifier_plane_count(const vkinterop_device_t *device,
                                          VkFormat format,
                                          uint64_t modifier,
                                          uint32_t *out_plane_count) {
@@ -245,27 +245,27 @@ static uint32_t format_plane_count(VkFormat format) {
     }
 }
 
-static VkResult map_memory_handle_type(vkshare_handle_type_t handle_type,
+static VkResult map_memory_handle_type(vkinterop_handle_type_t handle_type,
                                         VkExternalMemoryHandleTypeFlagBits *out_bit) {
     switch (handle_type) {
-        case VKSHARE_HANDLE_DMA_BUF:
+        case VKINTEROP_HANDLE_DMA_BUF:
             *out_bit = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
             return VK_SUCCESS;
-        case VKSHARE_HANDLE_OPAQUE_FD:
+        case VKINTEROP_HANDLE_OPAQUE_FD:
             *out_bit = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
             return VK_SUCCESS;
-        case VKSHARE_HANDLE_SYNC_FD:
-            set_error("VKSHARE_HANDLE_SYNC_FD is for binary external semaphores only, not memory");
+        case VKINTEROP_HANDLE_SYNC_FD:
+            set_error("VKINTEROP_HANDLE_SYNC_FD is for binary external semaphores only, not memory");
             return VK_ERROR_FEATURE_NOT_PRESENT;
         default:
-            set_error("unknown handle type %d (expected VKSHARE_HANDLE_DMA_BUF or VKSHARE_HANDLE_OPAQUE_FD)",
+            set_error("unknown handle type %d (expected VKINTEROP_HANDLE_DMA_BUF or VKINTEROP_HANDLE_OPAQUE_FD)",
                       (int)handle_type);
             return VK_ERROR_INITIALIZATION_FAILED;
     }
 }
 
-static VkResult validate_image_info_common(const vkshare_device_t *device,
-                                           const vkshare_image_info_t *info,
+static VkResult validate_image_info_common(const vkinterop_device_t *device,
+                                           const vkinterop_image_info_t *info,
                                            VkBool32 allow_auto_modifier) {
     VkExternalMemoryHandleTypeFlagBits handle_bit;
     if (!device || !info) {
@@ -292,9 +292,9 @@ static VkResult validate_image_info_common(const vkshare_device_t *device,
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
-        if (info->drm_modifier == VKSHARE_DRM_MODIFIER_AUTO && !allow_auto_modifier) {
+        if (info->drm_modifier == VKINTEROP_DRM_MODIFIER_AUTO && !allow_auto_modifier) {
             set_error("DRM_FORMAT_MODIFIER_EXT tiling requires an explicit modifier here; "
-                      "resolve VKSHARE_DRM_MODIFIER_AUTO with vkshare_find_drm_modifier() first");
+                      "resolve VKINTEROP_DRM_MODIFIER_AUTO with vkinterop_find_drm_modifier() first");
             return VK_ERROR_INITIALIZATION_FAILED;
         }
     } else if (info->drm_modifier != 0) {
@@ -302,13 +302,13 @@ static VkResult validate_image_info_common(const vkshare_device_t *device,
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if ((info->flags & VK_IMAGE_CREATE_DISJOINT_BIT) != 0) {
-        set_error("VK_IMAGE_CREATE_DISJOINT_BIT is not supported; vkshare binds all memory planes "
+        set_error("VK_IMAGE_CREATE_DISJOINT_BIT is not supported; vkinterop binds all memory planes "
                   "to a single allocation and exports one DMA-BUF fd");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    if (info->plane_count > VKSHARE_MAX_IMAGE_PLANES) {
-        set_error("plane_count %u exceeds VKSHARE_MAX_IMAGE_PLANES (%u)",
-                  info->plane_count, VKSHARE_MAX_IMAGE_PLANES);
+    if (info->plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
+        set_error("plane_count %u exceeds VKINTEROP_MAX_IMAGE_PLANES (%u)",
+                  info->plane_count, VKINTEROP_MAX_IMAGE_PLANES);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (info->plane_count != 0 && info->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
@@ -319,7 +319,7 @@ static VkResult validate_image_info_common(const vkshare_device_t *device,
     if (r != VK_SUCCESS) {
         return r;
     }
-    if (info->memory_type_index != VKSHARE_INVALID_MEMORY_TYPE &&
+    if (info->memory_type_index != VKINTEROP_INVALID_MEMORY_TYPE &&
         info->memory_type_index >= device->memory_properties.memoryTypeCount) {
         set_error("memory_type_index %u is out of range (device has %u memory types)",
                   info->memory_type_index, device->memory_properties.memoryTypeCount);
@@ -328,8 +328,8 @@ static VkResult validate_image_info_common(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static VkResult validate_buffer_info_common(const vkshare_device_t *device,
-                                            const vkshare_buffer_info_t *info) {
+static VkResult validate_buffer_info_common(const vkinterop_device_t *device,
+                                            const vkinterop_buffer_info_t *info) {
     VkExternalMemoryHandleTypeFlagBits handle_bit;
     if (!device || !info) {
         set_error("device and info must not be NULL");
@@ -348,14 +348,14 @@ static VkResult validate_buffer_info_common(const vkshare_device_t *device,
         VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT |
         VK_BUFFER_CREATE_SPARSE_ALIASED_BIT;
     if ((info->flags & sparse_flags) != 0) {
-        set_error("sparse buffer flags (0x%x) are not supported by vkshare", info->flags);
+        set_error("sparse buffer flags (0x%x) are not supported by vkinterop", info->flags);
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     VkResult r = map_memory_handle_type(info->handle_type, &handle_bit);
     if (r != VK_SUCCESS) {
         return r;
     }
-    if (info->memory_type_index != VKSHARE_INVALID_MEMORY_TYPE &&
+    if (info->memory_type_index != VKINTEROP_INVALID_MEMORY_TYPE &&
         info->memory_type_index >= device->memory_properties.memoryTypeCount) {
         set_error("memory_type_index %u is out of range (device has %u memory types)",
                   info->memory_type_index, device->memory_properties.memoryTypeCount);
@@ -364,8 +364,8 @@ static VkResult validate_buffer_info_common(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static VkResult query_buffer_support_impl(const vkshare_device_t *device,
-                                          const vkshare_buffer_info_t *info,
+static VkResult query_buffer_support_impl(const vkinterop_device_t *device,
+                                          const vkinterop_buffer_info_t *info,
                                           VkExternalMemoryFeatureFlags *out_features) {
     VkExternalMemoryHandleTypeFlagBits handle_bit;
     VkResult r = map_memory_handle_type(info->handle_type, &handle_bit);
@@ -373,7 +373,7 @@ static VkResult query_buffer_support_impl(const vkshare_device_t *device,
         return r;
     }
     *out_features = 0;
-    if (info->handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (info->handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         return VK_SUCCESS;
     }
     VkPhysicalDeviceExternalBufferInfo ext_info = {
@@ -390,8 +390,8 @@ static VkResult query_buffer_support_impl(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static VkResult create_external_buffer(const vkshare_device_t *device,
-                                       const vkshare_buffer_info_t *info,
+static VkResult create_external_buffer(const vkinterop_device_t *device,
+                                       const vkinterop_buffer_info_t *info,
                                        VkExternalMemoryHandleTypeFlagBits handle_bit,
                                        VkBuffer *out_buffer) {
     VkExternalMemoryBufferCreateInfo ext_info = {
@@ -416,7 +416,7 @@ static VkResult create_external_buffer(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static void get_buffer_memory_requirements(const vkshare_device_t *device,
+static void get_buffer_memory_requirements(const vkinterop_device_t *device,
                                            VkBuffer buffer,
                                            VkMemoryRequirements *out_requirements,
                                            VkMemoryDedicatedRequirements *out_dedicated) {
@@ -441,8 +441,8 @@ static VkBool32 should_use_dedicated_buffer_allocation(VkExternalMemoryFeatureFl
                       (dedicated->prefersDedicatedAllocation != VK_FALSE));
 }
 
-static VkResult query_image_support_impl(const vkshare_device_t *device,
-                                         const vkshare_image_info_t *info,
+static VkResult query_image_support_impl(const vkinterop_device_t *device,
+                                         const vkinterop_image_info_t *info,
                                          VkExternalMemoryFeatureFlags *out_features) {
     VkExternalMemoryHandleTypeFlagBits handle_bit;
     VkResult r = map_memory_handle_type(info->handle_type, &handle_bit);
@@ -450,21 +450,21 @@ static VkResult query_image_support_impl(const vkshare_device_t *device,
         return r;
     }
     *out_features = 0;
-    if (info->handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (info->handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         return VK_SUCCESS;
     }
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
         if (!device->has_image_drm_format_modifier_ext) {
             return VK_SUCCESS;
         }
-        if (info->drm_modifier != VKSHARE_DRM_MODIFIER_AUTO) {
+        if (info->drm_modifier != VKINTEROP_DRM_MODIFIER_AUTO) {
             uint32_t plane_count = 0;
             if (!drm_modifier_plane_count(device, info->format, info->drm_modifier, &plane_count)) {
                 return VK_SUCCESS;
             }
-            if (plane_count == 0 || plane_count > VKSHARE_MAX_IMAGE_PLANES) {
-                set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports 1..%u",
-                          (unsigned long long)info->drm_modifier, plane_count, VKSHARE_MAX_IMAGE_PLANES);
+            if (plane_count == 0 || plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
+                set_error("DRM modifier 0x%llx requires %u memory planes; vkinterop supports 1..%u",
+                          (unsigned long long)info->drm_modifier, plane_count, VKINTEROP_MAX_IMAGE_PLANES);
                 return VK_ERROR_FORMAT_NOT_SUPPORTED;
             }
         }
@@ -513,7 +513,7 @@ static VkResult query_image_support_impl(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static VkResult choose_memory_type(const vkshare_device_t *device,
+static VkResult choose_memory_type(const vkinterop_device_t *device,
                                    const VkMemoryRequirements *requirements,
                                    uint32_t requested,
                                    const char *what,
@@ -522,7 +522,7 @@ static VkResult choose_memory_type(const vkshare_device_t *device,
         set_error("%s memory requirements returned an empty memoryTypeBits mask", what);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    if (requested != VKSHARE_INVALID_MEMORY_TYPE) {
+    if (requested != VKINTEROP_INVALID_MEMORY_TYPE) {
         if (requested >= device->memory_properties.memoryTypeCount ||
             (requirements->memoryTypeBits & (1u << requested)) == 0) {
             set_error("memory_type_index %u is not allowed by this %s's memory requirements (bits=0x%x)",
@@ -551,8 +551,8 @@ static VkResult choose_memory_type(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static VkResult create_external_image(const vkshare_device_t *device,
-                                      const vkshare_image_info_t *info,
+static VkResult create_external_image(const vkinterop_device_t *device,
+                                      const vkinterop_image_info_t *info,
                                       VkExternalMemoryHandleTypeFlagBits handle_bit,
                                       VkBool32 use_explicit_layouts,
                                       VkImage *out_image,
@@ -566,7 +566,7 @@ static VkResult create_external_image(const vkshare_device_t *device,
         .drmFormatModifierCount = 1,
         .pDrmFormatModifiers = &info->drm_modifier,
     };
-    VkSubresourceLayout explicit_layouts[VKSHARE_MAX_IMAGE_PLANES];
+    VkSubresourceLayout explicit_layouts[VKINTEROP_MAX_IMAGE_PLANES];
     memset(explicit_layouts, 0, sizeof(explicit_layouts));
     VkImageDrmFormatModifierExplicitCreateInfoEXT explicit_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
@@ -580,9 +580,9 @@ static VkResult create_external_image(const vkshare_device_t *device,
             return VK_ERROR_EXTENSION_NOT_PRESENT;
         }
         if (use_explicit_layouts) {
-            if (info->plane_count == 0 || info->plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+            if (info->plane_count == 0 || info->plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
                 set_error("DRM format modifier explicit import requires 1..%u plane layouts (got %u)",
-                          VKSHARE_MAX_IMAGE_PLANES, info->plane_count);
+                          VKINTEROP_MAX_IMAGE_PLANES, info->plane_count);
                 return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
             }
             for (uint32_t i = 0; i < info->plane_count; ++i) {
@@ -645,7 +645,7 @@ static VkResult create_external_image(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static void get_image_memory_requirements(const vkshare_device_t *device,
+static void get_image_memory_requirements(const vkinterop_device_t *device,
                                           VkImage image,
                                           VkMemoryRequirements *out_requirements) {
     VkImageMemoryRequirementsInfo2 requirements_info = {
@@ -663,25 +663,25 @@ static void get_image_memory_requirements(const vkshare_device_t *device,
     *out_requirements = requirements.memoryRequirements;
 }
 
-static void fill_image_record(const vkshare_device_t *device,
-                              const vkshare_image_info_t *info,
+static void fill_image_record(const vkinterop_device_t *device,
+                              const vkinterop_image_info_t *info,
                               VkImage image,
                               VkDeviceMemory memory,
                               VkDeviceSize allocation_size,
                               uint32_t memory_type_index,
                               uint64_t modifier,
-                              vkshare_image_t *out_image) {
+                              vkinterop_image_t *out_image) {
     VkDeviceSize offset = 0;
     VkDeviceSize size = allocation_size;
     VkDeviceSize row_pitch = 0;
     uint32_t plane_count = 0;
-    vkshare_plane_layout_t planes[VKSHARE_MAX_IMAGE_PLANES];
+    vkinterop_plane_layout_t planes[VKINTEROP_MAX_IMAGE_PLANES];
     memset(planes, 0, sizeof(planes));
 
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
         uint32_t modifier_plane_count = 0;
         if (drm_modifier_plane_count(device, info->format, modifier, &modifier_plane_count) &&
-            modifier_plane_count > 0 && modifier_plane_count <= VKSHARE_MAX_IMAGE_PLANES) {
+            modifier_plane_count > 0 && modifier_plane_count <= VKINTEROP_MAX_IMAGE_PLANES) {
             plane_count = modifier_plane_count;
             for (uint32_t i = 0; i < plane_count; ++i) {
                 VkImageSubresource subresource = {
@@ -698,7 +698,7 @@ static void fill_image_record(const vkshare_device_t *device,
         }
     } else if (info->tiling == VK_IMAGE_TILING_LINEAR) {
         plane_count = format_plane_count(info->format);
-        if (plane_count > VKSHARE_MAX_IMAGE_PLANES) {
+        if (plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
             plane_count = 1;
         }
         for (uint32_t i = 0; i < plane_count; ++i) {
@@ -741,14 +741,14 @@ static void fill_image_record(const vkshare_device_t *device,
     memcpy(out_image->plane_layouts, planes, sizeof(planes));
 }
 
-const char *vkshare_last_error(void) {
+const char *vkinterop_last_error(void) {
     return g_last_error;
 }
 
-VkResult vkshare_device_create(VkInstance instance,
+VkResult vkinterop_device_create(VkInstance instance,
                                VkPhysicalDevice physical_device,
                                VkDevice device,
-                               vkshare_device_t **out_device) {
+                               vkinterop_device_t **out_device) {
     clear_error();
     if (!out_device) {
         set_error("out_device must not be NULL");
@@ -760,9 +760,9 @@ VkResult vkshare_device_create(VkInstance instance,
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    vkshare_device_t *ctx = (vkshare_device_t *)calloc(1, sizeof(*ctx));
+    vkinterop_device_t *ctx = (vkinterop_device_t *)calloc(1, sizeof(*ctx));
     if (!ctx) {
-        set_error("out of host memory allocating vkshare_device_t");
+        set_error("out of host memory allocating vkinterop_device_t");
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     ctx->instance = instance;
@@ -804,12 +804,12 @@ VkResult vkshare_device_create(VkInstance instance,
     return VK_SUCCESS;
 }
 
-void vkshare_device_destroy(vkshare_device_t *device) {
+void vkinterop_device_destroy(vkinterop_device_t *device) {
     free(device);
 }
 
 static VkExternalSemaphoreFeatureFlags query_semaphore_features(
-    const vkshare_device_t *device,
+    const vkinterop_device_t *device,
     VkExternalSemaphoreHandleTypeFlagBits handle_bit) {
     VkPhysicalDeviceExternalSemaphoreInfo semaphore_info = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
@@ -822,7 +822,7 @@ static VkExternalSemaphoreFeatureFlags query_semaphore_features(
     return semaphore_props.externalSemaphoreFeatures;
 }
 
-VkResult vkshare_device_caps(const vkshare_device_t *device, vkshare_caps_t *out_caps) {
+VkResult vkinterop_device_caps(const vkinterop_device_t *device, vkinterop_caps_t *out_caps) {
     clear_error();
     if (!device || !out_caps) {
         set_error("device and out_caps must not be NULL");
@@ -884,8 +884,8 @@ VkResult vkshare_device_caps(const vkshare_device_t *device, vkshare_caps_t *out
     return VK_SUCCESS;
 }
 
-VkResult vkshare_query_image_support(const vkshare_device_t *device,
-                                     const vkshare_image_info_t *info,
+VkResult vkinterop_query_image_support(const vkinterop_device_t *device,
+                                     const vkinterop_image_info_t *info,
                                      VkExternalMemoryFeatureFlags *out_features) {
     clear_error();
     if (!out_features) {
@@ -899,10 +899,10 @@ VkResult vkshare_query_image_support(const vkshare_device_t *device,
     return query_image_support_impl(device, info, out_features);
 }
 
-VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
+VkResult vkinterop_find_drm_modifier(const vkinterop_device_t *device,
                                    VkFormat format,
                                    VkImageUsageFlags usage,
-                                   vkshare_handle_type_t handle_type,
+                                   vkinterop_handle_type_t handle_type,
                                    VkExternalMemoryFeatureFlags required_features,
                                    VkBool32 prefer_linear,
                                    uint64_t *out_modifier) {
@@ -920,7 +920,7 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
     if (r != VK_SUCCESS) {
         return r;
     }
-    if (handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         set_error("DMA-BUF images require VK_EXT_external_memory_dma_buf (not advertised by this device)");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
@@ -964,19 +964,19 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
     }
     count = modifier_list.drmFormatModifierCount;
 
-    uint64_t found = VKSHARE_DRM_MODIFIER_AUTO;
-    for (int pass = 0; pass < 2 && found == VKSHARE_DRM_MODIFIER_AUTO; ++pass) {
-        for (int plane_pass = 0; plane_pass < 2 && found == VKSHARE_DRM_MODIFIER_AUTO; ++plane_pass) {
+    uint64_t found = VKINTEROP_DRM_MODIFIER_AUTO;
+    for (int pass = 0; pass < 2 && found == VKINTEROP_DRM_MODIFIER_AUTO; ++pass) {
+        for (int plane_pass = 0; plane_pass < 2 && found == VKINTEROP_DRM_MODIFIER_AUTO; ++plane_pass) {
             for (uint32_t i = 0; i < count; ++i) {
                 uint64_t candidate = modifiers[i].drmFormatModifier;
-                if (pass == 0 && (!prefer_linear || candidate != VKSHARE_DRM_MODIFIER_LINEAR)) {
+                if (pass == 0 && (!prefer_linear || candidate != VKINTEROP_DRM_MODIFIER_LINEAR)) {
                     continue;
                 }
-                if (pass == 1 && prefer_linear && candidate == VKSHARE_DRM_MODIFIER_LINEAR) {
+                if (pass == 1 && prefer_linear && candidate == VKINTEROP_DRM_MODIFIER_LINEAR) {
                     continue;
                 }
                 uint32_t planes = modifiers[i].drmFormatModifierPlaneCount;
-                if (planes == 0 || planes > VKSHARE_MAX_IMAGE_PLANES) {
+                if (planes == 0 || planes > VKINTEROP_MAX_IMAGE_PLANES) {
                     continue;
                 }
                 /* Prefer single-plane modifiers for backward-compatible selection; fall back
@@ -987,7 +987,7 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
                 if (plane_pass == 1 && planes == 1) {
                     continue;
                 }
-                vkshare_image_info_t probe = {
+                vkinterop_image_info_t probe = {
                     .width = 1,
                     .height = 1,
                     .format = format,
@@ -995,7 +995,7 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
                     .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
                     .drm_modifier = candidate,
                     .handle_type = handle_type,
-                    .memory_type_index = VKSHARE_INVALID_MEMORY_TYPE,
+                    .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
                     .flags = 0,
                 };
                 VkExternalMemoryFeatureFlags features = 0;
@@ -1008,7 +1008,7 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
         }
     }
     free(modifiers);
-    if (found == VKSHARE_DRM_MODIFIER_AUTO) {
+    if (found == VKINTEROP_DRM_MODIFIER_AUTO) {
         set_error("no DRM format modifier supports format %d, usage 0x%x, handle type %d, features 0x%x",
                   (int)format, usage, (int)handle_type, required_features);
         return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -1017,7 +1017,7 @@ VkResult vkshare_find_drm_modifier(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-VkResult vkshare_query_drm_modifier_planes(const vkshare_device_t *device,
+VkResult vkinterop_query_drm_modifier_planes(const vkinterop_device_t *device,
                                            VkFormat format,
                                            uint64_t modifier,
                                            uint32_t *out_plane_count) {
@@ -1031,8 +1031,8 @@ VkResult vkshare_query_drm_modifier_planes(const vkshare_device_t *device,
         set_error("format must not be VK_FORMAT_UNDEFINED");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    if (modifier == VKSHARE_DRM_MODIFIER_AUTO) {
-        set_error("modifier must be explicit; resolve VKSHARE_DRM_MODIFIER_AUTO with vkshare_find_drm_modifier()");
+    if (modifier == VKINTEROP_DRM_MODIFIER_AUTO) {
+        set_error("modifier must be explicit; resolve VKINTEROP_DRM_MODIFIER_AUTO with vkinterop_find_drm_modifier()");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (!device->has_image_drm_format_modifier_ext) {
@@ -1045,18 +1045,18 @@ VkResult vkshare_query_drm_modifier_planes(const vkshare_device_t *device,
                   (unsigned long long)modifier, (int)format);
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
-    if (planes == 0 || planes > VKSHARE_MAX_IMAGE_PLANES) {
-        set_error("DRM modifier 0x%llx reports %u memory planes; vkshare supports 1..%u",
-                  (unsigned long long)modifier, planes, VKSHARE_MAX_IMAGE_PLANES);
+    if (planes == 0 || planes > VKINTEROP_MAX_IMAGE_PLANES) {
+        set_error("DRM modifier 0x%llx reports %u memory planes; vkinterop supports 1..%u",
+                  (unsigned long long)modifier, planes, VKINTEROP_MAX_IMAGE_PLANES);
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
     *out_plane_count = planes;
     return VK_SUCCESS;
 }
 
-VkResult vkshare_export_image(const vkshare_device_t *device,
-                              const vkshare_image_info_t *in_info,
-                              vkshare_image_t *out_image,
+VkResult vkinterop_export_image(const vkinterop_device_t *device,
+                              const vkinterop_image_info_t *in_info,
+                              vkinterop_image_t *out_image,
                               int *out_fd) {
     clear_error();
     if (!out_image || !out_fd) {
@@ -1073,7 +1073,7 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
         set_error("externally shareable images require VK_KHR_external_memory_fd enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
-    if (in_info->handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (in_info->handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         set_error("DMA-BUF images require VK_EXT_external_memory_dma_buf enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
@@ -1083,10 +1083,10 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
 
-    vkshare_image_info_t info = *in_info;
+    vkinterop_image_info_t info = *in_info;
     if (info.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
-        info.drm_modifier == VKSHARE_DRM_MODIFIER_AUTO) {
-        r = vkshare_find_drm_modifier(device, info.format, info.usage, info.handle_type,
+        info.drm_modifier == VKINTEROP_DRM_MODIFIER_AUTO) {
+        r = vkinterop_find_drm_modifier(device, info.format, info.usage, info.handle_type,
                                       VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, VK_TRUE, &info.drm_modifier);
         if (r != VK_SUCCESS) {
             return r;
@@ -1100,9 +1100,9 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
                       (unsigned long long)info.drm_modifier, (int)info.format);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if (plane_count == 0 || plane_count > VKSHARE_MAX_IMAGE_PLANES) {
-            set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports 1..%u",
-                      (unsigned long long)info.drm_modifier, plane_count, VKSHARE_MAX_IMAGE_PLANES);
+        if (plane_count == 0 || plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
+            set_error("DRM modifier 0x%llx requires %u memory planes; vkinterop supports 1..%u",
+                      (unsigned long long)info.drm_modifier, plane_count, VKINTEROP_MAX_IMAGE_PLANES);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
     }
@@ -1113,11 +1113,11 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
         return r;
     }
     if ((features & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) == 0) {
-        if (info.handle_type == VKSHARE_HANDLE_DMA_BUF &&
+        if (info.handle_type == VKINTEROP_HANDLE_DMA_BUF &&
             info.tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
             set_error("this image configuration is not exportable; on drivers such as RADV, DMA-BUF "
                       "images require VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT "
-                      "(use vkshare_find_drm_modifier or VKSHARE_DRM_MODIFIER_AUTO)");
+                      "(use vkinterop_find_drm_modifier or VKINTEROP_DRM_MODIFIER_AUTO)");
         } else {
             set_error("image configuration is not exportable (format=%d tiling=%d handle_type=%d features=0x%x)",
                       (int)info.format, (int)info.tiling, (int)info.handle_type, features);
@@ -1204,10 +1204,10 @@ VkResult vkshare_export_image(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-VkResult vkshare_import_image(const vkshare_device_t *device,
-                              const vkshare_image_info_t *in_info,
+VkResult vkinterop_import_image(const vkinterop_device_t *device,
+                              const vkinterop_image_info_t *in_info,
                               int fd,
-                              vkshare_image_t *out_image) {
+                              vkinterop_image_t *out_image) {
     clear_error();
     if (!out_image) {
         set_error("out_image must not be NULL");
@@ -1226,7 +1226,7 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
         set_error("importing external memory requires VK_KHR_external_memory_fd enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
-    if (in_info->handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (in_info->handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         set_error("DMA-BUF images require VK_EXT_external_memory_dma_buf enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
@@ -1236,7 +1236,7 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
 
-    const vkshare_image_info_t *info = in_info;
+    const vkinterop_image_info_t *info = in_info;
     VkBool32 use_explicit_layouts = VK_FALSE;
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
         uint32_t plane_count = 0;
@@ -1245,9 +1245,9 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
                       (unsigned long long)info->drm_modifier, (int)info->format);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
-        if (plane_count == 0 || plane_count > VKSHARE_MAX_IMAGE_PLANES) {
-            set_error("DRM modifier 0x%llx requires %u memory planes; vkshare supports 1..%u",
-                      (unsigned long long)info->drm_modifier, plane_count, VKSHARE_MAX_IMAGE_PLANES);
+        if (plane_count == 0 || plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
+            set_error("DRM modifier 0x%llx requires %u memory planes; vkinterop supports 1..%u",
+                      (unsigned long long)info->drm_modifier, plane_count, VKINTEROP_MAX_IMAGE_PLANES);
             return VK_ERROR_FORMAT_NOT_SUPPORTED;
         }
         if (info->plane_count != 0) {
@@ -1259,7 +1259,7 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
             use_explicit_layouts = VK_TRUE;
         } else if (plane_count > 1) {
             set_error("multi-plane DRM modifier 0x%llx requires %u explicit plane_layouts; pass the "
-                      "producer's plane_count and plane_layouts from vkshare_image_t",
+                      "producer's plane_count and plane_layouts from vkinterop_image_t",
                       (unsigned long long)info->drm_modifier, plane_count);
             return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
         }
@@ -1345,7 +1345,7 @@ VkResult vkshare_import_image(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-void vkshare_image_destroy(const vkshare_device_t *device, vkshare_image_t *image) {
+void vkinterop_image_destroy(const vkinterop_device_t *device, vkinterop_image_t *image) {
     if (!device || !image) {
         return;
     }
@@ -1358,8 +1358,8 @@ void vkshare_image_destroy(const vkshare_device_t *device, vkshare_image_t *imag
     memset(image, 0, sizeof(*image));
 }
 
-VkResult vkshare_query_buffer_support(const vkshare_device_t *device,
-                                      const vkshare_buffer_info_t *info,
+VkResult vkinterop_query_buffer_support(const vkinterop_device_t *device,
+                                      const vkinterop_buffer_info_t *info,
                                       VkExternalMemoryFeatureFlags *out_features) {
     clear_error();
     if (!out_features) {
@@ -1373,9 +1373,9 @@ VkResult vkshare_query_buffer_support(const vkshare_device_t *device,
     return query_buffer_support_impl(device, info, out_features);
 }
 
-VkResult vkshare_export_buffer(const vkshare_device_t *device,
-                               const vkshare_buffer_info_t *info,
-                               vkshare_buffer_t *out_buffer,
+VkResult vkinterop_export_buffer(const vkinterop_device_t *device,
+                               const vkinterop_buffer_info_t *info,
+                               vkinterop_buffer_t *out_buffer,
                                int *out_fd) {
     clear_error();
     if (!out_buffer || !out_fd) {
@@ -1392,7 +1392,7 @@ VkResult vkshare_export_buffer(const vkshare_device_t *device,
         set_error("externally shareable buffers require VK_KHR_external_memory_fd enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
-    if (info->handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (info->handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         set_error("DMA-BUF buffers require VK_EXT_external_memory_dma_buf enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
@@ -1494,10 +1494,10 @@ VkResult vkshare_export_buffer(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-VkResult vkshare_import_buffer(const vkshare_device_t *device,
-                               const vkshare_buffer_info_t *info,
+VkResult vkinterop_import_buffer(const vkinterop_device_t *device,
+                               const vkinterop_buffer_info_t *info,
                                int fd,
-                               vkshare_buffer_t *out_buffer) {
+                               vkinterop_buffer_t *out_buffer) {
     clear_error();
     if (!out_buffer) {
         set_error("out_buffer must not be NULL");
@@ -1516,7 +1516,7 @@ VkResult vkshare_import_buffer(const vkshare_device_t *device,
         set_error("importing external memory requires VK_KHR_external_memory_fd enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
-    if (info->handle_type == VKSHARE_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
+    if (info->handle_type == VKINTEROP_HANDLE_DMA_BUF && !device->has_dma_buf_ext) {
         set_error("DMA-BUF buffers require VK_EXT_external_memory_dma_buf enabled on the device");
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
@@ -1557,7 +1557,7 @@ VkResult vkshare_import_buffer(const vkshare_device_t *device,
      * calling vkGetMemoryFdPropertiesKHR with OPAQUE_FD
      * (VUID-vkGetMemoryFdPropertiesKHR-handleType-00674).
      */
-    if (info->handle_type == VKSHARE_HANDLE_DMA_BUF && device->get_memory_fd_properties != NULL) {
+    if (info->handle_type == VKINTEROP_HANDLE_DMA_BUF && device->get_memory_fd_properties != NULL) {
         VkMemoryFdPropertiesKHR fd_props = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
         };
@@ -1627,7 +1627,7 @@ VkResult vkshare_import_buffer(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-void vkshare_buffer_destroy(const vkshare_device_t *device, vkshare_buffer_t *buffer) {
+void vkinterop_buffer_destroy(const vkinterop_device_t *device, vkinterop_buffer_t *buffer) {
     if (!device || !buffer) {
         return;
     }
@@ -1640,27 +1640,27 @@ void vkshare_buffer_destroy(const vkshare_device_t *device, vkshare_buffer_t *bu
     memset(buffer, 0, sizeof(*buffer));
 }
 
-static VkResult map_semaphore_handle_type(vkshare_handle_type_t handle_type,
+static VkResult map_semaphore_handle_type(vkinterop_handle_type_t handle_type,
                                             VkExternalSemaphoreHandleTypeFlagBits *out_bit) {
     switch (handle_type) {
-        case VKSHARE_HANDLE_OPAQUE_FD:
+        case VKINTEROP_HANDLE_OPAQUE_FD:
             *out_bit = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
             return VK_SUCCESS;
-        case VKSHARE_HANDLE_SYNC_FD:
+        case VKINTEROP_HANDLE_SYNC_FD:
             *out_bit = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
             return VK_SUCCESS;
-        case VKSHARE_HANDLE_DMA_BUF:
-            set_error("external semaphores support VKSHARE_HANDLE_OPAQUE_FD or VKSHARE_HANDLE_SYNC_FD, not VKSHARE_HANDLE_DMA_BUF");
+        case VKINTEROP_HANDLE_DMA_BUF:
+            set_error("external semaphores support VKINTEROP_HANDLE_OPAQUE_FD or VKINTEROP_HANDLE_SYNC_FD, not VKINTEROP_HANDLE_DMA_BUF");
             return VK_ERROR_FEATURE_NOT_PRESENT;
         default:
-            set_error("unknown semaphore handle type %d (expected VKSHARE_HANDLE_OPAQUE_FD or VKSHARE_HANDLE_SYNC_FD)",
+            set_error("unknown semaphore handle type %d (expected VKINTEROP_HANDLE_OPAQUE_FD or VKINTEROP_HANDLE_SYNC_FD)",
                       (int)handle_type);
             return VK_ERROR_INITIALIZATION_FAILED;
     }
 }
 
-static VkResult validate_semaphore_info(const vkshare_device_t *device,
-                                        const vkshare_semaphore_info_t *info,
+static VkResult validate_semaphore_info(const vkinterop_device_t *device,
+                                        const vkinterop_semaphore_info_t *info,
                                         VkBool32 for_import) {
     VkExternalSemaphoreHandleTypeFlagBits handle_bit;
     if (!device || !info) {
@@ -1671,7 +1671,7 @@ static VkResult validate_semaphore_info(const vkshare_device_t *device,
     if (r != VK_SUCCESS) {
         return r;
     }
-    if (info->handle_type == VKSHARE_HANDLE_SYNC_FD && info->timeline != VK_FALSE) {
+    if (info->handle_type == VKINTEROP_HANDLE_SYNC_FD && info->timeline != VK_FALSE) {
         set_error("SYNC_FD external semaphores support binary semaphores only (timeline must be VK_FALSE)");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
@@ -1692,7 +1692,7 @@ static VkResult validate_semaphore_info(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-static VkResult import_sync_fd_into_vk_semaphore(const vkshare_device_t *device,
+static VkResult import_sync_fd_into_vk_semaphore(const vkinterop_device_t *device,
                                                  VkSemaphore semaphore,
                                                  int fd) {
     if (fd < -1) {
@@ -1736,9 +1736,9 @@ static VkResult import_sync_fd_into_vk_semaphore(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-VkResult vkshare_create_semaphore(const vkshare_device_t *device,
-                                  const vkshare_semaphore_info_t *info,
-                                  vkshare_semaphore_t *out_semaphore) {
+VkResult vkinterop_create_semaphore(const vkinterop_device_t *device,
+                                  const vkinterop_semaphore_info_t *info,
+                                  vkinterop_semaphore_t *out_semaphore) {
     clear_error();
     if (!out_semaphore) {
         set_error("out_semaphore must not be NULL");
@@ -1757,7 +1757,7 @@ VkResult vkshare_create_semaphore(const vkshare_device_t *device,
     VkExternalSemaphoreFeatureFlags features = query_semaphore_features(device, handle_bit);
     if ((features & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) == 0) {
         set_error("%s external semaphore export is not supported by this Vulkan device",
-                  info->handle_type == VKSHARE_HANDLE_SYNC_FD ? "SYNC_FD" : "OPAQUE_FD");
+                  info->handle_type == VKINTEROP_HANDLE_SYNC_FD ? "SYNC_FD" : "OPAQUE_FD");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
 
@@ -1789,9 +1789,9 @@ VkResult vkshare_create_semaphore(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-VkResult vkshare_export_semaphore(const vkshare_device_t *device,
-                                  const vkshare_semaphore_info_t *info,
-                                  vkshare_semaphore_t *out_semaphore,
+VkResult vkinterop_export_semaphore(const vkinterop_device_t *device,
+                                  const vkinterop_semaphore_info_t *info,
+                                  vkinterop_semaphore_t *out_semaphore,
                                   int *out_fd) {
     clear_error();
     if (!out_semaphore || !out_fd) {
@@ -1800,9 +1800,9 @@ VkResult vkshare_export_semaphore(const vkshare_device_t *device,
     }
     memset(out_semaphore, 0, sizeof(*out_semaphore));
     *out_fd = -1;
-    if (info && info->handle_type == VKSHARE_HANDLE_SYNC_FD) {
+    if (info && info->handle_type == VKINTEROP_HANDLE_SYNC_FD) {
         set_error("SYNC_FD semaphores must be signaled on a queue before exporting an fd; "
-                  "use vkshare_create_semaphore() followed by vkshare_export_sync_fd() after vkQueueSubmit");
+                  "use vkinterop_create_semaphore() followed by vkinterop_export_sync_fd() after vkQueueSubmit");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     VkResult r = validate_semaphore_info(device, info, VK_FALSE);
@@ -1854,13 +1854,13 @@ VkResult vkshare_export_semaphore(const vkshare_device_t *device,
     }
     out_semaphore->semaphore = semaphore;
     out_semaphore->timeline = info->timeline;
-    out_semaphore->handle_type = VKSHARE_HANDLE_OPAQUE_FD;
+    out_semaphore->handle_type = VKINTEROP_HANDLE_OPAQUE_FD;
     *out_fd = fd;
     return VK_SUCCESS;
 }
 
-VkResult vkshare_export_sync_fd(const vkshare_device_t *device,
-                                const vkshare_semaphore_t *semaphore,
+VkResult vkinterop_export_sync_fd(const vkinterop_device_t *device,
+                                const vkinterop_semaphore_t *semaphore,
                                 int *out_fd) {
     clear_error();
     if (!device || !semaphore || !out_fd) {
@@ -1876,8 +1876,8 @@ VkResult vkshare_export_sync_fd(const vkshare_device_t *device,
         set_error("SYNC_FD export supports binary semaphores only");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    if (semaphore->handle_type != VKSHARE_HANDLE_SYNC_FD) {
-        set_error("vkshare_export_sync_fd() requires a semaphore created with VKSHARE_HANDLE_SYNC_FD");
+    if (semaphore->handle_type != VKINTEROP_HANDLE_SYNC_FD) {
+        set_error("vkinterop_export_sync_fd() requires a semaphore created with VKINTEROP_HANDLE_SYNC_FD");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     if (!device->has_external_semaphore_fd_ext || !device->get_semaphore_fd) {
@@ -1912,8 +1912,8 @@ VkResult vkshare_export_sync_fd(const vkshare_device_t *device,
     return VK_SUCCESS;
 }
 
-VkResult vkshare_import_sync_fd(const vkshare_device_t *device,
-                                vkshare_semaphore_t *semaphore,
+VkResult vkinterop_import_sync_fd(const vkinterop_device_t *device,
+                                vkinterop_semaphore_t *semaphore,
                                 int fd) {
     clear_error();
     if (!device || !semaphore) {
@@ -1931,10 +1931,10 @@ VkResult vkshare_import_sync_fd(const vkshare_device_t *device,
     return import_sync_fd_into_vk_semaphore(device, semaphore->semaphore, fd);
 }
 
-VkResult vkshare_import_semaphore(const vkshare_device_t *device,
-                                  const vkshare_semaphore_info_t *info,
+VkResult vkinterop_import_semaphore(const vkinterop_device_t *device,
+                                  const vkinterop_semaphore_info_t *info,
                                   int fd,
-                                  vkshare_semaphore_t *out_semaphore) {
+                                  vkinterop_semaphore_t *out_semaphore) {
     clear_error();
     if (!out_semaphore) {
         set_error("out_semaphore must not be NULL");
@@ -1945,7 +1945,7 @@ VkResult vkshare_import_semaphore(const vkshare_device_t *device,
     if (r != VK_SUCCESS) {
         return r;
     }
-    if (info->handle_type == VKSHARE_HANDLE_SYNC_FD) {
+    if (info->handle_type == VKINTEROP_HANDLE_SYNC_FD) {
         if (fd < -1) {
             set_error("SYNC_FD import fd must be >= 0 or -1 (already signaled); got %d", fd);
             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -1972,7 +1972,7 @@ VkResult vkshare_import_semaphore(const vkshare_device_t *device,
         }
         out_semaphore->semaphore = semaphore;
         out_semaphore->timeline = VK_FALSE;
-        out_semaphore->handle_type = VKSHARE_HANDLE_SYNC_FD;
+        out_semaphore->handle_type = VKINTEROP_HANDLE_SYNC_FD;
         return VK_SUCCESS;
     }
 
@@ -2019,11 +2019,11 @@ VkResult vkshare_import_semaphore(const vkshare_device_t *device,
     }
     out_semaphore->semaphore = semaphore;
     out_semaphore->timeline = info->timeline;
-    out_semaphore->handle_type = VKSHARE_HANDLE_OPAQUE_FD;
+    out_semaphore->handle_type = VKINTEROP_HANDLE_OPAQUE_FD;
     return VK_SUCCESS;
 }
 
-void vkshare_semaphore_destroy(const vkshare_device_t *device, vkshare_semaphore_t *semaphore) {
+void vkinterop_semaphore_destroy(const vkinterop_device_t *device, vkinterop_semaphore_t *semaphore) {
     if (!device || !semaphore) {
         return;
     }

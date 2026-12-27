@@ -1,4 +1,4 @@
-"""Zero-copy ``pahoe.Array`` compute-to-EGL/OpenGL interop using ``vkshare`` FDs + ``SYNC_FD``.
+"""Zero-copy ``pahoe.Array`` compute-to-EGL/OpenGL interop using ``vkinterop`` FDs + ``SYNC_FD``.
 
 Stepping in for: CPU readbacks between Vulkan compute and an OpenGL/EGL
 renderer. Standard DLPack cannot hand a GPU buffer or a Linux ``sync_file``
