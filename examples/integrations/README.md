@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 33 tools & guides, 4 conformance surfaces
+# pahoehoe integration guide — 34 tools & guides, 4 conformance surfaces
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -34,6 +34,7 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) — zero-copy `pahoe.Array` ↔ CUDA (`CUdeviceptr` / CuPy / PyTorch) via `OPAQUE_FD` buffer + timeline semaphore (`ctypes`, no SDK in core; verified live on NVIDIA RTX 3070)
 - [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) — zero-copy `pahoe.Array` compute-to-EGL/OpenGL interop via `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync`) + `DMA_BUF` export check (`ctypes`, no SDK in core)
 - [`vulkan_fft_to_egl_texture.py`](vulkan_fft_to_egl_texture.py) — zero-copy 3-frame `pahoe.fft` blur + Sobel edge filter -> `OPAQUE_FD` PBO + `SYNC_FD` -> OpenGL RGBA8 texture render into offscreen FBO, asserting `Device.stats()` zero host transfers
+- [`zero_copy_pipeline_cuda_egl.py`](zero_copy_pipeline_cuda_egl.py) — 4-stage zero-copy `pahoe.fft` -> CUDA / PyTorch / CuPy (`__cuda_array_interface__` + timeline semaphores) -> optional EGL/OpenGL RGBA8 texture render, asserting `Device.stats()` zero host transfers
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
