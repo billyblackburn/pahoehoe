@@ -42,7 +42,8 @@ def softmax(x: Array, axis: int = -1, *, log: bool = False) -> Array:
     rows = x.size // D
     dev = x.device
     out_buf = dev.buffer(x.shape, np.float32)
-    kern = dev.cached_kernel("array/ml.slang", entry="softmax_last", num_buffers=4, push_bytes=24)
+    entry = "softmax_last_w64" if D <= 1024 else "softmax_last"
+    kern = dev.cached_kernel("array/ml.slang", entry=entry, num_buffers=4, push_bytes=24)
     push = struct.pack("<IIIIfI", rows, D, 1 if log else 0, 0, 0.0, 0)
     kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], (rows, 1, 1), push=push)
     return Array(out_buf, x.shape)
@@ -61,7 +62,8 @@ def rmsnorm(x: Array, weight: Array, eps: float = 1e-6) -> Array:
     rows = x.size // D
     dev = x.device
     out_buf = dev.buffer(x.shape, np.float32)
-    kern = dev.cached_kernel("array/ml.slang", entry="rmsnorm_last", num_buffers=4, push_bytes=24)
+    entry = "rmsnorm_last_w64" if D <= 1024 else "rmsnorm_last"
+    kern = dev.cached_kernel("array/ml.slang", entry=entry, num_buffers=4, push_bytes=24)
     push = struct.pack("<IIIIfI", rows, D, 0, 0, float(eps), 0)
     kern.dispatch([x.buffer, weight.buffer, weight.buffer, out_buf], (rows, 1, 1), push=push)
     return Array(out_buf, x.shape)
@@ -75,7 +77,8 @@ def layernorm(x: Array, weight: Array, bias: Array, eps: float = 1e-5) -> Array:
     rows = x.size // D
     dev = x.device
     out_buf = dev.buffer(x.shape, np.float32)
-    kern = dev.cached_kernel("array/ml.slang", entry="layernorm_last", num_buffers=4, push_bytes=24)
+    entry = "layernorm_last_w64" if D <= 1024 else "layernorm_last"
+    kern = dev.cached_kernel("array/ml.slang", entry=entry, num_buffers=4, push_bytes=24)
     push = struct.pack("<IIIIfI", rows, D, 0, 0, float(eps), 0)
     kern.dispatch([x.buffer, weight.buffer, bias.buffer, out_buf], (rows, 1, 1), push=push)
     return Array(out_buf, x.shape)
@@ -111,7 +114,7 @@ def fused_attention(
     out_buf = dev.buffer(q.shape, np.float32)
     kern = dev.cached_kernel("array/ml.slang", entry="fused_attention", num_buffers=4, push_bytes=24)
     push = struct.pack("<IIIIfI", BH, N, M, D, sc, 1 if causal else 0)
-    kern.dispatch([q.buffer, k.buffer, v.buffer, out_buf], ((N + 3) // 4, BH, 1), push=push)
+    kern.dispatch([q.buffer, k.buffer, v.buffer, out_buf], ((N + 7) // 8, BH, 1), push=push)
     return Array(out_buf, q.shape)
 
 

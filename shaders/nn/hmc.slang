@@ -60,12 +60,19 @@ float rand_normal(inout uint s) {
 // [Differentiable] Log-Posterior Functions — Slang bwd_diff() computes gradients!
 // ---------------------------------------------------------------------------
 
-// Model 0: Bayesian Linear Regression log-likelihood term for one data point
+groupshared float sm_x[256];
+groupshared float sm_y[256];
+
+// Model 0: Bayesian Linear Regression log-likelihood term with hoisted inv_sigma
 [Differentiable]
-float linear_ll_term(float w, float b, float log_s, no_diff float x, no_diff float y) {
-    float sigma = exp(clamp(log_s, -4.0f, 4.0f));
-    float resid = (y - (w * x + b)) / sigma;
-    return -0.5f * resid * resid - log_s;
+float calc_inv_sigma(float log_s) {
+    return exp(-clamp(log_s, -4.0f, 4.0f));
+}
+
+[Differentiable]
+float linear_ll_resid_term(float w, float b, float inv_sigma, no_diff float x, no_diff float y) {
+    float resid = (y - (w * x + b)) * inv_sigma;
+    return -0.5f * resid * resid;
 }
 
 // Model 0 prior: Normal(0, prior_std) on w, b, and Normal(0, 1.5) on log_s
@@ -103,6 +110,7 @@ float banana_log_prob(float q0, float q1) {
 void eval_U_and_grad(float3 q, out float U, out float3 grad_U) {
     float lp = 0.0f;
     float3 g_lp = float3(0.0f, 0.0f, 0.0f);
+    bool use_smem = (pc.n_data <= 256u);
 
     if (pc.model_id == 0u) {
         lp += linear_prior(q.x, q.y, q.z, pc.prior_std);
@@ -112,16 +120,24 @@ void eval_U_and_grad(float3 q, out float U, out float3 grad_U) {
         bwd_diff(linear_prior)(dw, db, ds, pc.prior_std, 1.0f);
         g_lp += float3(dw.d, db.d, ds.d);
 
+        float inv_sigma = calc_inv_sigma(q.z);
+        float g_inv_s = 0.0f;
         for (uint i = 0u; i < pc.n_data; ++i) {
-            float xi = data_x[i];
-            float yi = data_y[i];
-            lp += linear_ll_term(q.x, q.y, q.z, xi, yi);
+            float xi = use_smem ? sm_x[i] : data_x[i];
+            float yi = use_smem ? sm_y[i] : data_y[i];
+            lp += linear_ll_resid_term(q.x, q.y, inv_sigma, xi, yi);
             DifferentialPair<float> dw_i = diffPair(q.x);
             DifferentialPair<float> db_i = diffPair(q.y);
-            DifferentialPair<float> ds_i = diffPair(q.z);
-            bwd_diff(linear_ll_term)(dw_i, db_i, ds_i, xi, yi, 1.0f);
-            g_lp += float3(dw_i.d, db_i.d, ds_i.d);
+            DifferentialPair<float> dis_i = diffPair(inv_sigma);
+            bwd_diff(linear_ll_resid_term)(dw_i, db_i, dis_i, xi, yi, 1.0f);
+            g_lp.x += dw_i.d;
+            g_lp.y += db_i.d;
+            g_inv_s += dis_i.d;
         }
+        lp -= float(pc.n_data) * q.z;
+        DifferentialPair<float> d_ls = diffPair(q.z);
+        bwd_diff(calc_inv_sigma)(d_ls, g_inv_s);
+        g_lp.z += d_ls.d - float(pc.n_data);
     } else if (pc.model_id == 1u) {
         lp += logistic_prior(q.x, q.y, pc.prior_std);
         DifferentialPair<float> dw = diffPair(q.x);
@@ -130,8 +146,8 @@ void eval_U_and_grad(float3 q, out float U, out float3 grad_U) {
         g_lp += float3(dw.d, db.d, 0.0f);
 
         for (uint i = 0u; i < pc.n_data; ++i) {
-            float xi = data_x[i];
-            float yi = data_y[i];
+            float xi = use_smem ? sm_x[i] : data_x[i];
+            float yi = use_smem ? sm_y[i] : data_y[i];
             lp += logistic_ll_term(q.x, q.y, xi, yi);
             DifferentialPair<float> dw_i = diffPair(q.x);
             DifferentialPair<float> db_i = diffPair(q.y);
@@ -152,7 +168,14 @@ void eval_U_and_grad(float3 q, out float U, out float3 grad_U) {
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void hmc_run(uint3 tid : SV_DispatchThreadID) {
+void hmc_run(uint3 tid : SV_DispatchThreadID, uint3 ltid : SV_GroupThreadID) {
+    if (pc.n_data <= 256u) {
+        for (uint i = ltid.x; i < pc.n_data; i += 64u) {
+            sm_x[i] = data_x[i];
+            sm_y[i] = data_y[i];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
     uint cid = tid.x;
     if (cid >= pc.n_chains) return;
 

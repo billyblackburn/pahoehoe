@@ -230,7 +230,7 @@ def test_gguf_quantized_matmul_and_repeat_rows(device, tmp_path):
 
 
 def test_gguf_quantized_matmul_tiled_tail_tiles(device, tmp_path):
-    """Tiled Q4_0/Q8_0 kernels handle partial M/N tiles and multiple K blocks."""
+    """Tiled Q4_0/Q8_0/F16 kernels handle partial M/N/K tiles and 4k+2 byte buffers."""
     rng = np.random.default_rng(99)
     M, N, K = 35, 70, 96  # >32 rows, >64 cols, 3 quant blocks -> tail tiles on both axes
     x_np = rng.normal(size=(M, K)).astype(np.float32)
@@ -244,6 +244,18 @@ def test_gguf_quantized_matmul_tiled_tail_tiles(device, tmp_path):
         dense = reader.load_tensor("w", device=device).to_numpy()
         got = quantized_matmul(x_gpu, weight).to_numpy()
         np.testing.assert_allclose(got, x_np @ dense.T, rtol=2e-4, atol=2e-4)
+
+    # F16 non-tile-aligned M, N, K (and odd N*K -> n_bytes % 4 == 2).
+    for M16, N16, K16 in ((35, 70, 37), (3, 3, 1)):
+        x16_np = rng.normal(size=(M16, K16)).astype(np.float32)
+        w16_np = rng.normal(scale=0.1, size=(N16, K16)).astype(np.float16)
+        path = tmp_path / f"tail_f16_{M16}x{N16}x{K16}.gguf"
+        pahoe.save_gguf(path, {"w": w16_np}, tensor_types={"w": "F16"})
+        reader = GGUFReader(path)
+        weight = reader.load_quantized("w", device=device)
+        dense = reader.load_tensor("w", device=device).to_numpy()
+        got = quantized_matmul(pahoe.asarray(x16_np, device=device), weight).to_numpy()
+        np.testing.assert_allclose(got, x16_np @ dense.T, rtol=2e-4, atol=2e-4)
 
 
 def _llama_f32_tensors(model: MiniLlama) -> dict[str, np.ndarray]:

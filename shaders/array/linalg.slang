@@ -23,7 +23,7 @@ static const uint BM = 64u;
 static const uint BN = 64u;
 static const uint BK = 16u;
 
-groupshared float4 tileA[BK][17]; // [k][row_vec4], 16 float4s = 64 rows
+groupshared float tileA[BK][68];  // [k][row], 16-byte aligned rows, +4 padding
 groupshared float4 tileB[BK][17]; // [k][col_vec4], 16 float4s = 64 cols
 
 [shader("compute")]
@@ -38,6 +38,7 @@ void matmul_batched(
     uint K = pc.d3;
     if (batch >= pc.d0) return;
 
+    uint tid = lid.y * 16u + lid.x;
     uint block_row = gid.y * BM;
     uint block_col = gid.x * BN;
     uint a_base = batch * M * K;
@@ -55,70 +56,69 @@ void matmul_batched(
 
     uint r_base = lid.y * 8u;
     uint col_base = lid.x * 4u;
-    uint a_vec0 = lid.y * 2u;
-    uint a_vec1 = a_vec0 + 1u;
 
     uint num_tiles = (K + BK - 1u) / BK;
     for (uint t = 0u; t < num_tiles; ++t) {
         uint k_off = t * BK;
 
-        // Load 64x16 A tile (lid.x = k_loc, lid.y*8 + 0..7 = rows) -> 2 float4 LDS writes
-        uint k_a = k_off + lid.x;
-        uint rg0 = block_row + r_base;
-        if (k_a < K && rg0 + 7u < M) {
-            uint p = a_base + rg0 * K + k_a;
-            tileA[lid.x][a_vec0] = float4(A[p], A[p + K], A[p + 2u * K], A[p + 3u * K]);
-            tileA[lid.x][a_vec1] = float4(A[p + 4u * K], A[p + 5u * K], A[p + 6u * K], A[p + 7u * K]);
-        } else {
-            tileA[lid.x][a_vec0] = float4(
-                (k_a < K && rg0 + 0u < M) ? A[a_base + (rg0 + 0u) * K + k_a] : 0.0f,
-                (k_a < K && rg0 + 1u < M) ? A[a_base + (rg0 + 1u) * K + k_a] : 0.0f,
-                (k_a < K && rg0 + 2u < M) ? A[a_base + (rg0 + 2u) * K + k_a] : 0.0f,
-                (k_a < K && rg0 + 3u < M) ? A[a_base + (rg0 + 3u) * K + k_a] : 0.0f
-            );
-            tileA[lid.x][a_vec1] = float4(
-                (k_a < K && rg0 + 4u < M) ? A[a_base + (rg0 + 4u) * K + k_a] : 0.0f,
-                (k_a < K && rg0 + 5u < M) ? A[a_base + (rg0 + 5u) * K + k_a] : 0.0f,
-                (k_a < K && rg0 + 6u < M) ? A[a_base + (rg0 + 6u) * K + k_a] : 0.0f,
-                (k_a < K && rg0 + 7u < M) ? A[a_base + (rg0 + 7u) * K + k_a] : 0.0f
-            );
-        }
-
-        // Load 16x64 B tile (lid.y + {0,8} = k_loc, lid.x*4 + 0..3 = cols) -> 2 float4 LDS writes
-        uint cg0 = block_col + col_base;
+        // Coalesced 4-wide load of 64x16 A tile along K -> transposed into tileA[k][row]
         [unroll]
         for (uint s = 0u; s < 2u; ++s) {
-            uint k_loc = lid.y + s * 8u;
-            uint k_b = k_off + k_loc;
-            if (k_b < K && cg0 + 3u < N) {
-                uint p = b_base + k_b * N + cg0;
-                tileB[k_loc][lid.x] = float4(B[p], B[p + 1u], B[p + 2u], B[p + 3u]);
+            uint idx4 = tid + s * 128u;
+            uint ar = idx4 >> 2u;
+            uint ak = (idx4 & 3u) * 4u;
+            uint rg = block_row + ar;
+            uint kg = k_off + ak;
+            float4 av = float4(0.0f);
+            if (rg < M && kg + 3u < K) {
+                uint p = a_base + rg * K + kg;
+                av = float4(A[p + 0u], A[p + 1u], A[p + 2u], A[p + 3u]);
+            } else if (rg < M) {
+                if (kg + 0u < K) av.x = A[a_base + rg * K + kg + 0u];
+                if (kg + 1u < K) av.y = A[a_base + rg * K + kg + 1u];
+                if (kg + 2u < K) av.z = A[a_base + rg * K + kg + 2u];
+                if (kg + 3u < K) av.w = A[a_base + rg * K + kg + 3u];
+            }
+            tileA[ak + 0u][ar] = av.x;
+            tileA[ak + 1u][ar] = av.y;
+            tileA[ak + 2u][ar] = av.z;
+            tileA[ak + 3u][ar] = av.w;
+        }
+
+        // Coalesced 4-wide load of 16x64 B tile along N -> tileB[k][col_vec4]
+        [unroll]
+        for (uint s = 0u; s < 2u; ++s) {
+            uint idx4 = tid + s * 128u;
+            uint bk = idx4 >> 4u;
+            uint bc = idx4 & 15u;
+            uint kg = k_off + bk;
+            uint cg = block_col + bc * 4u;
+            if (kg < K && cg + 3u < N) {
+                uint p = b_base + kg * N + cg;
+                tileB[bk][bc] = float4(B[p + 0u], B[p + 1u], B[p + 2u], B[p + 3u]);
             } else {
-                tileB[k_loc][lid.x] = float4(
-                    (k_b < K && cg0 + 0u < N) ? B[b_base + k_b * N + cg0 + 0u] : 0.0f,
-                    (k_b < K && cg0 + 1u < N) ? B[b_base + k_b * N + cg0 + 1u] : 0.0f,
-                    (k_b < K && cg0 + 2u < N) ? B[b_base + k_b * N + cg0 + 2u] : 0.0f,
-                    (k_b < K && cg0 + 3u < N) ? B[b_base + k_b * N + cg0 + 3u] : 0.0f
+                tileB[bk][bc] = float4(
+                    (kg < K && cg + 0u < N) ? B[b_base + kg * N + cg + 0u] : 0.0f,
+                    (kg < K && cg + 1u < N) ? B[b_base + kg * N + cg + 1u] : 0.0f,
+                    (kg < K && cg + 2u < N) ? B[b_base + kg * N + cg + 2u] : 0.0f,
+                    (kg < K && cg + 3u < N) ? B[b_base + kg * N + cg + 3u] : 0.0f
                 );
             }
         }
 
         GroupMemoryBarrierWithGroupSync();
 
-        // 3 float4 LDS reads -> 32 FMAs per k step
         [unroll]
         for (uint k = 0u; k < BK; ++k) {
-            float4 a0 = tileA[k][a_vec0];
-            float4 a1 = tileA[k][a_vec1];
             float4 b0 = tileB[k][lid.x];
-            c0 = fma(float4(a0.x), b0, c0);
-            c1 = fma(float4(a0.y), b0, c1);
-            c2 = fma(float4(a0.z), b0, c2);
-            c3 = fma(float4(a0.w), b0, c3);
-            c4 = fma(float4(a1.x), b0, c4);
-            c5 = fma(float4(a1.y), b0, c5);
-            c6 = fma(float4(a1.z), b0, c6);
-            c7 = fma(float4(a1.w), b0, c7);
+            c0 = fma(float4(tileA[k][r_base + 0u]), b0, c0);
+            c1 = fma(float4(tileA[k][r_base + 1u]), b0, c1);
+            c2 = fma(float4(tileA[k][r_base + 2u]), b0, c2);
+            c3 = fma(float4(tileA[k][r_base + 3u]), b0, c3);
+            c4 = fma(float4(tileA[k][r_base + 4u]), b0, c4);
+            c5 = fma(float4(tileA[k][r_base + 5u]), b0, c5);
+            c6 = fma(float4(tileA[k][r_base + 6u]), b0, c6);
+            c7 = fma(float4(tileA[k][r_base + 7u]), b0, c7);
         }
 
         GroupMemoryBarrierWithGroupSync();

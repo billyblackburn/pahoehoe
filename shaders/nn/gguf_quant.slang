@@ -27,6 +27,13 @@ uint load_u16_le(ByteAddressBuffer buf, uint off) {
     return load_u8(buf, off) | (load_u8(buf, off + 1u) << 8u);
 }
 
+// Fast 2-byte-aligned little-endian u16 load. Safe for even GGML offsets
+// (18-byte Q4_0, 34-byte Q8_0, and 2-byte F16); Runtime buffers pad to >= 4 bytes.
+uint load_u16_aligned(ByteAddressBuffer buf, uint off) {
+    uint w = buf.Load(off & ~3u);
+    return ((off & 2u) != 0u) ? (w >> 16u) : (w & 0xFFFFu);
+}
+
 // IEEE-754 binary16 bits -> IEEE-754 binary32. Handles zeros, subnormals, Inf and NaN.
 float half_bits_to_float(uint h) {
     uint sign = (h & 0x8000u) << 16u;
@@ -69,7 +76,7 @@ void dequant_q4_0(uint3 tid : SV_DispatchThreadID) {
     uint blk = idx >> 5u;
     uint e = idx & 31u;
     uint base = blk * 18u;  // 2-byte fp16 scale + 16 bytes of nibbles
-    float d = half_bits_to_float(load_u16_le(dq_raw, base));
+    float d = f16tof32(load_u16_aligned(dq_raw, base));
     uint j = e & 15u;
     uint packed = load_u8(dq_raw, base + 2u + j);
     uint nibble = (e < 16u) ? (packed & 0x0Fu) : (packed >> 4u);
@@ -84,7 +91,7 @@ void dequant_q8_0(uint3 tid : SV_DispatchThreadID) {
     uint blk = idx >> 5u;
     uint e = idx & 31u;
     uint base = blk * 34u;  // 2-byte fp16 scale + 32 signed bytes
-    float d = half_bits_to_float(load_u16_le(dq_raw, base));
+    float d = f16tof32(load_u16_aligned(dq_raw, base));
     int q = int(load_u8(dq_raw, base + 2u + e));
     if (q >= 128) q -= 256;
     dq_out[idx] = float(q) * d;
@@ -95,7 +102,7 @@ void dequant_q8_0(uint3 tid : SV_DispatchThreadID) {
 void dequant_f16(uint3 tid : SV_DispatchThreadID) {
     uint idx = tid.x;
     if (idx >= pc.p0) return;
-    dq_out[idx] = half_bits_to_float(load_u16_le(dq_raw, idx * 2u));
+    dq_out[idx] = f16tof32(load_u16_aligned(dq_raw, idx * 2u));
 }
 
 [shader("compute")]
@@ -114,12 +121,11 @@ void dequant_bf16(uint3 tid : SV_DispatchThreadID) {
 // Bindings: 0=X float32, 1=W raw bytes, 2=Y float32
 // Push: p0=M, p1=N, p2=K, p3=blocks_per_row (Q4_0/Q8_0; unused for F16).
 //
-// Q4_0/Q8_0 use a 32x64 output tile per 256-thread workgroup with BK=32
-// (one GGML quant block per K step). Each workgroup loads X and dequantized W
-// tiles into shared memory once with coalesced row-major reads, then each
-// thread accumulates a 2x4 register micro-tile (8 outputs). This reuses each
-// loaded X value across 64 output columns and each W value across 32 rows.
-// Shared memory: 32*33 floats + 64*33 floats = 12672 bytes (under 16 KB).
+// Q4_0/Q8_0/F16 use a 32x64 output tile per 128-thread workgroup with BK=32
+// (one GGML quant block per K step). Each thread computes a 4x4 register micro-tile
+// (16 outputs) from padded [k][m] and [k][n] shared tiles (13,312 bytes total).
+// W blocks are loaded via aligned 32-bit word reads (2 threads per block/row)
+// and unpacked with hardware f16tof32.
 // ---------------------------------------------------------------------------
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> mm_x;
@@ -129,176 +135,299 @@ void dequant_bf16(uint3 tid : SV_DispatchThreadID) {
 static const uint GGUF_BM = 32u;
 static const uint GGUF_BN = 64u;
 static const uint GGUF_BK = 32u;
-static const uint GGUF_PAD = 33u;  // +1 float padding avoids shared-memory bank conflicts
 
-groupshared float gguf_x_tile[GGUF_BM * GGUF_PAD];
-groupshared float gguf_w_tile[GGUF_BN * GGUF_PAD];
+groupshared float gguf_x_tile[GGUF_BK][36];
+groupshared float gguf_w_tile[GGUF_BK][68];
+
+void load_x_tile_aligned(uint tid, uint block_row, uint kbase) {
+    [unroll]
+    for (uint s = 0u; s < 2u; ++s) {
+        uint idx4 = tid + s * 128u;
+        uint r = idx4 >> 3u;
+        uint k0 = (idx4 & 7u) * 4u;
+        uint m = block_row + r;
+        float4 xv = float4(0.0f);
+        if (m < pc.p0) {
+            uint p = m * pc.p2 + kbase + k0;
+            xv = float4(mm_x[p + 0u], mm_x[p + 1u], mm_x[p + 2u], mm_x[p + 3u]);
+        }
+        gguf_x_tile[k0 + 0u][r] = xv.x;
+        gguf_x_tile[k0 + 1u][r] = xv.y;
+        gguf_x_tile[k0 + 2u][r] = xv.z;
+        gguf_x_tile[k0 + 3u][r] = xv.w;
+    }
+}
+
+void store_tile_4x4(uint block_row, uint block_col, uint row0, uint col0,
+                    float4 c0, float4 c1, float4 c2, float4 c3) {
+    uint m0 = block_row + row0;
+    uint n0 = block_col + col0;
+    float4 rows[4] = { c0, c1, c2, c3 };
+    if (m0 + 3u < pc.p0 && n0 + 3u < pc.p1) {
+        [unroll]
+        for (uint i = 0u; i < 4u; ++i) {
+            uint base = (m0 + i) * pc.p1 + n0;
+            mm_y[base + 0u] = rows[i].x;
+            mm_y[base + 1u] = rows[i].y;
+            mm_y[base + 2u] = rows[i].z;
+            mm_y[base + 3u] = rows[i].w;
+        }
+    } else {
+        [unroll]
+        for (uint i = 0u; i < 4u; ++i) {
+            uint m = m0 + i;
+            if (m < pc.p0) {
+                uint base = m * pc.p1 + n0;
+                if (n0 + 0u < pc.p1) mm_y[base + 0u] = rows[i].x;
+                if (n0 + 1u < pc.p1) mm_y[base + 1u] = rows[i].y;
+                if (n0 + 2u < pc.p1) mm_y[base + 2u] = rows[i].z;
+                if (n0 + 3u < pc.p1) mm_y[base + 3u] = rows[i].w;
+            }
+        }
+    }
+}
+
+void dot_tile_4x4(uint row0, uint col0,
+                  inout float4 c0, inout float4 c1, inout float4 c2, inout float4 c3) {
+    [unroll]
+    for (uint k = 0u; k < GGUF_BK; ++k) {
+        float4 xv = float4(
+            gguf_x_tile[k][row0 + 0u],
+            gguf_x_tile[k][row0 + 1u],
+            gguf_x_tile[k][row0 + 2u],
+            gguf_x_tile[k][row0 + 3u]
+        );
+        float4 wv = float4(
+            gguf_w_tile[k][col0 + 0u],
+            gguf_w_tile[k][col0 + 1u],
+            gguf_w_tile[k][col0 + 2u],
+            gguf_w_tile[k][col0 + 3u]
+        );
+        c0 = fma(float4(xv.x), wv, c0);
+        c1 = fma(float4(xv.y), wv, c1);
+        c2 = fma(float4(xv.z), wv, c2);
+        c3 = fma(float4(xv.w), wv, c3);
+    }
+}
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
+[numthreads(128, 1, 1)]
 void matmul_q4_0(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     uint tid = lid.x;
-    uint row0 = (tid >> 4u) * 2u;       // two rows per thread: 0,2,...,30
-    uint col0 = (tid & 15u) * 4u;       // four columns per thread: 0,4,...,60
+    uint ly = tid >> 4u;
+    uint lx = tid & 15u;
+    uint row0 = ly * 4u;
+    uint col0 = lx * 4u;
     uint block_row = gid.y * GGUF_BM;
     uint block_col = gid.x * GGUF_BN;
 
-    float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
-    float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+    uint wr = tid >> 1u;
+    uint wh = tid & 1u;
+    uint wn = block_col + wr;
+    uint w_kbase = wh * 8u;
+
+    float4 c0 = float4(0.0f);
+    float4 c1 = float4(0.0f);
+    float4 c2 = float4(0.0f);
+    float4 c3 = float4(0.0f);
 
     for (uint kb = 0u; kb < pc.p3; ++kb) {
-        // Coalesced X tile load: 32 rows x 32 contiguous K values.
-        uint kbase = kb * GGUF_BK;
-        for (uint t = tid; t < GGUF_BM * GGUF_BK; t += 256u) {
-            uint r = t >> 5u;
-            uint e = t & 31u;
-            uint m = block_row + r;
-            float v = 0.0f;
-            if (m < pc.p0) v = mm_x[m * pc.p2 + kbase + e];
-            gguf_x_tile[r * GGUF_PAD + e] = v;
-        }
+        load_x_tile_aligned(tid, block_row, kb * GGUF_BK);
 
-        // Coalesced W block load + dequantization: 64 rows x one GGML block.
-        for (uint t = tid; t < GGUF_BN * GGUF_BK; t += 256u) {
-            uint r = t >> 5u;
-            uint e = t & 31u;
-            uint n = block_col + r;
-            float v = 0.0f;
-            if (n < pc.p1) {
-                uint boff = (n * pc.p3 + kb) * 18u;
-                float d = half_bits_to_float(load_u16_le(mm_w, boff));
-                uint j = e & 15u;
-                uint packed = load_u8(mm_w, boff + 2u + j);
-                uint nibble = (e < 16u) ? (packed & 0x0Fu) : (packed >> 4u);
-                v = float(int(nibble) - 8) * d;
+        if (wn < pc.p1) {
+            uint boff = (wn * pc.p3 + kb) * 18u;
+            float d = f16tof32(load_u16_aligned(mm_w, boff));
+            uint pbase = boff + 2u + w_kbase;
+            uint u0, u1;
+            if ((pbase & 2u) == 0u) {
+                u0 = mm_w.Load(pbase);
+                u1 = mm_w.Load(pbase + 4u);
+            } else {
+                uint a = mm_w.Load(pbase - 2u);
+                uint b = mm_w.Load(pbase + 2u);
+                uint c = mm_w.Load(pbase + 6u);
+                u0 = (a >> 16u) | (b << 16u);
+                u1 = (b >> 16u) | (c << 16u);
             }
-            gguf_w_tile[r * GGUF_PAD + e] = v;
+            [unroll]
+            for (uint i = 0u; i < 4u; ++i) {
+                uint b0 = (u0 >> (i * 8u)) & 0xFFu;
+                gguf_w_tile[w_kbase + i][wr] = float(int(b0 & 0x0Fu) - 8) * d;
+                gguf_w_tile[16u + w_kbase + i][wr] = float(int(b0 >> 4u) - 8) * d;
+            }
+            [unroll]
+            for (uint i = 0u; i < 4u; ++i) {
+                uint b1 = (u1 >> (i * 8u)) & 0xFFu;
+                gguf_w_tile[w_kbase + 4u + i][wr] = float(int(b1 & 0x0Fu) - 8) * d;
+                gguf_w_tile[16u + w_kbase + 4u + i][wr] = float(int(b1 >> 4u) - 8) * d;
+            }
+        } else {
+            [unroll]
+            for (uint i = 0u; i < 8u; ++i) {
+                gguf_w_tile[w_kbase + i][wr] = 0.0f;
+                gguf_w_tile[16u + w_kbase + i][wr] = 0.0f;
+            }
         }
         GroupMemoryBarrierWithGroupSync();
 
-        [unroll]
-        for (uint k = 0u; k < GGUF_BK; ++k) {
-            float x0 = gguf_x_tile[row0 * GGUF_PAD + k];
-            float x1 = gguf_x_tile[(row0 + 1u) * GGUF_PAD + k];
-            float w0 = gguf_w_tile[(col0 + 0u) * GGUF_PAD + k];
-            float w1 = gguf_w_tile[(col0 + 1u) * GGUF_PAD + k];
-            float w2 = gguf_w_tile[(col0 + 2u) * GGUF_PAD + k];
-            float w3 = gguf_w_tile[(col0 + 3u) * GGUF_PAD + k];
-            a00 = fma(x0, w0, a00); a01 = fma(x0, w1, a01);
-            a02 = fma(x0, w2, a02); a03 = fma(x0, w3, a03);
-            a10 = fma(x1, w0, a10); a11 = fma(x1, w1, a11);
-            a12 = fma(x1, w2, a12); a13 = fma(x1, w3, a13);
-        }
+        dot_tile_4x4(row0, col0, c0, c1, c2, c3);
         GroupMemoryBarrierWithGroupSync();
     }
 
-    uint m0 = block_row + row0;
-    uint m1 = m0 + 1u;
-    uint n0 = block_col + col0;
-    if (m0 < pc.p0) {
-        uint base = m0 * pc.p1 + n0;
-        if (n0 + 0u < pc.p1) mm_y[base + 0u] = a00;
-        if (n0 + 1u < pc.p1) mm_y[base + 1u] = a01;
-        if (n0 + 2u < pc.p1) mm_y[base + 2u] = a02;
-        if (n0 + 3u < pc.p1) mm_y[base + 3u] = a03;
-    }
-    if (m1 < pc.p0) {
-        uint base = m1 * pc.p1 + n0;
-        if (n0 + 0u < pc.p1) mm_y[base + 0u] = a10;
-        if (n0 + 1u < pc.p1) mm_y[base + 1u] = a11;
-        if (n0 + 2u < pc.p1) mm_y[base + 2u] = a12;
-        if (n0 + 3u < pc.p1) mm_y[base + 3u] = a13;
-    }
+    store_tile_4x4(block_row, block_col, row0, col0, c0, c1, c2, c3);
 }
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
+[numthreads(128, 1, 1)]
 void matmul_q8_0(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     uint tid = lid.x;
-    uint row0 = (tid >> 4u) * 2u;
-    uint col0 = (tid & 15u) * 4u;
+    uint ly = tid >> 4u;
+    uint lx = tid & 15u;
+    uint row0 = ly * 4u;
+    uint col0 = lx * 4u;
     uint block_row = gid.y * GGUF_BM;
     uint block_col = gid.x * GGUF_BN;
 
-    float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
-    float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+    uint wr = tid >> 1u;
+    uint wh = tid & 1u;
+    uint wn = block_col + wr;
+    uint w_kbase = wh * 16u;
+
+    float4 c0 = float4(0.0f);
+    float4 c1 = float4(0.0f);
+    float4 c2 = float4(0.0f);
+    float4 c3 = float4(0.0f);
 
     for (uint kb = 0u; kb < pc.p3; ++kb) {
-        uint kbase = kb * GGUF_BK;
-        for (uint t = tid; t < GGUF_BM * GGUF_BK; t += 256u) {
-            uint r = t >> 5u;
-            uint e = t & 31u;
-            uint m = block_row + r;
-            float v = 0.0f;
-            if (m < pc.p0) v = mm_x[m * pc.p2 + kbase + e];
-            gguf_x_tile[r * GGUF_PAD + e] = v;
-        }
+        load_x_tile_aligned(tid, block_row, kb * GGUF_BK);
 
-        for (uint t = tid; t < GGUF_BN * GGUF_BK; t += 256u) {
-            uint r = t >> 5u;
-            uint e = t & 31u;
-            uint n = block_col + r;
-            float v = 0.0f;
-            if (n < pc.p1) {
-                uint boff = (n * pc.p3 + kb) * 34u;
-                float d = half_bits_to_float(load_u16_le(mm_w, boff));
-                int q = int(load_u8(mm_w, boff + 2u + e));
-                if (q >= 128) q -= 256;
-                v = float(q) * d;
+        if (wn < pc.p1) {
+            uint boff = (wn * pc.p3 + kb) * 34u;
+            float d = f16tof32(load_u16_aligned(mm_w, boff));
+            uint pbase = boff + 2u + w_kbase;
+            if ((pbase & 2u) == 0u) {
+                [unroll]
+                for (uint wi = 0u; wi < 4u; ++wi) {
+                    uint w = mm_w.Load(pbase + wi * 4u);
+                    uint k0 = w_kbase + wi * 4u;
+                    gguf_w_tile[k0 + 0u][wr] = float(int(w << 24u) >> 24) * d;
+                    gguf_w_tile[k0 + 1u][wr] = float(int(w << 16u) >> 24) * d;
+                    gguf_w_tile[k0 + 2u][wr] = float(int(w << 8u) >> 24) * d;
+                    gguf_w_tile[k0 + 3u][wr] = float(int(w) >> 24) * d;
+                }
+            } else {
+                uint prev = mm_w.Load(pbase - 2u) >> 16u;
+                [unroll]
+                for (uint wi = 0u; wi < 4u; ++wi) {
+                    uint cur = mm_w.Load(pbase + 2u + wi * 4u);
+                    uint w = prev | (cur << 16u);
+                    prev = cur >> 16u;
+                    uint k0 = w_kbase + wi * 4u;
+                    gguf_w_tile[k0 + 0u][wr] = float(int(w << 24u) >> 24) * d;
+                    gguf_w_tile[k0 + 1u][wr] = float(int(w << 16u) >> 24) * d;
+                    gguf_w_tile[k0 + 2u][wr] = float(int(w << 8u) >> 24) * d;
+                    gguf_w_tile[k0 + 3u][wr] = float(int(w) >> 24) * d;
+                }
             }
-            gguf_w_tile[r * GGUF_PAD + e] = v;
+        } else {
+            [unroll]
+            for (uint i = 0u; i < 16u; ++i) {
+                gguf_w_tile[w_kbase + i][wr] = 0.0f;
+            }
         }
         GroupMemoryBarrierWithGroupSync();
 
-        [unroll]
-        for (uint k = 0u; k < GGUF_BK; ++k) {
-            float x0 = gguf_x_tile[row0 * GGUF_PAD + k];
-            float x1 = gguf_x_tile[(row0 + 1u) * GGUF_PAD + k];
-            float w0 = gguf_w_tile[(col0 + 0u) * GGUF_PAD + k];
-            float w1 = gguf_w_tile[(col0 + 1u) * GGUF_PAD + k];
-            float w2 = gguf_w_tile[(col0 + 2u) * GGUF_PAD + k];
-            float w3 = gguf_w_tile[(col0 + 3u) * GGUF_PAD + k];
-            a00 = fma(x0, w0, a00); a01 = fma(x0, w1, a01);
-            a02 = fma(x0, w2, a02); a03 = fma(x0, w3, a03);
-            a10 = fma(x1, w0, a10); a11 = fma(x1, w1, a11);
-            a12 = fma(x1, w2, a12); a13 = fma(x1, w3, a13);
-        }
+        dot_tile_4x4(row0, col0, c0, c1, c2, c3);
         GroupMemoryBarrierWithGroupSync();
     }
 
-    uint m0 = block_row + row0;
-    uint m1 = m0 + 1u;
-    uint n0 = block_col + col0;
-    if (m0 < pc.p0) {
-        uint base = m0 * pc.p1 + n0;
-        if (n0 + 0u < pc.p1) mm_y[base + 0u] = a00;
-        if (n0 + 1u < pc.p1) mm_y[base + 1u] = a01;
-        if (n0 + 2u < pc.p1) mm_y[base + 2u] = a02;
-        if (n0 + 3u < pc.p1) mm_y[base + 3u] = a03;
-    }
-    if (m1 < pc.p0) {
-        uint base = m1 * pc.p1 + n0;
-        if (n0 + 0u < pc.p1) mm_y[base + 0u] = a10;
-        if (n0 + 1u < pc.p1) mm_y[base + 1u] = a11;
-        if (n0 + 2u < pc.p1) mm_y[base + 2u] = a12;
-        if (n0 + 3u < pc.p1) mm_y[base + 3u] = a13;
-    }
+    store_tile_4x4(block_row, block_col, row0, col0, c0, c1, c2, c3);
 }
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
-void matmul_f16(uint3 tid : SV_DispatchThreadID) {
-    uint idx = tid.x;
-    if (idx >= pc.p0 * pc.p1) return;
-    uint row = idx / pc.p1;
-    uint col = idx % pc.p1;
-    uint x_base = row * pc.p2;
-    uint w_base = col * pc.p2 * 2u;
-    float acc = 0.0f;
+[numthreads(128, 1, 1)]
+void matmul_f16(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
+    uint tid = lid.x;
+    uint ly = tid >> 4u;
+    uint lx = tid & 15u;
+    uint row0 = ly * 4u;
+    uint col0 = lx * 4u;
+    uint block_row = gid.y * GGUF_BM;
+    uint block_col = gid.x * GGUF_BN;
 
-    for (uint k = 0u; k < pc.p2; ++k) {
-        float w = half_bits_to_float(load_u16_le(mm_w, w_base + k * 2u));
-        acc += mm_x[x_base + k] * w;
+    uint wr = tid >> 1u;
+    uint wh = tid & 1u;
+    uint wn = block_col + wr;
+    uint w_kbase = wh * 16u;
+
+    float4 c0 = float4(0.0f);
+    float4 c1 = float4(0.0f);
+    float4 c2 = float4(0.0f);
+    float4 c3 = float4(0.0f);
+
+    for (uint kbase = 0u; kbase < pc.p2; kbase += GGUF_BK) {
+        [unroll]
+        for (uint s = 0u; s < 2u; ++s) {
+            uint idx4 = tid + s * 128u;
+            uint r = idx4 >> 3u;
+            uint k0 = (idx4 & 7u) * 4u;
+            uint m = block_row + r;
+            float4 xv = float4(0.0f);
+            if (m < pc.p0) {
+                uint p = m * pc.p2 + kbase + k0;
+                if (kbase + k0 + 3u < pc.p2) {
+                    xv = float4(mm_x[p + 0u], mm_x[p + 1u], mm_x[p + 2u], mm_x[p + 3u]);
+                } else {
+                    if (kbase + k0 + 0u < pc.p2) xv.x = mm_x[p + 0u];
+                    if (kbase + k0 + 1u < pc.p2) xv.y = mm_x[p + 1u];
+                    if (kbase + k0 + 2u < pc.p2) xv.z = mm_x[p + 2u];
+                    if (kbase + k0 + 3u < pc.p2) xv.w = mm_x[p + 3u];
+                }
+            }
+            gguf_x_tile[k0 + 0u][r] = xv.x;
+            gguf_x_tile[k0 + 1u][r] = xv.y;
+            gguf_x_tile[k0 + 2u][r] = xv.z;
+            gguf_x_tile[k0 + 3u][r] = xv.w;
+        }
+
+        if (wn < pc.p1 && kbase + w_kbase + 15u < pc.p2) {
+            uint boff = (wn * pc.p2 + kbase + w_kbase) * 2u;
+            if ((boff & 2u) == 0u) {
+                [unroll]
+                for (uint i = 0u; i < 8u; ++i) {
+                    uint w = mm_w.Load(boff + i * 4u);
+                    gguf_w_tile[w_kbase + i * 2u + 0u][wr] = f16tof32(w & 0xFFFFu);
+                    gguf_w_tile[w_kbase + i * 2u + 1u][wr] = f16tof32(w >> 16u);
+                }
+            } else {
+                uint prev = mm_w.Load(boff - 2u) >> 16u;
+                [unroll]
+                for (uint i = 0u; i < 7u; ++i) {
+                    uint cur = mm_w.Load(boff + 2u + i * 4u);
+                    gguf_w_tile[w_kbase + i * 2u + 0u][wr] = f16tof32(prev);
+                    gguf_w_tile[w_kbase + i * 2u + 1u][wr] = f16tof32(cur & 0xFFFFu);
+                    prev = cur >> 16u;
+                }
+                uint last = mm_w.Load(boff + 30u);
+                gguf_w_tile[w_kbase + 14u][wr] = f16tof32(prev);
+                gguf_w_tile[w_kbase + 15u][wr] = f16tof32(last & 0xFFFFu);
+            }
+        } else {
+            [unroll]
+            for (uint i = 0u; i < 16u; ++i) {
+                uint kk = kbase + w_kbase + i;
+                float v = 0.0f;
+                if (wn < pc.p1 && kk < pc.p2) {
+                    v = f16tof32(load_u16_aligned(mm_w, (wn * pc.p2 + kk) * 2u));
+                }
+                gguf_w_tile[w_kbase + i][wr] = v;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        dot_tile_4x4(row0, col0, c0, c1, c2, c3);
+        GroupMemoryBarrierWithGroupSync();
     }
-    mm_y[idx] = acc;
+
+    store_tile_4x4(block_row, block_col, row0, col0, c0, c1, c2, c3);
 }
