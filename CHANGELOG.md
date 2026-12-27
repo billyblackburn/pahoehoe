@@ -2,6 +2,27 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [0.4.0] - 2026-12-27
+
+Conformance, interop, and performance release — **455 passed, 1 skipped** on AMD RADV + VVL and **454 passed, 2 skipped** on Mesa Lavapipe + VVL (**1496 passed / 0 failed / 5 skipped** on the official Array API 2025.12 suite), Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, with `numpy` as the sole required dependency.
+
+### Added
+- **Native non-`int32` integer GPU kernels (`shaders/array/int_ops.slang`, `shaders/array/int64_ops.slang`, `shaders/array/cast_f64.slang`, `python/pahoe/array.py`):** word-packed GPU-native `int8`/`uint8`/`int16`/`uint16`/`uint32` and capability-gated `int64`/`uint64` kernels for fill/copy/`out=`, unary/predicates, 4D-broadcast binary ops, cross-width casts (including `float32`/`bool_` and `float64` when supported), `sum`/`prod`/`min`/`max`/`all`/`any` reductions, `where`, `permute_dims`, `broadcast_to`, and basic slicing; zero-host-download coverage in `tests/conformance/array_api/test_int_and_slice_set_gpu.py`.
+- **Native 4D basic slice `__setitem__` (`shaders/array/slice_set.slang`):** GPU-native assignment across 32/64/128-bit dtypes (`float32`, `int32`, `uint32`, `bool_`, `float64`, `complex64`, `int64`, `uint64`, `complex128`) with self-aliasing safety.
+- **Python `SYNC_FD` external semaphores & granular `vkshare` capabilities (`pahoe/runtime.py`, `pahoe/dlpack.py`, `csrc/pahoe_runtime.c`):** export/import/reuse of binary `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT` semaphores with `FD_CLOEXEC`, `-1` already-signaled and `-2` rejection paths, `opaque_fd`/`sync_fd` semaphore handle validation, and per-feature capability reporting; tightened DLPack conformance tests.
+- **Cross-process zero-copy IPC example (`examples/cross_process_ipc.py`):** spawns a child process and passes a shareable buffer FD + `SYNC_FD` (or `OPAQUE_FD` timeline fallback) over `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS`, verifying zero host uploads/downloads and exact output.
+- **Non-blocking `Device.flush_sync(wait=False)` (`csrc/pahoe_runtime.c`, `python/pahoe/runtime.py`):** adds a 4-slot in-flight submission ring so Vulkan compute can overlap across devices/processes/CUDA/EGL without blocking on `vkWaitForFences`; later transfers/sync/export/close wait automatically.
+- **Zero-copy integration examples (`examples/integrations/`):** `cuda_opaque_fd_example.py` (`pahoe.Array` ↔ CUDA `CUdeviceptr` + timeline semaphores, verified live on NVIDIA RTX 3070), `egl_dmabuf_sync_fd_example.py` (RADV ↔ `radeonsi` EGL/OpenGL via `OPAQUE_FD` + `SYNC_FD`/`DMA_BUF`, verified on Steam Deck), `vulkan_compute_to_egl_texture.py`, and the 4-stage `zero_copy_pipeline_cuda_egl.py` (`pahoe.fft` → CUDA/PyTorch → EGL).
+
+### Changed
+- **Shader performance optimizations (`shaders/array/linalg.slang`, `shaders/array/ml.slang`, `shaders/nn/gguf_quant.slang`, `shaders/nn/hmc.slang`, `python/pahoe/nn.py`, `python/pahoe/gguf.py`):** optimized GGUF quantized matmul, ML norms/attention, GEMM, and HMC kernels.
+- **Documentation:** updated `docs/standards/dlpack.md`, `docs/standards/array-api.md`, `docs/standards/README.md`, and integration READMEs with the new fallback audit, DLPack/SYNC_FD contracts, and zero-copy demo verification details.
+
+### Fixed
+- **Float32 `floor_divide`/`remainder`/`fmod` on drivers with approximate division (`shaders/array/binary.slang`):** replaced branchy FMA correction with select-based quotient/residual correction after `f_div_ieee`, fixing `3.0 % 0.3`/divmod and `fmod(9, 3)` edge cases on AMD RADV while preserving signed-zero and infinity semantics.
+- **CUDA 64-bit `CUdeviceptr` ABI in the Python demo:** bound `cuMemcpyDtoHAsync_v2`, `cuMemcpyHtoDAsync_v2`, `cuMemFree_v2`, and `cuStreamDestroy_v2`, fixing `CUDA_ERROR_INVALID_CONTEXT` on modern NVIDIA drivers.
+- **Integration example edge cases:** fixed `write_feat` sizing and NVIDIA GL teardown order in the zero-copy pipeline demo; recorded RTX 3060 verification.
+
 ## [0.3.0] - 2026-12-26
 
 11/11 roadmap release — **365 passed, 1 skipped** on AMD RADV + VVL and **364 passed, 2 skipped** on Mesa Lavapipe + VVL (**1496 passed / 0 failed / 5 skipped** on the official Array API 2025.12 suite; `891 passed / 5 skipped / 0 failed` on elementwise + special cases at `max-examples=10`), Linux `x86_64` + `aarch64` `manylinux_2_24` wheels bundling Slang `2026.24.2`, with `numpy` as the sole required dependency.
