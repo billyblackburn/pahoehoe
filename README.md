@@ -34,6 +34,35 @@ X   = np.fft.rfft2(x)                 # complex64 GPU FFT
 np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
 
+Under the hood, each NumPy call runs a pure Slang kernel — for example, `np.exp(x)` compiles to a Vulkan compute shader like this (`pahoe.show(k_exp)`):
+
+```slang
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> out;
+struct P { uint n; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void exp_f32(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x < pc.n) out[tid.x] = exp(x[tid.x]);
+}
+```
+
+```text
+╭─ Kernel · exp_f32 ───────────────────────────────╮
+├─ Execution ──────────────────────────────────────┤
+│ threadgroup : (64, 1, 1)                         │
+│ device      : AMD Custom GPU 0405 (RADV VANGOGH) │
+│ spirv       : 1184 B in 240.7 ms                 │
+├─ Buffers ────────────────────────────────────────┤
+│ [0] ro      : x                                  │
+│ [1] rw      : out                                │
+├─ Push constants ─────────────────────────────────┤
+│ n           : uint32 (auto)                      │
+│ total       : 4 B                                │
+╰──────────────────────────────────────────────────╯
+```
+
 ## Install
 
 Requires **Python ≥ 3.10**, **Linux `x86_64` or `aarch64`**, a **Vulkan 1.2+ driver** (`libvulkan.so.1`), and **`numpy>=1.24`**.
@@ -69,7 +98,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 - **GPU residency by default.** Intermediate results stay on the GPU as `pahoe.Array` until you call `.to_numpy()` or `.to_device()`.
 - **Explicit device ownership.** Every array belongs to one `pahoe.Device`; mismatched devices fail loudly instead of silently copying.
 - **Honest fallbacks.** Operations without a native shader stage cleanly through host NumPy, return a GPU array on the same device, and show up in `device.stats()`.
-- **Self-describing Slang kernels.** Custom kernels use a strict, predictable Vulkan ABI with runtime reflection (`kernel.describe()`), SHA-256 SPIR-V caching, and actionable error messages.
+- **Self-describing Slang kernels.** Custom kernels use a strict, predictable Vulkan ABI with runtime reflection (`kernel.describe()` / `pahoe.show()`), SHA-256 SPIR-V caching, and actionable error messages.
 
 > *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, CPU Lavapipe CI, and `pahoe doctor --json`. See [AGENTS.md](AGENTS.md), [llms.txt](llms.txt), and the normative [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
@@ -100,7 +129,7 @@ Full surface matrix: [`docs/standards/README.md`](docs/standards/README.md) · R
 
 ## Write a custom Slang kernel
 
-Skip Vulkan binding and push-constant boilerplate — `pahoe.elementwise()` writes pure Slang underneath (inspectable via `kern.slang_source`), and `kern.summary()` prints the reflected GPU ABI:
+Skip Vulkan binding and push-constant boilerplate — `pahoe.elementwise()` writes pure Slang underneath (inspectable via `kern.slang_source`), and `pahoe.show(kern)` prints the reflected GPU ABI:
 
 ```python
 import pahoe
@@ -112,8 +141,33 @@ with pahoe.use_device(0):
         params={"a": "float"},
         entry="saxpy_sin",
     )
-    print(kern.summary())
+    pahoe.show(kern)
     kern(x=x, y=y, out=out, a=1.75)
+```
+
+Generated pure Slang (`print(kern.slang_source)`):
+
+```slang
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] StructuredBuffer<float> y;
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> out;
+
+struct Params {
+    uint n;
+    float a;
+};
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+
+float _expr(float x, float y, float a) {
+    return (a * x + sin(y));
+}
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void saxpy_sin(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    out[i] = _expr(x[i], y[i], pc.a);
+}
 ```
 
 ```text
@@ -121,7 +175,7 @@ with pahoe.use_device(0):
 ├─ Execution ──────────────────────────────────────┤
 │ threadgroup : (64, 1, 1)                         │
 │ device      : AMD Custom GPU 0405 (RADV VANGOGH) │
-│ spirv       : 1572 B in 230.7 ms                 │
+│ spirv       : 1572 B in 15.0 ms                  │
 ├─ Buffers ────────────────────────────────────────┤
 │ [0] ro      : x                                  │
 │ [1] ro      : y                                  │
@@ -133,7 +187,7 @@ with pahoe.use_device(0):
 ╰──────────────────────────────────────────────────╯
 ```
 
-Need stencils, reductions, or explicit indexing (`i`, `tid`, `pc.*`)? Use `pahoe.slang_kernel(...)` with the same reflection and caching.
+Need stencils, reductions, or explicit indexing (`i`, `tid`, `pc.*`)? Use `pahoe.slang_kernel(...)` or raw `pahoe.compile_kernel(...)` — and inspect any `Array`, `Buffer`, `Device`, or `AdvisedReport` the same way with `pahoe.show(obj)`.
 
 ## Drop into SciPy
 
@@ -153,6 +207,50 @@ def quadratic(x_gpu):
 x0 = np.zeros(4, dtype=np.float64)
 res = minimize(pahoe.scipy_objective(quadratic, shape=x0.shape), x0, method="L-BFGS-B", jac=True)
 np.testing.assert_allclose(res.x, target.to_numpy(), atol=1e-4)
+```
+
+Or fuse that exact quadratic objective and its reverse-mode gradient in one pure Slang kernel with `[Differentiable]` and `bwd_diff()` (`pahoe.show(k_quad)`):
+
+```slang
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] StructuredBuffer<float> target;
+[[vk::binding(2, 0)]] RWStructuredBuffer<float> loss;
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> grad;
+struct P { uint n; };
+[[vk::push_constant]] ConstantBuffer<P> pc;
+
+[Differentiable]
+float quad_term(float xi, no_diff float ti) {
+    float d = xi - ti;
+    return d * d;
+}
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void quadratic_bwd(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= pc.n) return;
+    loss[i] = quad_term(x[i], target[i]);
+    var dx = diffPair(x[i]);
+    bwd_diff(quad_term)(dx, target[i], 1.0f);
+    grad[i] = dx.d;
+}
+```
+
+```text
+╭─ Kernel · quadratic_bwd ─────────────────────────╮
+├─ Execution ──────────────────────────────────────┤
+│ threadgroup : (64, 1, 1)                         │
+│ device      : AMD Custom GPU 0405 (RADV VANGOGH) │
+│ spirv       : 2716 B in 18.1 ms                  │
+├─ Buffers ────────────────────────────────────────┤
+│ [0] ro      : x                                  │
+│ [1] ro      : target                             │
+│ [2] rw      : loss                               │
+│ [3] rw      : grad                               │
+├─ Push constants ─────────────────────────────────┤
+│ n           : uint32 (auto)                      │
+│ total       : 4 B                                │
+╰──────────────────────────────────────────────────╯
 ```
 
 See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy drop-in and [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for reverse-mode Slang `bwd_diff()` optimization.
