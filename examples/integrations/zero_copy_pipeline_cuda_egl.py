@@ -1,4 +1,4 @@
-"""4-stage zero-copy GPU pipeline: Vulkan FFT -> CUDA/PyTorch/CuPy -> EGL/OpenGL.
+"""4-stage zero-copy GPU pipeline: Vulkan compute -> CUDA/PyTorch/CuPy -> EGL/OpenGL.
 
 Stepping in for: host-staged ``.to_numpy()`` copies between Vulkan compute,
 CUDA ML runtimes (PyTorch / CuPy), and OpenGL/EGL rendering. No vendor SDK is
@@ -879,7 +879,7 @@ def _try_render_egl(dev, caps, shared_rgba, w: int, h: int, tl_sem, final_tl_val
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="4-stage zero-copy Vulkan FFT -> CUDA/PyTorch/CuPy -> EGL demo")
+    parser = argparse.ArgumentParser(description="4-stage zero-copy Vulkan compute -> CUDA/PyTorch/CuPy -> EGL demo")
     parser.add_argument("--size", type=int, default=256, help="Square image width/height (default: 256)")
     parser.add_argument("--save", type=str, default=None, help="Optional output PNG path")
     args = parser.parse_args()

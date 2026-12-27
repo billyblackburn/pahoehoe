@@ -1,4 +1,4 @@
-"""Zero-copy ``pahoe`` FFT/edge pipeline -> EGL/OpenGL texture render via ``vkshare``.
+"""Zero-copy Vulkan compute -> EGL/OpenGL texture render via ``vkshare``.
 
 Stepping in for: CPU readbacks between Vulkan image processing and an OpenGL/EGL
 display pipeline. Standard DLPack cannot hand a GPU buffer or a Linux ``sync_file``
@@ -9,8 +9,9 @@ fence to EGL/OpenGL. This standalone script lazily loads ``libEGL.so.1`` and
 2. Precompute FFT Gaussian/Sobel filter spectra on Vulkan, then call
    ``dev.reset_stats()``.
 3. Run 3 pipelined frames strictly on GPU with zero host copies:
-   - Vulkan: ``pahoe.fft`` 2D Gaussian blur + Sobel edge magnitude + custom Slang
-     RGBA8 packer writing into a shareable ``OPAQUE_FD`` ``pahoe.Array``.
+   - Vulkan: sample compute workload (``pahoe.fft`` 2D Gaussian blur + Sobel edge
+     magnitude + custom Slang RGBA8 packer) writing into a shareable
+     ``OPAQUE_FD`` ``pahoe.Array``.
    - Sync: ``dev.flush_sync(..., wait=False)`` + one-shot ``SYNC_FD`` fence
      imported via ``EGL_ANDROID_native_fence_sync`` (``eglWaitSyncKHR``).
    - OpenGL 4.5 core: imports the shared buffer as a ``GL_PIXEL_UNPACK_BUFFER``
@@ -23,8 +24,8 @@ fence to EGL/OpenGL. This standalone script lazily loads ``libEGL.so.1`` and
    for verification (and optional PNG output via ``--save``).
 
 Run:
-    python examples/integrations/vulkan_fft_to_egl_texture.py
-    python examples/integrations/vulkan_fft_to_egl_texture.py --save out.png
+    python examples/integrations/vulkan_compute_to_egl_texture.py
+    python examples/integrations/vulkan_compute_to_egl_texture.py --save out.png
 """
 
 from __future__ import annotations
@@ -335,7 +336,7 @@ def _compile_program(egl, gl):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Zero-copy pahoehoe FFT/edge -> EGL/OpenGL texture demo")
+    parser = argparse.ArgumentParser(description="Zero-copy Vulkan compute -> EGL/OpenGL texture demo")
     parser.add_argument("--save", type=str, default=None, help="Optional output PNG path for the last rendered frame")
     parser.add_argument("--size", type=int, default=256, help="Square image width/height (default: 256)")
     parser.add_argument("--frames", type=int, default=3, help="Number of pipelined frames (default: 3)")
@@ -779,7 +780,7 @@ def main() -> int:
             egl.eglDestroyContext(dpy, ctx)
         egl.eglTerminate(dpy)
 
-    print("vulkan_fft_to_egl_texture.py OK")
+    print("vulkan_compute_to_egl_texture.py OK")
     return 0
 
 
