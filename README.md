@@ -98,6 +98,43 @@ Full surface matrix: [`docs/standards/README.md`](docs/standards/README.md) · R
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>
 
+## Write a custom Slang kernel
+
+Skip Vulkan binding and push-constant boilerplate — `pahoe.elementwise()` writes pure Slang underneath (inspectable via `kern.slang_source`), and `kern.summary()` prints the reflected GPU ABI:
+
+```python
+import pahoe
+
+with pahoe.use_device(0):
+    kern = pahoe.elementwise(
+        "a * x + sin(y)",
+        inputs=("x", "y"),
+        params={"a": "float"},
+        entry="saxpy_sin",
+    )
+    print(kern.summary())
+    kern(x=x, y=y, out=out, a=1.75)
+```
+
+```text
+╭─ Kernel · saxpy_sin ─────────────────────────────╮
+├─ Execution ──────────────────────────────────────┤
+│ threadgroup : (64, 1, 1)                         │
+│ device      : AMD Custom GPU 0405 (RADV VANGOGH) │
+│ spirv       : 1572 B in 230.7 ms                 │
+├─ Buffers ────────────────────────────────────────┤
+│ [0] ro      : x                                  │
+│ [1] ro      : y                                  │
+│ [2] rw      : out                                │
+├─ Push constants ─────────────────────────────────┤
+│ n           : uint32 (auto)                      │
+│ a           : float32                            │
+│ total       : 8 B                                │
+╰──────────────────────────────────────────────────╯
+```
+
+Need stencils, reductions, or explicit indexing (`i`, `tid`, `pc.*`)? Use `pahoe.slang_kernel(...)` with the same reflection and caching.
+
 ## Drop into SciPy
 
 SciPy keeps ownership of the optimizer; `pahoehoe` evaluates objectives and gradients on Vulkan.

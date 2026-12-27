@@ -269,8 +269,11 @@ def elementwise(
 ) -> Kernel:
     """Compile a fused pure-Slang elementwise kernel from a single expression.
 
+    Input buffers and push-constant parameters are passed by plain name into a generated
+    ``_expr(...)`` helper so expressions read like plain math (no ``[i]`` or ``pc.``).
+
     Example:
-        >>> k = pahoe.elementwise("pc.a * x[i] + sin(y[i])", inputs=("x", "y"), params={"a": "float"})
+        >>> k = pahoe.elementwise("a * x + sin(y)", inputs=("x", "y"), params={"a": "float"})
         >>> k(x=x, y=y, out=out, a=2.5)
     """
     expr_clean = expr.strip().rstrip(";")
@@ -278,14 +281,24 @@ def elementwise(
         raise ValueError("elementwise() expression cannot be empty")
 
     bufs: dict[str, Any] = {}
+    input_items: list[tuple[str, str]] = []
     if isinstance(inputs, Mapping):
         for name, dt in inputs.items():
-            bufs[_validate_ident(name, "input buffer")] = ("ro", _slang_scalar_type(dt))
+            ident = _validate_ident(name, "input buffer")
+            slang_t = _slang_scalar_type(dt)
+            bufs[ident] = ("ro", slang_t)
+            input_items.append((ident, slang_t))
     elif isinstance(inputs, str):
-        bufs[_validate_ident(inputs, "input buffer")] = ("ro", _slang_scalar_type(dtype))
+        ident = _validate_ident(inputs, "input buffer")
+        slang_t = _slang_scalar_type(dtype)
+        bufs[ident] = ("ro", slang_t)
+        input_items.append((ident, slang_t))
     else:
+        slang_t = _slang_scalar_type(dtype)
         for name in inputs:
-            bufs[_validate_ident(name, "input buffer")] = ("ro", _slang_scalar_type(dtype))
+            ident = _validate_ident(name, "input buffer")
+            bufs[ident] = ("ro", slang_t)
+            input_items.append((ident, slang_t))
 
     if isinstance(out, tuple):
         if len(out) != 2:
@@ -298,9 +311,24 @@ def elementwise(
 
     if out_name in bufs:
         raise ValueError(f"Output buffer name {out_name!r} collides with an input buffer")
+
+    param_items: list[tuple[str, str]] = []
+    if params:
+        for pname, ptype in params.items():
+            p_ident = _validate_ident(pname, "parameter")
+            if p_ident in bufs or p_ident == out_name:
+                raise ValueError(f"Parameter name {p_ident!r} collides with a buffer name")
+            param_items.append((p_ident, _slang_scalar_type(ptype)))
+
     bufs[out_name] = ("rw", out_type)
 
-    body = f"{out_name}[i] = ({expr_clean});"
+    sig_args = ", ".join(f"{t} {name}" for name, t in input_items + param_items)
+    expr_helper = f"{out_type} _expr({sig_args}) {{\n    return ({expr_clean});\n}}"
+    clean_helpers = textwrap.dedent(helpers).strip() if helpers else ""
+    combined_helpers = f"{clean_helpers}\n\n{expr_helper}" if clean_helpers else expr_helper
+
+    call_args = [f"{name}[i]" for name, _ in input_items] + [f"pc.{pname}" for pname, _ in param_items]
+    body = f"{out_name}[i] = _expr({', '.join(call_args)});"
     return slang_kernel(
         body,
         buffers=bufs,
@@ -308,7 +336,7 @@ def elementwise(
         entry=entry,
         threads=threads,
         auto_guard=True,
-        helpers=helpers,
+        helpers=combined_helpers,
         device=device,
         optimize=optimize,
     )

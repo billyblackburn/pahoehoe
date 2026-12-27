@@ -129,6 +129,10 @@ def test_slang_kernel_auto_guard_false_and_validation():
         pahoe.elementwise("x[i]", inputs=("x",), out="x")
     with pytest.raises(ValueError, match="empty"):
         pahoe.elementwise("   ", inputs=("x",))
+    with pytest.raises(ValueError, match="collides"):
+        pahoe.elementwise("x", inputs=("x",), params={"x": "float"})
+    with pytest.raises(ValueError, match="collides"):
+        pahoe.elementwise("x", inputs=("x",), out="out", params={"out": "float"})
 
 
 @pytest.mark.vulkan
@@ -139,10 +143,15 @@ def test_elementwise_fused_expression():
 
     with pahoe.use_device(0):
         k = pahoe.elementwise(
-            "pc.a * x[i] + sin(y[i])",
+            "a * x + sin(y)",
             inputs=("x", "y"),
             params={"a": "float"},
+            entry="saxpy_sin",
         )
+        assert k.slang_source is not None
+        assert "float _expr(float x, float y, float a)" in k.slang_source
+        assert "out[i] = _expr(x[i], y[i], pc.a);" in k.slang_source
+
         x = pahoe.asarray(x_np)
         y = pahoe.asarray(y_np)
         out = pahoe.zeros(x_np.shape, dtype=np.float32)
@@ -211,7 +220,7 @@ def test_pretty_formatting_and_doctor(capsys, monkeypatch):
         assert initial == pahoe.DeviceStats()
         assert str(initial) == "dispatches=0 | uploads=0 (0 B) | downloads=0 (0 B) | syncs=0"
 
-        k = pahoe.elementwise("x[i] + 1.0f", inputs=("x",))
+        k = pahoe.elementwise("x + 1.0f", inputs=("x",))
         colored = k.summary(color=True)
         plain = k.summary(color=False)
         assert _ANSI_RE.search(colored)
