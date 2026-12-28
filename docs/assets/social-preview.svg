@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="pahoehoe: Vulkan + Slang GPU runtime for Python with one core and four open interfaces">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="pahoehoe: Vulkan + Slang GPU runtime for Python with one core, four open interfaces (Array API, NumPy, Apache Arrow, DLPack), and new surfaces pahoe.Image M0-M3 and NetworkX backend plugin">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1120"/>
@@ -28,10 +28,10 @@
   <!-- Subtle outer frame -->
   <rect x="28" y="28" width="1224" height="584" rx="22" fill="none" stroke="#334155" stroke-width="1.5"/>
 
-  <!-- Subtle connector lines from core card to 2x2 surfaces -->
-  <path d="M 548 418 C 582 418, 578 196, 616 196" fill="none" stroke="#22c55e" stroke-width="2.2" opacity="0.55"/>
-  <path d="M 548 418 C 582 418, 578 394, 616 394" fill="none" stroke="#22c55e" stroke-width="2.2" opacity="0.55"/>
-  <circle cx="548" cy="418" r="4.5" fill="#f97316"/>
+  <!-- Subtle connector lines from core card to surfaces -->
+  <path d="M 548 400 C 582 400, 578 182, 616 182" fill="none" stroke="#22c55e" stroke-width="2.2" opacity="0.55"/>
+  <path d="M 548 400 C 582 400, 578 330, 616 330" fill="none" stroke="#22c55e" stroke-width="2.2" opacity="0.55"/>
+  <circle cx="548" cy="400" r="4.5" fill="#f97316"/>
 
   <!-- Left column -->
   <!-- Eyebrow pills -->
@@ -45,45 +45,56 @@
   <text x="446" y="98" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14.5" font-weight="600" text-anchor="middle" fill="#e2e8f0">Vulkan 1.2+</text>
 
   <!-- Title -->
-  <text x="68" y="210" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="68" font-weight="700" fill="#f8fafc" letter-spacing="-1">pahoehoe</text>
+  <text x="68" y="202" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="66" font-weight="700" fill="#f8fafc" letter-spacing="-1">pahoehoe</text>
 
   <!-- Subtitle -->
-  <text x="68" y="264" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="24" font-weight="500" fill="#e2e8f0">Vulkan + Slang GPU runtime for Python</text>
-  <text x="68" y="300" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="20" fill="#94a3b8">One shared core · Four open interfaces</text>
+  <text x="68" y="254" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="24" font-weight="500" fill="#e2e8f0">Vulkan + Slang GPU runtime for Python</text>
+  <text x="68" y="290" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="20" fill="#94a3b8">One shared core · Four open interfaces + new surfaces</text>
 
   <!-- Core card -->
-  <rect x="68" y="358" width="480" height="120" rx="16" fill="url(#coreGrad)" stroke="#f97316" stroke-width="2"/>
-  <text x="96" y="408" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="23" font-weight="700" fill="#fff7ed">One pahoe.Array · Vulkan + Slang</text>
-  <text x="96" y="446" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14.5" fill="#fed7aa">One GPU buffer · shared everywhere</text>
+  <rect x="68" y="358" width="480" height="124" rx="16" fill="url(#coreGrad)" stroke="#f97316" stroke-width="2"/>
+  <text x="96" y="406" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#fff7ed">One pahoe.Array · pahoe.Image</text>
+  <text x="96" y="446" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14.5" fill="#fed7aa">One Vulkan + Slang core · shared everywhere</text>
 
-  <!-- Right column: 2x2 Conformance Surface Cards -->
+  <!-- Right column: 2x2 Conformance Surface Cards (compact) -->
   <!-- Top-Left: Array API -->
-  <rect x="616" y="106" width="286" height="178" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
-  <text x="642" y="152" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">Array API</text>
-  <text x="642" y="188" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" fill="#94a3b8">Python array standard</text>
-  <rect x="642" y="216" width="154" height="34" rx="17" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
-  <text x="719" y="238" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" font-weight="700" text-anchor="middle" fill="#4ade80">1496 tests pass</text>
+  <rect x="616" y="106" width="286" height="148" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
+  <text x="642" y="146" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#f8fafc">Array API</text>
+  <text x="642" y="176" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#94a3b8">Python array standard</text>
+  <rect x="642" y="196" width="154" height="32" rx="16" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="719" y="217" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#4ade80">1496 tests pass</text>
 
   <!-- Top-Right: NumPy -->
-  <rect x="926" y="106" width="286" height="178" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
-  <text x="952" y="152" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">NumPy</text>
-  <text x="952" y="188" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" fill="#94a3b8">Drop-in NumPy calls</text>
-  <rect x="952" y="216" width="158" height="34" rx="17" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
-  <text x="1031" y="238" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" font-weight="700" text-anchor="middle" fill="#4ade80">Runs on GPU</text>
+  <rect x="926" y="106" width="286" height="148" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
+  <text x="952" y="146" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#f8fafc">NumPy</text>
+  <text x="952" y="176" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#94a3b8">Drop-in NumPy calls</text>
+  <rect x="952" y="196" width="158" height="32" rx="16" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="1031" y="217" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#4ade80">Runs on GPU</text>
 
   <!-- Bottom-Left: Arrow C Data -->
-  <rect x="616" y="308" width="286" height="178" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
-  <text x="642" y="354" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">Apache Arrow</text>
-  <text x="642" y="390" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" fill="#94a3b8">Zero-copy columns</text>
-  <rect x="642" y="418" width="170" height="34" rx="17" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
-  <text x="727" y="440" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#4ade80">Tables + nulls</text>
+  <rect x="616" y="272" width="286" height="148" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
+  <text x="642" y="312" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#f8fafc">Apache Arrow</text>
+  <text x="642" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#94a3b8">Zero-copy columns</text>
+  <rect x="642" y="362" width="166" height="32" rx="16" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="725" y="383" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13" font-weight="700" text-anchor="middle" fill="#4ade80">Tables + nulls</text>
 
   <!-- Bottom-Right: DLPack -->
-  <rect x="926" y="308" width="286" height="178" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
-  <text x="952" y="354" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">DLPack</text>
-  <text x="952" y="390" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14" fill="#94a3b8">Zero-copy tensor sharing</text>
-  <rect x="952" y="418" width="206" height="34" rx="17" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
-  <text x="1055" y="440" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#4ade80">Native GPU sharing</text>
+  <rect x="926" y="272" width="286" height="148" rx="16" fill="#1e293b" stroke="#2dd4bf" stroke-width="1.6"/>
+  <text x="952" y="312" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#f8fafc">DLPack</text>
+  <text x="952" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#94a3b8">Zero-copy tensor sharing</text>
+  <rect x="952" y="362" width="198" height="32" rx="16" fill="#052e16" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="1051" y="383" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13" font-weight="700" text-anchor="middle" fill="#4ade80">Native GPU sharing</text>
+
+  <!-- New surfaces band -->
+  <text x="616" y="444" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="13" font-weight="700" letter-spacing="1.5" fill="#fdba74">NEW SURFACES · SHIPPED</text>
+
+  <rect x="616" y="454" width="286" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
+  <text x="636" y="477" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#fff7ed">pahoe.Image · M0–M3</text>
+  <text x="636" y="496" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="11.5" fill="#fdba74">DMA-BUF · NV12 · kernels · demos</text>
+
+  <rect x="926" y="454" width="286" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
+  <text x="946" y="477" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#fff7ed">NetworkX backend plugin</text>
+  <text x="946" y="496" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="11.5" fill="#fdba74">PageRank · BFS · paths · components</text>
 
   <!-- Footer divider -->
   <line x1="68" y1="524" x2="1212" y2="524" stroke="#334155" stroke-width="1"/>
