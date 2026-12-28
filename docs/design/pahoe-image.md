@@ -1,11 +1,16 @@
-# `pahoe.Image` — scoping the next big surface
+# `pahoe.Image` — external 2D images (M0 shipped; M1–M3 scoped)
 
 [Back to README](../../README.md) · [Ecosystem guide](../../examples/integrations/ecosystem_guide.md) ·
 [DLPack / `vkinterop` contract](../standards/dlpack.md) ·
 [Native runtime](../../csrc/README.md)
 
-**Status:** proposed / scoped, not implemented. This document defines the target surface,
-native/Python architecture, milestones, tests, and open questions for review before coding.
+**Status:** **M0 implemented** (`python/pahoe/image.py`, `csrc/pahoe_runtime.{c,h}`,
+`tests/test_image.py`, C SDK `PahoeImage` API + `examples/c/smoke.c`). External image
+handles (`DMA_BUF` + DRM format modifier / `OPAQUE_FD`, multi-plane NV12), GPU copies
+to/from `pahoe.Buffer`/`pahoe.Array`, capability probing, loud validation, and explicit
+`SYNC_FD`/timeline sync hooks are available now. **M1** (versioned Slang image/sampler ABI),
+**M2** (format-conversion kernels), and **M3** (FFmpeg/GStreamer/Wayland demos) remain scoped
+below.
 
 ## Why a second native surface
 
@@ -48,74 +53,145 @@ kernels consume/produce images without universal host copies.
 - Framework-specific viewers/wrappers; ecosystem packages stay lazy recipe/demo consumers.
 - Image support on platforms without Linux DMA-BUF/OPAQUE_FD (pahoehoe targets Linux only).
 
-## Proposed Python surface (sketch)
+## Python surface (M0 implemented)
 
 ```python
+import numpy as np
 import pahoe
-from pahoe import Image, ExternalImageHandle
 
 with pahoe.Device(0) as dev:
-    # Shareable RGBA8 image + external handle (OPAQUE_FD same-GPU or DMA_BUF).
-    img = dev.create_image(1920, 1080, format="rgba8", shareable=True)
-    handle: ExternalImageHandle = img.export_image(handle_type="dma_buf")
-    # handle.fd / handle.plane_layouts / handle.modifier / handle.device_uuid
+    # Honest capability probe: resolves handle type, tiling, modifier, memory-plane count.
+    caps = dev.image_capabilities(width=1920, height=1080, format="rgba8")
+    if not caps:
+        raise RuntimeError("no external image configuration on this device")
+
+    # Create an external 2D image. tiling="auto" prefers DMA_BUF + DRM modifier, then
+    # linear/optimal external memory (OPAQUE_FD where DMA_BUF is unavailable).
+    img = dev.create_image(1920, 1080, format="rgba8")
+    print(img.tiling, img.handle_type, hex(img.modifier), img.plane_layouts)
+
+    # Export duplicates an owned FD_CLOEXEC handle; consumer owns handle.close().
+    with img.export_image() as handle:          # ExternalImageHandle
+        print(handle.fd, handle.plane_layouts, handle.modifier, handle.device_uuid)
+        imported = dev.import_image(handle)     # runtime duplicates the FD internally
 
     # Import an NV12 DMA-BUF frame from FFmpeg/GStreamer/PipeWire (producer layouts forwarded).
     frame = dev.import_image(
-        fd=dmabuf_fd,
+        dmabuf_fd,
         width=1920,
         height=1080,
         format="nv12",
+        usage="default",
+        tiling="drm_modifier",                  # raw FD import requires explicit tiling
         handle_type="dma_buf",
-        modifier=producer_modifier,
-        plane_layouts=producer_plane_layouts,
-        # sync handled explicitly via ExternalSemaphore / Device.flush_sync
+        drm_modifier=producer_modifier,         # alias: modifier=
+        plane_layouts=producer_plane_layouts,   # list[ImagePlaneLayout]
     )
 
-    # M0 GPU-side conversion/copy helpers (no shader image ABI needed yet):
-    yuv_arrays = frame.to_buffers()            # per-plane pahoe.Array / Buffer views or copies
-    rgba = frame.to_array(dtype=pahoe.uint8)   # GPU NV12→RGBA8 conversion kernel
+    # M0 GPU copies (no shader image ABI needed yet; zero host transfers):
+    y = frame.to_array(plane=0)                 # pahoe.Array
+    uv = frame.to_array(plane=1)
+    frame.from_arrays([y, uv])                  # GPU copy arrays back into image planes
+    y_np = frame.to_numpy(plane=0)              # explicit, counted host download
     frame.close()
 ```
 
-Design constraints:
+### M0 API summary
+
+- `Device.image_capabilities(*, width=64, height=64, format="rgba8", usage=None, tiling="auto",
+  handle_type="auto", drm_modifier=None, modifier=None) -> ImageCapabilities` — returns
+  `supported`, `exportable`, `importable`, and resolved `handle_type`, `tiling`,
+  `drm_modifier`, `plane_count`.
+- `Device.create_image(width, height, *, format="rgba8", usage=None, tiling="auto",
+  handle_type="auto", drm_modifier=None, modifier=None) -> Image` — always backed by an
+  exportable Linux external-memory FD (same-device `opaque_fd` or `dma_buf`).
+- `Device.import_image(handle_or_fd, *, width=None, height=None, format=None, usage=None,
+  tiling=None, handle_type=None, drm_modifier=None, modifier=None, plane_layouts=None)` —
+  imports an `ExternalImageHandle` (metadata inherited, device UUID checked) or a raw FD
+  (caller supplies width/height/format/explicit tiling and, for DRM modifiers, an explicit
+  non-`AUTO` modifier plus producer plane layouts for multi-plane formats; linear/optimal
+  imports derive layouts via `vkinterop`, so exported descriptors roundtrip through
+  `import_image` directly).
+- `Image` attributes: `width`, `height`, `format`, `usage`, `tiling`, `handle_type`,
+  `drm_modifier`/`modifier`, `allocation_size`, `plane_count` (logical planes: 1 or 2 for
+  NV12), `plane_layouts` (memory-plane layouts from `vkinterop`; empty for optimal tiling),
+  `nbytes`, `plane_nbytes(plane=0)`, `summary()`. Methods: `export_image(handle_type="auto")`,
+  GPU copies `to_array(plane=0)`, `from_array(array, plane=0)`, `to_arrays()`,
+  `from_arrays(arrays)`, `to_buffer(plane=0, buffer=None, buffer_offset=0)`,
+  `from_buffer(buffer, plane=0, buffer_offset=0)`, `to_buffers()`, `from_buffers(buffers)`,
+  explicit host helpers `to_numpy(plane=0)` / `from_numpy(array, plane=0)`, and
+  `close()`/context-manager support.
+- `ExternalImageHandle` value object: `fd` (owned `FD_CLOEXEC` or `-1` after `close()`),
+  `width`, `height`, `format`, `usage`, `handle_type`, `tiling`, `drm_modifier`/`modifier`,
+  `allocation_size`, `plane_count` (memory planes; 0 for optimal tiling), `plane_layouts`,
+  `device_uuid` (16 bytes). `ImagePlaneLayout(offset, size, row_pitch)`.
+- Formats: `rgba8`, `rgba8_srgb`, `bgra8` → `(H, W, 4)` `uint8`; `r8` → `(H, W)` `uint8`;
+  `rg8` → `(H, W, 2)` `uint8`; `rgba16f` → `(H, W, 4)` `uint16` raw IEEE-754 half bits (M0
+  exposes raw half storage because `pahoe.Array` has no float16 dtype); `r32f` → `(H, W)`
+  `float32`; `rgba32f` → `(H, W, 4)` `float32`; `nv12` → plane 0 `(H, W)` `uint8` (Y), plane 1
+  `(H/2, W/2, 2)` `uint8` (interleaved UV), even width/height required.
+- Usage names: `"transfer_src"`, `"transfer_dst"`, `"sampled"`, `"storage"`, `"default"`
+  (`transfer_src | transfer_dst`). Tiling: `"auto"`, `"linear"`, `"optimal"`,
+  `"drm_modifier"`. Handle types: `"auto"`, `"dma_buf"`, `"opaque_fd"`.
+
+Design constraints and M0 semantics:
 
 - `Image` is owned by exactly one `Device`, like `Buffer`/`Kernel`; closed handles raise
-  `RuntimeError`; cross-device use raises `ValueError`.
-- Formats use explicit pahoe names (`"rgba8"`, `"rgba8_srgb"`, `"bgra8"`, `"r8"`, `"rg8"`,
-  `"r32f"`, `"rgba16f"`, `"nv12"`, …) mapped to `VkFormat`; unknown formats fail loudly.
-- `ExternalImageHandle` is a plain value object (fd, handle type, allocation size, modifier,
-  plane count/layouts, 16-byte device UUID), analogous to `ExternalBufferHandle`.
-- Exported/imported FDs are duplicated `FD_CLOEXEC`; consumers own their copies; no implicit
-  cross-process sync (caller passes timeline/`SYNC_FD` semaphores via existing
-  `export_semaphore`/`Device.flush_sync`).
-- Layout transitions are owned by the runtime (tracked per image), with an explicit
-  `with image.layout(...)`/command API only if ecosystem interop needs caller-managed states;
-  never silently transition in a way that breaks external producers/consumers.
+  `RuntimeError`; cross-device array/buffer use raises `ValueError`. `Device.close()` closes
+  live images.
+- Unknown formats/usages/tilings/handle types, mismatched shapes/dtypes, odd NV12 dimensions,
+  non-DRM tiling with a non-zero modifier, conflicting `drm_modifier`/`modifier`, and
+  unsupported configurations fail loudly before submission.
+- `ExternalImageHandle` is a plain value object analogous to `ExternalBufferHandle`. Exported
+  and imported FDs are duplicated `FD_CLOEXEC`; the caller always retains ownership of an FD
+  passed to `import_image`. Importing an `ExternalImageHandle` from a different physical
+  device UUID is rejected.
+- No implicit cross-process sync: GPU copies run synchronously on the Device queue after
+  flushing pending work, and producers/consumers hand off with existing
+  `ExternalSemaphore`s (`SYNC_FD` or timeline) via `Device.flush_sync(wait_sem=...,
+  signal_sem=...)` (see `tests/test_image.py::test_external_semaphore_sync_handoff`).
+- Layout transitions are owned by the runtime per logical plane: created images start
+  `UNDEFINED`; imported images start in `GENERAL` so producer contents are never discarded,
+  with a first-use acquire barrier before `TRANSFER`. Copies use `GENERAL` layout, explicit
+  image/buffer memory barriers, and NV12 plane aspects `PLANE_0`/`PLANE_1` with extents
+  `(W, H)` and `(W/2, H/2)`. An explicit caller-managed initial/final layout API is deferred
+  to M1 if ecosystem interop needs it.
 - `Image` is not a DLPack tensor (DLPack has no image/format/plane fields). Interop with
-  array/tensor libraries goes through explicit GPU copy/conversion helpers or buffer views.
+  array/tensor libraries goes through the explicit GPU copy helpers.
+- `to_numpy`/`from_numpy` are the only host-staged image helpers; `Device.stats()` records
+  their upload/download bytes, while `to_array`/`from_array`/`to_buffer`/`from_buffer` and
+  `to_buffers`/`from_buffers` perform zero-host-transfer GPU copies. Non-zero
+  `buffer_offset` values must be a multiple of the plane's texel block size (`4` for
+  `rgba8`, `8` for `rgba16f`, `16` for `rgba32f`, `2` for NV12 UV, …).
 
 ## Native architecture
 
-### Runtime (`csrc/pahoe_runtime.{c,h}`)
+### Runtime (`csrc/pahoe_runtime.{c,h}`) — M0 implemented
 
-- Add `PahoeImage` alongside `PahoeBuffer`/`PahoeKernel`, with C API similar in shape to
-  existing external buffer hooks:
-  - `pahoe_image_create(ctx, width, height, format, usage_flags, handle_type)`
-  - `pahoe_image_destroy(ctx, image)`
-  - `pahoe_image_export(ctx, image, handle_type, PahoeExternalImageDesc *out)`
-  - `pahoe_image_import(ctx, PahoeExternalImageDesc *desc, PahoeImage **out)`
-  - `pahoe_image_caps(ctx, ...)` / `pahoe_image_supports(ctx, desc)`
-  - GPU copy helpers: `pahoe_image_copy_to_buffer` / `from_buffer` / `image_to_image`
-- Wrap vendored `vkinterop` `vkinterop_query_image_support`,
-  `vkinterop_find_drm_modifier`, `vkinterop_query_drm_modifier_planes`,
-  `vkinterop_export_image`, `vkinterop_import_image`; do not duplicate Vulkan
-  external-memory logic in pahoehoe.
-- Device creation must conditionally enable `VK_EXT_image_drm_format_modifier` (and required
-  feature bits) when advertised; capability probing stays dynamic. Reject
-  `VK_IMAGE_CREATE_DISJOINT_BIT` and mismatched plane layouts with actionable errors.
-- Image ownership/barriers/semaphores stay inside the Device's submission ring; image
-  operations integrate with lazy batching / `flush_sync` / `PAHOE_VALIDATION`.
+- `PahoeImage` sits alongside `PahoeBuffer`/`PahoeKernel` with public C structs/enums in
+  `pahoe_runtime.h` (re-exported by `<pahoe/pahoe.h>`):
+  - `PahoeImageFormat` (`RGBA8_UNORM`, `RGBA8_SRGB`, `BGRA8_UNORM`, `R8_UNORM`, `RG8_UNORM`,
+    `RGBA16_SFLOAT`, `R32_SFLOAT`, `RGBA32_SFLOAT`, `NV12`), `PahoeImageTiling`
+    (`AUTO`/`LINEAR`/`OPTIMAL`/`DRM_MODIFIER`), `PAHOE_IMAGE_USAGE_*`,
+    `PahoeImagePlaneLayout`, `PahoeImageDesc`, `PahoeExternalImageDesc`, `PahoeImageCaps`;
+  - `pahoe_image_query_support(ctx, desc, caps)`, `pahoe_image_create(ctx, desc)`,
+    `pahoe_image_destroy(ctx, image)`, `pahoe_image_export(ctx, image, handle_type, out_desc)`,
+    `pahoe_image_import(ctx, desc)`;
+  - GPU copy helpers `pahoe_image_copy_to_buffer` / `pahoe_image_copy_from_buffer` (per logical
+    plane, with buffer byte offsets);
+  - metadata getters: `plane_count`, `plane_nbytes`, `plane_layout`, `allocation_size`,
+    `width`, `height`, `format`, `tiling`, `handle_type`, `usage`, `drm_modifier`.
+- Wraps vendored `vkinterop` `vkinterop_query_image_support`, `vkinterop_find_drm_modifier`,
+  `vkinterop_query_drm_modifier_planes`, `vkinterop_export_image`, `vkinterop_import_image`,
+  `vkinterop_image_destroy`; pahoehoe does not duplicate Vulkan external-memory logic.
+- Device creation conditionally enables `VK_EXT_image_drm_format_modifier` when advertised
+  alongside external memory FD/DMA_BUF extensions; capability probing stays dynamic.
+  `vkinterop` rejects disjoint images and mismatched DRM plane layouts with actionable errors.
+- Copies flush pending/in-flight work, track per-plane layouts, and submit
+  `vkCmdCopyImageToBuffer`/`vkCmdCopyBufferToImage` in `GENERAL` layout with aspect
+  `COLOR`/`PLANE_0`/`PLANE_1` and image/buffer memory barriers; they run synchronously and do
+  not touch host-staging counters. M0 copies are not queued into the lazy dispatch batch yet;
+  shader image bindings and sampler descriptors arrive in M1.
 
 ### Slang kernel ABI (M1, versioned extension)
 
@@ -168,32 +244,37 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 
 | Milestone | Scope | Exit criteria |
 | --- | --- | --- |
-| **M0 — external image handle + GPU copy** | C `PahoeImage` create/import/export wrapping `vkinterop`; Python `pahoe.Image` / `ExternalImageHandle`; `image.to_array()` / `to_buffers()` GPU copies; sync via existing semaphores/`flush_sync`; C SDK headers updated | RADV: RGBA8 + NV12 linear/DRM roundtrips and external FD handoff pass with VVL; Lavapipe probes/skips honestly; `Device.stats()` shows zero host transfers for GPU copies |
+| **M0 — external image handle + GPU copy (implemented)** | C `PahoeImage` create/import/export wrapping `vkinterop`; Python `pahoe.Image` / `ExternalImageHandle`; `to_array()`/`from_array()`/`to_buffers()` GPU copies; sync via existing semaphores/`flush_sync`; C SDK headers + `smoke.c` image roundtrip | RADV + VVL: RGBA8/NV12 linear/optimal/DRM roundtrips, zero-copy cross-device handoff, `SYNC_FD` ping-pong, and zero host-transfer GPU copies pass; Lavapipe + VVL: linear/optimal OPAQUE_FD roundtrips pass and DRM probes skip honestly |
 | **M1 — Slang image ABI** | Versioned kernel descriptor manifest + Slang image/sampler reflection + Python keyword dispatch (`image=`), validation/format gates; C SDK consumer example | A Slang compute kernel reads `Texture2D`/writes `RWTexture2D` or NV12 planes; parity tests + VVL on RADV; existing SSBO-only ABI tests unchanged |
 | **M2 — conversion + format kernels** | GPU RGBA8↔NV12/YUV, common format converts, resize/blit; Python arrays from/to image views/copies; zero-copy external-plane sharing where feasible | NV12→RGBA→NV12 pipeline bit-exact/parity tests; no host roundtrip in graph |
 | **M3 — ecosystem demos** | FFmpeg + GStreamer/PipeWire C/Python demos, Wayland/EGL display example, optional PyAV/OpenCV recipe, ROS 2 recipe; link obs-vkinterop | At least FFmpeg/GStreamer NV12 DMA-BUF demo verified on RADV and one viewer/display path documented; CI/Lavapipe coverage for non-DRM paths |
 
 ## Test & CI strategy
 
-- **Unit/protocol tests:** format table, handle value object/capsule/fd ownership, duplicate
-  fd `FD_CLOEXEC`, closed handle errors, cross-device UUID mismatch rejection, modifier/plane
-  layout validation, disjoint rejection.
-- **RADV/Steam Deck (local):** NV12 + RGBA8 linear and tiled DRM modifier import/export,
-  sync_fd/timeline ping-pong, GPU copy/conversion parity, `vkinterop_test --multi-plane`
-  remains the C reference.
-- **Lavapipe:** dynamic probe; run linear/OPAQUE_FD or `SYNC_FD` paths where available and
-  skip DRM/GBM with clear reasons (as `vkinterop` does).
-- **CI:** keep full four-surface conformance green; add image tests under a new optional
-  adapted suite; never make image tests require a physical DRM node in the default Lavapipe
-  job without skip/probe.
+- **Unit/protocol tests (`tests/test_image.py`):** format table, handle value object/fd
+  ownership, duplicate `FD_CLOEXEC` export, raw-FD import validation, closed-handle errors,
+  cross-device UUID mismatch rejection, modifier/plane layout validation, zero-host-transfer
+  `Device.stats()` assertions, multi-plane NV12 layouts, cross logical-device zero-copy
+  handoff, and `SYNC_FD` producer/consumer ping-pong.
+- **RADV/Steam Deck (local, verified):** RGBA8 + NV12 linear/optimal/DRM roundtrips,
+  multi-plane DRM layout forwarding, GPU copy parity, `SYNC_FD` ping-pong, and VVL clean with
+  `PAHOE_VALIDATION=1`; `vkinterop_test --multi-plane` remains the C reference.
+- **Lavapipe (verified):** dynamic probe; linear/optimal `OPAQUE_FD` roundtrips and `SYNC_FD`
+  handoff run when supported; DRM/DMA_BUF configurations report unsupported and skip honestly.
+- **C SDK:** `tests/test_c_sdk.py` builds/installs the standalone SDK and runs
+  `examples/c/smoke.c`, which now also exercises `pahoe_image_create` / GPU copy / export /
+  import / metadata through `<pahoe/pahoe.h>`.
+- **CI:** keep full four-surface conformance green; image tests probe capabilities so the
+  Lavapipe job never requires a physical DRM node.
 
 ## Risks & open questions
 
 1. **ABI complexity:** adding image/sampler bindings is the biggest design step; prefer a
    versioned create API with a descriptor manifest over silently loosening the SSBO ABI.
-2. **Layout/ownership protocol:** who transitions external images when sharing with
-   FFmpeg/Wayland? Likely expose explicit initial/final layout parameters or a handle state
-   token; avoid hidden barriers that invalidate external ownership.
+2. **Layout/ownership protocol:** M0 keeps imports in `GENERAL` (preserving producer
+   contents) and copes with `TRANSFER` barriers internally. If FFmpeg/Wayland producers need
+   different initial/final states, expose explicit layout parameters or a handle state token
+   in M1 rather than adding hidden transitions.
 3. **Format coverage:** start with `RGBA8`/`RGBA8_SRGB`/`R8`/`RGBA16F` and NV12; defer
    compressed formats/DCC/P010 until needed.
 4. **Multi-plane views:** decide whether planes are exposed as pahoe `Buffer` views only via
@@ -202,10 +283,10 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
    images; provide GPU conversion kernels rather than pretending `Image` is a tensor.
 6. **Platform:** Linux only, matching `vkinterop`; document unsupported Android/Windows.
 
-## Implementation order when green-lit
+## Implementation order
 
-1. Add M0 C runtime wrappers + `pahoe.Image` Python/ctypes surface and tests (no Slang ABI
-   changes yet), plus C SDK header/install updates.
-2. Add M1 descriptor-manifest/image binding extension + Slang reflection/validation and tests.
-3. Add M2 conversion kernels and M3 FFmpeg/GStreamer + viewer demos once the handle and
+1. ~~M0 C runtime wrappers + `pahoe.Image` Python/ctypes surface and tests, plus C SDK
+   header/smoke updates~~ — **done**.
+2. M1 descriptor-manifest/image binding extension + Slang reflection/validation and tests.
+3. M2 conversion kernels and M3 FFmpeg/GStreamer + viewer demos once the handle and
    compute path are stable.

@@ -83,8 +83,12 @@ class ArrowArrayStream(ctypes.Structure):
 # CPython PyCapsule C API bindings
 # ---------------------------------------------------------------------------
 
+# NOTE: `ctypes.pythonapi` caches one function object per symbol, so `pahoe.dlpack`
+# shares this exact `_PyCapsule_New` object. Keep the destructor argtype as `c_void_p`
+# in both modules and pass an explicit pointer cast here, otherwise whichever module
+# imports last silently overwrites the other's argtypes.
 _PyCapsule_New = ctypes.pythonapi.PyCapsule_New
-_PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, _CAPSULE_DESTRUCTOR]
+_PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
 _PyCapsule_New.restype = ctypes.py_object
 
 _PyCapsule_GetPointer = ctypes.pythonapi.PyCapsule_GetPointer
@@ -824,7 +828,9 @@ def export_schema_capsule(field: ArrowField) -> Any:
     _LIVE_SCHEMA_EXPORTS[key] = keepalive
     ptr = ctypes.addressof(c_schema)
     _SCHEMA_CAPSULE_OWNERS[ptr] = c_schema
-    return _PyCapsule_New(ptr, _SCHEMA_CAP_NAME, _schema_capsule_destructor)
+    return _PyCapsule_New(
+        ptr, _SCHEMA_CAP_NAME, ctypes.cast(_schema_capsule_destructor, ctypes.c_void_p)
+    )
 
 
 def export_array_capsules(data: HostArrowData) -> Tuple[Any, Any]:
@@ -837,5 +843,7 @@ def export_array_capsules(data: HostArrowData) -> Tuple[Any, Any]:
     _LIVE_ARRAY_EXPORTS[key] = keepalive
     ptr = ctypes.addressof(c_array)
     _ARRAY_CAPSULE_OWNERS[ptr] = c_array
-    array_cap = _PyCapsule_New(ptr, _ARRAY_CAP_NAME, _array_capsule_destructor)
+    array_cap = _PyCapsule_New(
+        ptr, _ARRAY_CAP_NAME, ctypes.cast(_array_capsule_destructor, ctypes.c_void_p)
+    )
     return schema_cap, array_cap

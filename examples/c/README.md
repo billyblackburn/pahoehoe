@@ -5,7 +5,11 @@
 
 [`smoke.c`](smoke.c) is a minimal consumer of the public `<pahoe/pahoe.h>` C SDK. It compiles a
 Slang scale kernel in-process through `libpahoe_slang.so`, creates two Vulkan buffers, dispatches
-a compute pipeline, flushes, downloads, and verifies the output.
+a compute pipeline, flushes, downloads, and verifies the output. It then exercises the
+`PahoeImage` M0 surface: creates an external 2D `rgba8` image, GPU-copies a buffer into it,
+exports/imports the external image handle, copies it back into a buffer, and verifies pixel and
+metadata parity (`pahoe_image_create`, `pahoe_image_export`, `pahoe_image_import`,
+`pahoe_image_copy_from_buffer`, `pahoe_image_copy_to_buffer`).
 
 ## Build and run
 

@@ -11,7 +11,7 @@ import threading
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence, Tuple
+from typing import Any, Iterable, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -917,6 +917,7 @@ class Device:
         self._kernel_cache: dict[tuple, Kernel] = {}
         self._live_buffers: weakref.WeakSet[Buffer] = weakref.WeakSet()
         self._live_semaphores: weakref.WeakSet[ExternalSemaphore] = weakref.WeakSet()
+        self._live_images: weakref.WeakSet = weakref.WeakSet()
         self._dummy_buf: Optional[Buffer] = None
         self._stats = {
             "dispatches": 0,
@@ -1246,6 +1247,103 @@ class Device:
             self._live_semaphores.add(sem)
         return sem
 
+    def image_capabilities(
+        self,
+        *,
+        width: int = 64,
+        height: int = 64,
+        format: str = "rgba8",
+        usage: Optional[Any] = None,
+        tiling: Any = "auto",
+        handle_type: Any = "auto",
+        drm_modifier: Optional[int] = None,
+        modifier: Optional[int] = None,
+    ) -> Any:
+        """Query whether an external image configuration is exportable/importable on this Device."""
+        from .image import _query_image_capabilities
+
+        return _query_image_capabilities(
+            self,
+            width=width,
+            height=height,
+            format=format,
+            usage=usage,
+            tiling=tiling,
+            handle_type=handle_type,
+            drm_modifier=drm_modifier,
+            modifier=modifier,
+        )
+
+    def create_image(
+        self,
+        width: int,
+        height: int,
+        *,
+        format: str = "rgba8",
+        usage: Optional[Any] = None,
+        tiling: Any = "auto",
+        handle_type: Any = "auto",
+        drm_modifier: Optional[int] = None,
+        modifier: Optional[int] = None,
+    ) -> Any:
+        """Create a 2D external-memory image (vkinterop-backed) owned by this Device.
+
+        ``tiling='auto'`` prefers DMA-BUF + DRM format modifier, then linear/optimal
+        external memory (``opaque_fd`` on devices without DMA-BUF). ``drm_modifier``
+        (alias ``modifier``) overrides modifier selection when ``tiling='drm_modifier'``
+        (``None`` resolves the preferred advertised modifier; 0 means DRM linear).
+        """
+        from .image import _create_image
+
+        return _create_image(
+            self,
+            width,
+            height,
+            format=format,
+            usage=usage,
+            tiling=tiling,
+            handle_type=handle_type,
+            drm_modifier=drm_modifier,
+            modifier=modifier,
+        )
+
+    def import_image(
+        self,
+        handle_or_fd: Any,
+        *,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        format: Optional[str] = None,
+        usage: Optional[Any] = None,
+        tiling: Optional[Any] = None,
+        handle_type: Optional[Any] = None,
+        drm_modifier: Optional[int] = None,
+        modifier: Optional[int] = None,
+        plane_layouts: Optional[Sequence[Any]] = None,
+    ) -> Any:
+        """Import an :class:`pahoe.ExternalImageHandle` or raw Linux FD into a 2D image.
+
+        The caller retains ownership of the FD/handle (the runtime duplicates it with
+        ``FD_CLOEXEC`` internally). Raw FD imports require ``width``, ``height``,
+        ``format``, explicit ``tiling``, and an explicit ``drm_modifier`` (alias
+        ``modifier``) plus producer ``plane_layouts`` for DRM format-modifier images.
+        """
+        from .image import _import_image
+
+        return _import_image(
+            self,
+            handle_or_fd,
+            width=width,
+            height=height,
+            format=format,
+            usage=usage,
+            tiling=tiling,
+            handle_type=handle_type,
+            drm_modifier=drm_modifier,
+            modifier=modifier,
+            plane_layouts=plane_layouts,
+        )
+
     def flush_sync(
         self,
         *,
@@ -1507,6 +1605,9 @@ class Device:
                 if self._dummy_buf is not None:
                     self._dummy_buf.close()
                     self._dummy_buf = None
+                for img in list(self._live_images):
+                    img.close()
+                self._live_images.clear()
                 for buf in list(self._live_buffers):
                     buf.close()
                 self._live_buffers.clear()

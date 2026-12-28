@@ -66,6 +66,22 @@ struct PahoeSemaphore {
     int32_t handle_type;
 };
 
+struct PahoeImage {
+    vkinterop_image_t handle;
+    uint32_t width;
+    uint32_t height;
+    int32_t format;      /* PahoeImageFormat */
+    uint32_t usage;      /* PAHOE_IMAGE_USAGE_* bits */
+    int32_t tiling;      /* PahoeImageTiling */
+    int32_t handle_type; /* PAHOE_EXT_HANDLE_* */
+    int32_t export_fd;   /* owned CLOEXEC fd, or -1 */
+    uint32_t plane_count;        /* logical planes for copy geometry (1 or 2) */
+    uint32_t memory_plane_count; /* vkinterop memory planes (0 for optimal tiling) */
+    PahoeImagePlaneLayout plane_layouts[PAHOE_IMAGE_MAX_PLANES];
+    VkImageLayout plane_layout_state[PAHOE_IMAGE_MAX_PLANES];
+    uint8_t plane_touched[PAHOE_IMAGE_MAX_PLANES];
+};
+
 #define PAHOE_MAX_INFLIGHT 4u
 
 typedef struct PahoeSubmitSlot {
@@ -623,7 +639,7 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         .queueCount = 1,
         .pQueuePriorities = &prio,
     };
-    const char *enabled_exts[4];
+    const char *enabled_exts[8];
     uint32_t ext_count = 0;
     int32_t use_memory_budget = has_device_extension(ctx->phys, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     if (use_memory_budget) {
@@ -634,6 +650,9 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         enabled_exts[ext_count++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         if (has_device_extension(ctx->phys, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
             enabled_exts[ext_count++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
+        }
+        if (has_device_extension(ctx->phys, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME)) {
+            enabled_exts[ext_count++] = VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
         }
     }
     if (has_device_extension(ctx->phys, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
@@ -2004,6 +2023,788 @@ int32_t pahoe_flush_sync(
         return wait_all_inflight(ctx);
     }
     return 0;
+}
+
+
+/* =========================================================================
+ * 2D external-memory images (M0: vkinterop handles + GPU copy to/from buffers)
+ * ========================================================================= */
+
+static int32_t map_image_format(int32_t format, VkFormat *out_vk, uint32_t *out_texel_bytes, int32_t *out_planes) {
+    switch (format) {
+        case PAHOE_IMAGE_FORMAT_RGBA8_UNORM:
+            *out_vk = VK_FORMAT_R8G8B8A8_UNORM; *out_texel_bytes = 4u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_RGBA8_SRGB:
+            *out_vk = VK_FORMAT_R8G8B8A8_SRGB; *out_texel_bytes = 4u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_BGRA8_UNORM:
+            *out_vk = VK_FORMAT_B8G8R8A8_UNORM; *out_texel_bytes = 4u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_R8_UNORM:
+            *out_vk = VK_FORMAT_R8_UNORM; *out_texel_bytes = 1u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_RG8_UNORM:
+            *out_vk = VK_FORMAT_R8G8_UNORM; *out_texel_bytes = 2u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_RGBA16_SFLOAT:
+            *out_vk = VK_FORMAT_R16G16B16A16_SFLOAT; *out_texel_bytes = 8u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_R32_SFLOAT:
+            *out_vk = VK_FORMAT_R32_SFLOAT; *out_texel_bytes = 4u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_RGBA32_SFLOAT:
+            *out_vk = VK_FORMAT_R32G32B32A32_SFLOAT; *out_texel_bytes = 16u; *out_planes = 1; return 0;
+        case PAHOE_IMAGE_FORMAT_NV12:
+            *out_vk = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM; *out_texel_bytes = 0u; *out_planes = 2; return 0;
+        default:
+            return -1;
+    }
+}
+
+static int32_t map_image_usage(uint32_t usage, VkImageUsageFlags *out_vk_usage) {
+    if (usage == 0u) usage = PAHOE_IMAGE_USAGE_DEFAULT;
+    VkImageUsageFlags flags = 0;
+    if (usage & PAHOE_IMAGE_USAGE_TRANSFER_SRC) flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (usage & PAHOE_IMAGE_USAGE_TRANSFER_DST) flags |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (usage & PAHOE_IMAGE_USAGE_SAMPLED) flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (usage & PAHOE_IMAGE_USAGE_STORAGE) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if (flags == 0) return -1;
+    *out_vk_usage = flags;
+    return 0;
+}
+
+static int32_t map_image_tiling_vk(int32_t tiling, VkImageTiling *out_vk) {
+    switch (tiling) {
+        case PAHOE_IMAGE_TILING_LINEAR: *out_vk = VK_IMAGE_TILING_LINEAR; return 0;
+        case PAHOE_IMAGE_TILING_OPTIMAL: *out_vk = VK_IMAGE_TILING_OPTIMAL; return 0;
+        case PAHOE_IMAGE_TILING_DRM_MODIFIER: *out_vk = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT; return 0;
+        default: return -1;
+    }
+}
+
+static int32_t map_image_tiling_code(VkImageTiling tiling) {
+    switch (tiling) {
+        case VK_IMAGE_TILING_LINEAR: return PAHOE_IMAGE_TILING_LINEAR;
+        case VK_IMAGE_TILING_OPTIMAL: return PAHOE_IMAGE_TILING_OPTIMAL;
+        case VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: return PAHOE_IMAGE_TILING_DRM_MODIFIER;
+        default: return PAHOE_IMAGE_TILING_LINEAR;
+    }
+}
+
+static uint32_t image_logical_planes(int32_t format) {
+    return format == PAHOE_IMAGE_FORMAT_NV12 ? 2u : 1u;
+}
+
+static int32_t image_plane_geometry(
+    const PahoeImage *img,
+    uint32_t plane,
+    VkImageAspectFlags *out_aspect,
+    uint32_t *out_width,
+    uint32_t *out_height,
+    uint64_t *out_nbytes
+) {
+    if (!img || !out_aspect || !out_width || !out_height || !out_nbytes) return -1;
+    if (plane >= image_logical_planes(img->format)) return -1;
+    if (img->format == PAHOE_IMAGE_FORMAT_NV12) {
+        if ((img->width & 1u) != 0u || (img->height & 1u) != 0u) return -1;
+        if (plane == 0) {
+            *out_aspect = VK_IMAGE_ASPECT_PLANE_0_BIT;
+            *out_width = img->width;
+            *out_height = img->height;
+            *out_nbytes = (uint64_t)img->width * (uint64_t)img->height;
+        } else {
+            uint32_t pw = img->width / 2u;
+            uint32_t ph = img->height / 2u;
+            *out_aspect = VK_IMAGE_ASPECT_PLANE_1_BIT;
+            *out_width = pw;
+            *out_height = ph;
+            *out_nbytes = (uint64_t)pw * (uint64_t)ph * 2u;
+        }
+        return 0;
+    }
+    VkFormat vkfmt = VK_FORMAT_UNDEFINED;
+    uint32_t texel = 0;
+    int32_t planes = 0;
+    if (plane != 0 || map_image_format(img->format, &vkfmt, &texel, &planes) != 0) return -1;
+    *out_aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    *out_width = img->width;
+    *out_height = img->height;
+    *out_nbytes = (uint64_t)img->width * (uint64_t)img->height * (uint64_t)texel;
+    return 0;
+}
+
+static int32_t query_image_candidate(
+    const PahoeContext *ctx,
+    const PahoeImageDesc *desc,
+    VkFormat vk_format,
+    VkImageUsageFlags vk_usage,
+    int32_t handle_type,
+    int32_t tiling,
+    uint64_t modifier,
+    VkExternalMemoryFeatureFlags required,
+    vkinterop_image_info_t *out_info,
+    PahoeImageCaps *out_caps,
+    char *last_err,
+    size_t last_err_size
+) {
+    VkImageTiling vk_tiling = VK_IMAGE_TILING_LINEAR;
+    if (map_image_tiling_vk(tiling, &vk_tiling) != 0) {
+        if (last_err && last_err_size) snprintf(last_err, last_err_size, "invalid tiling code %d", tiling);
+        return -1;
+    }
+    uint64_t vk_modifier = 0;
+    uint32_t planes = image_logical_planes(desc->format);
+    if (tiling == PAHOE_IMAGE_TILING_DRM_MODIFIER) {
+        if (modifier == VKINTEROP_DRM_MODIFIER_AUTO || modifier == PAHOE_IMAGE_DRM_MODIFIER_AUTO) {
+            VkExternalMemoryFeatureFlags need = required ? required
+                : (VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+            uint64_t found = 0;
+            VkResult fr = vkinterop_find_drm_modifier(
+                ctx->vkinterop, vk_format, vk_usage, (vkinterop_handle_type_t)handle_type,
+                need, VK_FALSE, &found
+            );
+            if (fr != VK_SUCCESS) {
+                if (last_err && last_err_size) {
+                    snprintf(last_err, last_err_size, "%s", vkinterop_last_error());
+                }
+                return -1;
+            }
+            modifier = found;
+        }
+        vk_modifier = modifier;
+        uint32_t mod_planes = 0;
+        if (vkinterop_query_drm_modifier_planes(ctx->vkinterop, vk_format, vk_modifier, &mod_planes) == VK_SUCCESS) {
+            planes = mod_planes;
+        }
+    } else if (modifier != 0u) {
+        if (last_err && last_err_size) {
+            snprintf(last_err, last_err_size, "drm_modifier must be 0 unless tiling is DRM_MODIFIER");
+        }
+        return -1;
+    }
+
+    vkinterop_image_info_t info = {
+        .width = desc->width,
+        .height = desc->height,
+        .format = vk_format,
+        .usage = vk_usage,
+        .tiling = vk_tiling,
+        .drm_modifier = vk_modifier,
+        .handle_type = (vkinterop_handle_type_t)handle_type,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
+        .flags = 0,
+        .plane_count = 0,
+    };
+    VkExternalMemoryFeatureFlags feats = 0;
+    VkResult rc = vkinterop_query_image_support(ctx->vkinterop, &info, &feats);
+    if (rc != VK_SUCCESS || feats == 0u) {
+        if (last_err && last_err_size) {
+            snprintf(last_err, last_err_size, "%s", vkinterop_last_error());
+        }
+        return -1;
+    }
+    if ((feats & required) != required) {
+        if (last_err && last_err_size) {
+            snprintf(last_err, last_err_size,
+                     "image config format=%d tiling=%d handle=%d supports features=0x%x but required=0x%x",
+                     desc->format, tiling, handle_type, (unsigned)feats, (unsigned)required);
+        }
+        return -1;
+    }
+    if (out_info) *out_info = info;
+    if (out_caps) {
+        memset(out_caps, 0, sizeof(*out_caps));
+        out_caps->supported = 1;
+        out_caps->exportable = (feats & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ? 1 : 0;
+        out_caps->importable = (feats & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ? 1 : 0;
+        out_caps->handle_type = handle_type;
+        out_caps->tiling = tiling;
+        out_caps->drm_modifier = vk_modifier;
+        out_caps->plane_count = planes;
+    }
+    return 0;
+}
+
+static int32_t select_image_config(
+    const PahoeContext *ctx,
+    const PahoeImageDesc *desc,
+    VkExternalMemoryFeatureFlags required,
+    vkinterop_image_info_t *out_info,
+    PahoeImageCaps *out_caps
+) {
+    if (!ctx || !desc || !out_info || !out_caps) {
+        set_error("NULL argument to image configuration resolver");
+        return -1;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    memset(out_caps, 0, sizeof(*out_caps));
+    if (!ctx->vkinterop || !ctx->ext_caps.has_vkinterop || !ctx->ext_caps.external_memory_fd) {
+        set_error("external Vulkan images require VK_KHR_external_memory_fd / vkinterop");
+        return -2;
+    }
+    if (desc->width == 0u || desc->height == 0u) {
+        set_error("image width and height must be > 0");
+        return -1;
+    }
+    VkFormat vk_format = VK_FORMAT_UNDEFINED;
+    uint32_t texel_bytes = 0;
+    int32_t format_planes = 0;
+    if (map_image_format(desc->format, &vk_format, &texel_bytes, &format_planes) != 0) {
+        set_error("unsupported PahoeImageFormat %d", desc->format);
+        return -1;
+    }
+    (void)texel_bytes;
+    if (desc->format == PAHOE_IMAGE_FORMAT_NV12 && ((desc->width & 1u) != 0u || (desc->height & 1u) != 0u)) {
+        set_error("NV12 image width and height must be even (got %ux%u)", desc->width, desc->height);
+        return -1;
+    }
+    VkImageUsageFlags vk_usage = 0;
+    if (map_image_usage(desc->usage, &vk_usage) != 0) {
+        set_error("invalid image usage bits 0x%x", desc->usage);
+        return -1;
+    }
+    if (desc->tiling != PAHOE_IMAGE_TILING_AUTO &&
+        desc->tiling != PAHOE_IMAGE_TILING_LINEAR &&
+        desc->tiling != PAHOE_IMAGE_TILING_OPTIMAL &&
+        desc->tiling != PAHOE_IMAGE_TILING_DRM_MODIFIER) {
+        set_error("invalid image tiling %d", desc->tiling);
+        return -1;
+    }
+    if (desc->handle_type >= 0 &&
+        desc->handle_type != PAHOE_EXT_HANDLE_DMA_BUF &&
+        desc->handle_type != PAHOE_EXT_HANDLE_OPAQUE_FD) {
+        set_error("invalid image handle type %d (expected 0=dma_buf, 1=opaque_fd, or -1=auto)", desc->handle_type);
+        return -1;
+    }
+    if (desc->tiling != PAHOE_IMAGE_TILING_DRM_MODIFIER && desc->drm_modifier != 0u) {
+        set_error("drm_modifier must be 0 unless tiling is DRM_MODIFIER (got tiling=%d modifier=0x%llx)",
+                  desc->tiling, (unsigned long long)desc->drm_modifier);
+        return -1;
+    }
+
+    int32_t handles[2];
+    int nhandles = 0;
+    if (desc->handle_type >= 0) {
+        handles[nhandles++] = desc->handle_type;
+    } else {
+        if (ctx->ext_caps.external_memory_dma_buf) handles[nhandles++] = PAHOE_EXT_HANDLE_DMA_BUF;
+        handles[nhandles++] = PAHOE_EXT_HANDLE_OPAQUE_FD;
+    }
+
+    char last_err[256] = "";
+    for (int hi = 0; hi < nhandles; ++hi) {
+        int32_t ht = handles[hi];
+        if (desc->tiling == PAHOE_IMAGE_TILING_AUTO) {
+            if (ht == PAHOE_EXT_HANDLE_DMA_BUF && ctx->ext_caps.image_drm_format_modifier) {
+                if (query_image_candidate(ctx, desc, vk_format, vk_usage, ht,
+                                          PAHOE_IMAGE_TILING_DRM_MODIFIER, PAHOE_IMAGE_DRM_MODIFIER_AUTO,
+                                          required, out_info, out_caps, last_err, sizeof(last_err)) == 0) {
+                    return 0;
+                }
+            }
+            if (query_image_candidate(ctx, desc, vk_format, vk_usage, ht,
+                                      PAHOE_IMAGE_TILING_LINEAR, 0u,
+                                      required, out_info, out_caps, last_err, sizeof(last_err)) == 0) {
+                return 0;
+            }
+            if (query_image_candidate(ctx, desc, vk_format, vk_usage, ht,
+                                      PAHOE_IMAGE_TILING_OPTIMAL, 0u,
+                                      required, out_info, out_caps, last_err, sizeof(last_err)) == 0) {
+                return 0;
+            }
+        } else {
+            uint64_t modifier = desc->tiling == PAHOE_IMAGE_TILING_DRM_MODIFIER
+                ? (desc->drm_modifier == 0u ? 0u : desc->drm_modifier)
+                : 0u;
+            if (query_image_candidate(ctx, desc, vk_format, vk_usage, ht, desc->tiling, modifier,
+                                      required, out_info, out_caps, last_err, sizeof(last_err)) == 0) {
+                return 0;
+            }
+        }
+    }
+    set_error("no supported external image configuration for format=%d %ux%u: %s",
+              desc->format, desc->width, desc->height, last_err[0] ? last_err : "no candidate matched");
+    return -3;
+}
+
+int32_t pahoe_image_query_support(const PahoeContext *ctx, const PahoeImageDesc *desc, PahoeImageCaps *out_caps) {
+    if (!ctx || !desc || !out_caps) {
+        set_error("NULL argument to pahoe_image_query_support");
+        return -1;
+    }
+    vkinterop_image_info_t info;
+    VkExternalMemoryFeatureFlags required =
+        VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
+    int32_t rc = select_image_config(ctx, desc, required, &info, out_caps);
+    if (rc != 0) {
+        memset(out_caps, 0, sizeof(*out_caps));
+        return rc;
+    }
+    return 0;
+}
+
+PahoeImage *pahoe_image_create(PahoeContext *ctx, const PahoeImageDesc *desc) {
+    if (!ctx || !desc) {
+        set_error("NULL argument to pahoe_image_create");
+        return NULL;
+    }
+    vkinterop_image_info_t info;
+    PahoeImageCaps caps;
+    if (select_image_config(ctx, desc, VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT, &info, &caps) != 0) {
+        return NULL;
+    }
+    vkinterop_image_t vkimg = {0};
+    int fd = -1;
+    VkResult rc = vkinterop_export_image(ctx->vkinterop, &info, &vkimg, &fd);
+    if (rc != VK_SUCCESS) {
+        set_error("vkinterop_export_image failed (%d): %s", (int)rc, vkinterop_last_error());
+        return NULL;
+    }
+    PahoeImage *img = (PahoeImage *)calloc(1, sizeof(PahoeImage));
+    if (!img) {
+        if (fd >= 0) close(fd);
+        vkinterop_image_destroy(ctx->vkinterop, &vkimg);
+        set_error("out of host memory");
+        return NULL;
+    }
+    img->handle = vkimg;
+    img->width = desc->width;
+    img->height = desc->height;
+    img->format = desc->format;
+    img->usage = desc->usage == 0u ? PAHOE_IMAGE_USAGE_DEFAULT : desc->usage;
+    img->tiling = caps.tiling;
+    img->handle_type = caps.handle_type;
+    img->export_fd = fd;
+    img->plane_count = image_logical_planes(desc->format);
+    for (uint32_t i = 0; i < PAHOE_IMAGE_MAX_PLANES; ++i) {
+        img->plane_layout_state[i] = VK_IMAGE_LAYOUT_UNDEFINED;
+        img->plane_layouts[i].offset = 0u;
+        img->plane_layouts[i].size = 0u;
+        img->plane_layouts[i].row_pitch = 0u;
+    }
+    uint32_t nvkplanes = vkimg.plane_count <= PAHOE_IMAGE_MAX_PLANES ? vkimg.plane_count : 0u;
+    img->memory_plane_count = nvkplanes;
+    for (uint32_t i = 0; i < nvkplanes; ++i) {
+        img->plane_layouts[i].offset = vkimg.plane_layouts[i].offset;
+        img->plane_layouts[i].size = vkimg.plane_layouts[i].size;
+        img->plane_layouts[i].row_pitch = vkimg.plane_layouts[i].row_pitch;
+    }
+    return img;
+}
+
+void pahoe_image_destroy(PahoeContext *ctx, PahoeImage *image) {
+    if (!ctx || !image) return;
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
+        pahoe_flush(ctx);
+    }
+    if (ctx->vkinterop) {
+        vkinterop_image_destroy(ctx->vkinterop, &image->handle);
+    }
+    if (image->export_fd >= 0) close(image->export_fd);
+    free(image);
+}
+
+int32_t pahoe_image_export(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    int32_t handle_type,
+    PahoeExternalImageDesc *out_desc
+) {
+    if (!ctx || !image || !out_desc) {
+        set_error("NULL argument to pahoe_image_export");
+        return -1;
+    }
+    memset(out_desc, 0, sizeof(*out_desc));
+    out_desc->fd = -1;
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
+        int32_t frc = pahoe_flush(ctx);
+        if (frc != 0) return frc;
+    }
+    if (handle_type < 0) handle_type = image->handle_type;
+    if (handle_type != image->handle_type) {
+        set_error("image was created/imported with handle type %d; cannot export as %d",
+                  image->handle_type, handle_type);
+        return -1;
+    }
+    if (image->export_fd < 0) {
+        set_error("image has no retained exportable fd");
+        return -2;
+    }
+    int dup_fd = fcntl(image->export_fd, F_DUPFD_CLOEXEC, 0);
+    if (dup_fd < 0) {
+        set_error("fcntl(F_DUPFD_CLOEXEC) failed: %s", strerror(errno));
+        return -3;
+    }
+    out_desc->fd = dup_fd;
+    out_desc->handle_type = image->handle_type;
+    out_desc->format = image->format;
+    out_desc->tiling = image->tiling;
+    out_desc->width = image->width;
+    out_desc->height = image->height;
+    out_desc->usage = image->usage;
+    out_desc->plane_count = image->memory_plane_count;
+    out_desc->drm_modifier = image->handle.drm_modifier;
+    out_desc->allocation_size = image->handle.allocation_size;
+    for (uint32_t i = 0; i < PAHOE_IMAGE_MAX_PLANES; ++i) {
+        out_desc->plane_layouts[i] = image->plane_layouts[i];
+    }
+    memcpy(out_desc->device_uuid, ctx->device_uuid, sizeof(ctx->device_uuid));
+    return 0;
+}
+
+PahoeImage *pahoe_image_import(PahoeContext *ctx, const PahoeExternalImageDesc *desc) {
+    if (!ctx || !desc) {
+        set_error("NULL argument to pahoe_image_import");
+        return NULL;
+    }
+    if (desc->fd < 0) {
+        set_error("image import fd must be non-negative (got %d)", desc->fd);
+        return NULL;
+    }
+    if (!ctx->vkinterop || !ctx->ext_caps.has_vkinterop || !ctx->ext_caps.external_memory_fd) {
+        set_error("external Vulkan image import requires VK_KHR_external_memory_fd / vkinterop");
+        return NULL;
+    }
+    if (desc->width == 0u || desc->height == 0u) {
+        set_error("image width and height must be > 0");
+        return NULL;
+    }
+    VkFormat vk_format = VK_FORMAT_UNDEFINED;
+    uint32_t texel_bytes = 0;
+    int32_t format_planes = 0;
+    if (map_image_format(desc->format, &vk_format, &texel_bytes, &format_planes) != 0) {
+        set_error("unsupported PahoeImageFormat %d", desc->format);
+        return NULL;
+    }
+    (void)texel_bytes;
+    if (desc->format == PAHOE_IMAGE_FORMAT_NV12 && ((desc->width & 1u) != 0u || (desc->height & 1u) != 0u)) {
+        set_error("NV12 image width and height must be even (got %ux%u)", desc->width, desc->height);
+        return NULL;
+    }
+    VkImageUsageFlags vk_usage = 0;
+    if (map_image_usage(desc->usage, &vk_usage) != 0) {
+        set_error("invalid image usage bits 0x%x", desc->usage);
+        return NULL;
+    }
+    int32_t tiling = desc->tiling;
+    if (tiling == PAHOE_IMAGE_TILING_AUTO || tiling < 0 || tiling > PAHOE_IMAGE_TILING_DRM_MODIFIER) {
+        set_error("image import requires explicit tiling (linear, optimal, or drm_modifier)");
+        return NULL;
+    }
+    VkImageTiling vk_tiling = VK_IMAGE_TILING_LINEAR;
+    if (map_image_tiling_vk(tiling, &vk_tiling) != 0) {
+        set_error("invalid image tiling %d", tiling);
+        return NULL;
+    }
+    int32_t handle_type = desc->handle_type;
+    if (handle_type < 0) {
+        if (ctx->ext_caps.external_memory_dma_buf) {
+            handle_type = PAHOE_EXT_HANDLE_DMA_BUF;
+        } else {
+            handle_type = PAHOE_EXT_HANDLE_OPAQUE_FD;
+        }
+    }
+    if (handle_type != PAHOE_EXT_HANDLE_DMA_BUF && handle_type != PAHOE_EXT_HANDLE_OPAQUE_FD) {
+        set_error("invalid image handle type %d", handle_type);
+        return NULL;
+    }
+    if (tiling == PAHOE_IMAGE_TILING_DRM_MODIFIER && desc->drm_modifier == PAHOE_IMAGE_DRM_MODIFIER_AUTO) {
+        set_error("image import requires an explicit DRM modifier (not AUTO)");
+        return NULL;
+    }
+    if (tiling != PAHOE_IMAGE_TILING_DRM_MODIFIER && desc->drm_modifier != 0u) {
+        set_error("drm_modifier must be 0 unless tiling is DRM_MODIFIER");
+        return NULL;
+    }
+    if (desc->plane_count > PAHOE_IMAGE_MAX_PLANES) {
+        set_error("plane_count %u exceeds max %u", desc->plane_count, PAHOE_IMAGE_MAX_PLANES);
+        return NULL;
+    }
+    /* vkinterop derives linear/optimal subresource layouts itself and rejects explicit
+     * plane layouts for those tilings. Export descriptors carry memory-plane layouts for
+     * linear images too, so only forward them for DRM format-modifier imports. */
+    uint32_t import_plane_count =
+        vk_tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ? desc->plane_count : 0u;
+    vkinterop_image_info_t info = {
+        .width = desc->width,
+        .height = desc->height,
+        .format = vk_format,
+        .usage = vk_usage,
+        .tiling = vk_tiling,
+        .drm_modifier = desc->drm_modifier,
+        .handle_type = (vkinterop_handle_type_t)handle_type,
+        .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
+        .flags = 0,
+        .plane_count = import_plane_count,
+    };
+    for (uint32_t i = 0; i < import_plane_count && i < PAHOE_IMAGE_MAX_PLANES; ++i) {
+        info.plane_layouts[i].offset = (VkDeviceSize)desc->plane_layouts[i].offset;
+        info.plane_layouts[i].size = (VkDeviceSize)desc->plane_layouts[i].size;
+        info.plane_layouts[i].row_pitch = (VkDeviceSize)desc->plane_layouts[i].row_pitch;
+    }
+    vkinterop_image_t vkimg = {0};
+    VkResult rc = vkinterop_import_image(ctx->vkinterop, &info, desc->fd, &vkimg);
+    if (rc != VK_SUCCESS) {
+        set_error("vkinterop_import_image failed (%d): %s", (int)rc, vkinterop_last_error());
+        return NULL;
+    }
+    PahoeImage *img = (PahoeImage *)calloc(1, sizeof(PahoeImage));
+    if (!img) {
+        vkinterop_image_destroy(ctx->vkinterop, &vkimg);
+        set_error("out of host memory");
+        return NULL;
+    }
+    img->handle = vkimg;
+    img->width = desc->width;
+    img->height = desc->height;
+    img->format = desc->format;
+    img->usage = desc->usage == 0u ? PAHOE_IMAGE_USAGE_DEFAULT : desc->usage;
+    img->tiling = tiling;
+    img->handle_type = handle_type;
+    img->plane_count = image_logical_planes(desc->format);
+    img->export_fd = fcntl(desc->fd, F_DUPFD_CLOEXEC, 0);
+    for (uint32_t i = 0; i < PAHOE_IMAGE_MAX_PLANES; ++i) {
+        /* Imported memory may already hold producer data: treat the initial layout as
+         * GENERAL (preserve contents) and only acquire it on first use, never as UNDEFINED. */
+        img->plane_layout_state[i] = VK_IMAGE_LAYOUT_GENERAL;
+        img->plane_layouts[i].offset = 0u;
+        img->plane_layouts[i].size = 0u;
+        img->plane_layouts[i].row_pitch = 0u;
+    }
+    uint32_t nvkplanes = vkimg.plane_count <= PAHOE_IMAGE_MAX_PLANES ? vkimg.plane_count : 0u;
+    img->memory_plane_count = nvkplanes;
+    for (uint32_t i = 0; i < nvkplanes; ++i) {
+        img->plane_layouts[i].offset = vkimg.plane_layouts[i].offset;
+        img->plane_layouts[i].size = vkimg.plane_layouts[i].size;
+        img->plane_layouts[i].row_pitch = vkimg.plane_layouts[i].row_pitch;
+    }
+    return img;
+}
+
+int32_t pahoe_image_plane_count(const PahoeImage *image) {
+    return image ? (int32_t)image->plane_count : 0;
+}
+
+uint64_t pahoe_image_plane_nbytes(const PahoeImage *image, uint32_t plane) {
+    VkImageAspectFlags aspect = 0;
+    uint32_t w = 0, h = 0;
+    uint64_t nbytes = 0;
+    if (image_plane_geometry(image, plane, &aspect, &w, &h, &nbytes) != 0) return 0u;
+    return nbytes;
+}
+
+int32_t pahoe_image_plane_layout(const PahoeImage *image, uint32_t plane, PahoeImagePlaneLayout *out_layout) {
+    if (!image || !out_layout || plane >= image->memory_plane_count || plane >= PAHOE_IMAGE_MAX_PLANES) {
+        return -1;
+    }
+    *out_layout = image->plane_layouts[plane];
+    return 0;
+}
+
+uint64_t pahoe_image_allocation_size(const PahoeImage *image) {
+    return image ? (uint64_t)image->handle.allocation_size : 0u;
+}
+
+int32_t pahoe_image_width(const PahoeImage *image) { return image ? (int32_t)image->width : -1; }
+int32_t pahoe_image_height(const PahoeImage *image) { return image ? (int32_t)image->height : -1; }
+int32_t pahoe_image_format(const PahoeImage *image) { return image ? image->format : -1; }
+int32_t pahoe_image_tiling(const PahoeImage *image) { return image ? image->tiling : -1; }
+int32_t pahoe_image_handle_type(const PahoeImage *image) { return image ? image->handle_type : -1; }
+uint32_t pahoe_image_usage(const PahoeImage *image) { return image ? image->usage : 0u; }
+uint64_t pahoe_image_drm_modifier(const PahoeImage *image) { return image ? (uint64_t)image->handle.drm_modifier : 0u; }
+
+static uint32_t image_plane_block_bytes(const PahoeImage *image, uint32_t plane) {
+    if (!image) return 1u;
+    if (image->format == PAHOE_IMAGE_FORMAT_NV12) {
+        return plane == 0u ? 1u : 2u;
+    }
+    VkFormat vkfmt = VK_FORMAT_UNDEFINED;
+    uint32_t texel = 1u;
+    int32_t fmt_planes = 0;
+    if (map_image_format(image->format, &vkfmt, &texel, &fmt_planes) != 0 || texel == 0u) {
+        return 1u;
+    }
+    return texel;
+}
+
+static int32_t image_copy_impl(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    PahoeBuffer *buffer,
+    uint64_t buffer_offset,
+    int32_t to_buffer
+) {
+    if (!ctx || !image || !buffer) {
+        set_error("NULL argument to image copy");
+        return -1;
+    }
+    if (!buffer->buffer) {
+        set_error("image copy buffer is destroyed");
+        return -1;
+    }
+    VkImageAspectFlags aspect = 0;
+    uint32_t pw = 0, ph = 0;
+    uint64_t nbytes = 0;
+    if (image_plane_geometry(image, plane, &aspect, &pw, &ph, &nbytes) != 0) {
+        set_error("invalid plane %u for image format %d (%ux%u)", plane, image->format, image->width, image->height);
+        return -1;
+    }
+    if ((to_buffer && (image->usage & PAHOE_IMAGE_USAGE_TRANSFER_SRC) == 0u) ||
+        (!to_buffer && (image->usage & PAHOE_IMAGE_USAGE_TRANSFER_DST) == 0u)) {
+        set_error("image missing %s usage for copy", to_buffer ? "transfer_src" : "transfer_dst");
+        return -1;
+    }
+    uint32_t block_bytes = image_plane_block_bytes(image, plane);
+    if ((buffer_offset % (uint64_t)block_bytes) != 0u) {
+        set_error("buffer_offset %llu must be a multiple of %u bytes for plane %u of format %d",
+                  (unsigned long long)buffer_offset, block_bytes, plane, image->format);
+        return -3;
+    }
+    if (buffer_offset > UINT64_MAX - nbytes || buffer->size < buffer_offset + nbytes) {
+        set_error("buffer too small for image plane: need %llu bytes at offset %llu, buffer has %llu",
+                  (unsigned long long)nbytes, (unsigned long long)buffer_offset,
+                  (unsigned long long)buffer->size);
+        return -2;
+    }
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
+        int32_t frc = pahoe_flush(ctx);
+        if (frc != 0) return frc;
+    }
+    PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
+    if (slot->in_flight) {
+        int32_t wrc = wait_slot(ctx, ctx->cur_slot);
+        if (wrc != 0) return wrc;
+    }
+    vkResetCommandBuffer(slot->cmd_buf, 0);
+    VkCommandBufferBeginInfo cbbi = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    VkResult rc = vkBeginCommandBuffer(slot->cmd_buf, &cbbi);
+    if (rc != VK_SUCCESS) {
+        set_error("image copy vkBeginCommandBuffer failed (VkResult=%d)", (int)rc);
+        return -3;
+    }
+    VkImageLayout old_layout = image->plane_layout_state[plane];
+    VkPipelineStageFlags src_stage;
+    VkAccessFlags src_access;
+    if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+        src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        src_access = 0u;
+    } else if (!image->plane_touched[plane]) {
+        /* First use of imported memory: acquire producer writes without discarding contents. */
+        src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        src_access = VK_ACCESS_MEMORY_WRITE_BIT;
+    } else {
+        src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        src_access = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+    VkImageMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = src_access,
+        .dstAccessMask = to_buffer ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = old_layout,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image->handle.image,
+        .subresourceRange = {
+            .aspectMask = aspect,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+    vkCmdPipelineBarrier(slot->cmd_buf, src_stage, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, NULL, 0, NULL, 1, &barrier);
+    if (!to_buffer) {
+        VkMemoryBarrier host_barrier = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        };
+        vkCmdPipelineBarrier(slot->cmd_buf, VK_PIPELINE_STAGE_HOST_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &host_barrier, 0, NULL, 0, NULL);
+    }
+    VkBufferMemoryBarrier buf_barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = to_buffer ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_TRANSFER_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = buffer->buffer,
+        .offset = 0u,
+        .size = VK_WHOLE_SIZE,
+    };
+    vkCmdPipelineBarrier(slot->cmd_buf, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &buf_barrier, 0, NULL);
+    VkBufferImageCopy region = {
+        .bufferOffset = (VkDeviceSize)buffer_offset,
+        .bufferRowLength = 0,
+        .bufferImageHeight = 0,
+        .imageSubresource = {
+            .aspectMask = aspect,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {pw, ph, 1},
+    };
+    if (to_buffer) {
+        vkCmdCopyImageToBuffer(slot->cmd_buf, image->handle.image, VK_IMAGE_LAYOUT_GENERAL,
+                               buffer->buffer, 1, &region);
+        VkMemoryBarrier host_barrier = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        vkCmdPipelineBarrier(slot->cmd_buf, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host_barrier, 0, NULL, 0, NULL);
+    } else {
+        vkCmdCopyBufferToImage(slot->cmd_buf, buffer->buffer, image->handle.image,
+                               VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+    }
+    rc = vkEndCommandBuffer(slot->cmd_buf);
+    if (rc != VK_SUCCESS) {
+        set_error("image copy vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
+        return -4;
+    }
+    vkResetFences(ctx->device, 1, &slot->fence);
+    VkSubmitInfo si = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &slot->cmd_buf,
+    };
+    rc = vkQueueSubmit(ctx->queue, 1, &si, slot->fence);
+    if (rc != VK_SUCCESS) {
+        set_error("image copy vkQueueSubmit failed (VkResult=%d)", (int)rc);
+        return -5;
+    }
+    rc = vkWaitForFences(ctx->device, 1, &slot->fence, VK_TRUE, UINT64_MAX);
+    if (rc != VK_SUCCESS) {
+        set_error("image copy vkWaitForFences failed (VkResult=%d)", (int)rc);
+        return -6;
+    }
+    image->plane_layout_state[plane] = VK_IMAGE_LAYOUT_GENERAL;
+    image->plane_touched[plane] = 1u;
+    return 0;
+}
+
+int32_t pahoe_image_copy_to_buffer(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    PahoeBuffer *buffer,
+    uint64_t buffer_offset
+) {
+    return image_copy_impl(ctx, image, plane, buffer, buffer_offset, 1);
+}
+
+int32_t pahoe_image_copy_from_buffer(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    const PahoeBuffer *buffer,
+    uint64_t buffer_offset
+) {
+    return image_copy_impl(ctx, image, plane, (PahoeBuffer *)buffer, buffer_offset, 0);
 }
 
 static void dlpack_manager_free(PahoeDLPackManager *mgr) {

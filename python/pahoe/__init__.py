@@ -51,6 +51,7 @@ _LAZY_SUBMODULES = frozenset(
         "features",
         "fft",
         "gguf",
+        "image",
         "linalg",
         "magic",
         "mcmc",
@@ -102,6 +103,11 @@ _LAZY_SYMBOLS = {
     "scipy_objective": ("scipy_bridge", "scipy_objective"),
     "scipy_residuals": ("scipy_bridge", "scipy_residuals"),
     "solve_ivp_slang": ("scipy_bridge", "solve_ivp_slang"),
+    # 2D external-memory image surface (M0)
+    "Image": ("image", "Image"),
+    "ExternalImageHandle": ("image", "ExternalImageHandle"),
+    "ImageCapabilities": ("image", "ImageCapabilities"),
+    "ImagePlaneLayout": ("image", "ImagePlaneLayout"),
     # Optional PyTorch/Slang autograd bridge (torch imported lazily when invoked)
     "torch_slang_op": ("torch_bridge", "torch_slang_op"),
     # Photonics inverse-design helper (custom Slang FDTD + bwd_diff kernels)
@@ -164,6 +170,7 @@ __all__ = [
     "features",
     "fft",
     "gguf",
+    "image",
     "linalg",
     "mcmc",
     "mini_llama",
@@ -225,6 +232,10 @@ __all__ = [
     "photonic_fdtd",
     # Core Array creation
     "Array",
+    "Image",
+    "ExternalImageHandle",
+    "ImageCapabilities",
+    "ImagePlaneLayout",
     "arange",
     "asarray",
     "from_dlpack",

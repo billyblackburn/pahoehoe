@@ -15,6 +15,7 @@ typedef struct PahoeContext PahoeContext;
 typedef struct PahoeBuffer PahoeBuffer;
 typedef struct PahoeKernel PahoeKernel;
 typedef struct PahoeSemaphore PahoeSemaphore;
+typedef struct PahoeImage PahoeImage;
 
 /* External memory / semaphore handle types (aligned with vkinterop_handle_type_t). */
 #define PAHOE_EXT_HANDLE_DMA_BUF 0
@@ -97,6 +98,78 @@ typedef struct PahoeExternalBufferDesc {
     uint64_t allocation_size;
     uint8_t device_uuid[16];
 } PahoeExternalBufferDesc;
+
+/* 2D image formats (v0 M0 surface; mapped to VkFormat in the runtime). */
+typedef enum PahoeImageFormat {
+    PAHOE_IMAGE_FORMAT_RGBA8_UNORM = 0,
+    PAHOE_IMAGE_FORMAT_RGBA8_SRGB = 1,
+    PAHOE_IMAGE_FORMAT_BGRA8_UNORM = 2,
+    PAHOE_IMAGE_FORMAT_R8_UNORM = 3,
+    PAHOE_IMAGE_FORMAT_RG8_UNORM = 4,
+    PAHOE_IMAGE_FORMAT_RGBA16_SFLOAT = 5,
+    PAHOE_IMAGE_FORMAT_R32_SFLOAT = 6,
+    PAHOE_IMAGE_FORMAT_RGBA32_SFLOAT = 7,
+    PAHOE_IMAGE_FORMAT_NV12 = 8
+} PahoeImageFormat;
+
+typedef enum PahoeImageTiling {
+    PAHOE_IMAGE_TILING_AUTO = -1,
+    PAHOE_IMAGE_TILING_LINEAR = 0,
+    PAHOE_IMAGE_TILING_OPTIMAL = 1,
+    PAHOE_IMAGE_TILING_DRM_MODIFIER = 2
+} PahoeImageTiling;
+
+#define PAHOE_IMAGE_USAGE_TRANSFER_SRC (1u << 0)
+#define PAHOE_IMAGE_USAGE_TRANSFER_DST (1u << 1)
+#define PAHOE_IMAGE_USAGE_SAMPLED (1u << 2)
+#define PAHOE_IMAGE_USAGE_STORAGE (1u << 3)
+#define PAHOE_IMAGE_USAGE_DEFAULT (PAHOE_IMAGE_USAGE_TRANSFER_SRC | PAHOE_IMAGE_USAGE_TRANSFER_DST)
+
+#define PAHOE_IMAGE_MAX_PLANES 4u
+#define PAHOE_IMAGE_DRM_MODIFIER_AUTO UINT64_MAX
+
+typedef struct PahoeImagePlaneLayout {
+    uint64_t offset;
+    uint64_t size;
+    uint64_t row_pitch;
+} PahoeImagePlaneLayout;
+
+typedef struct PahoeImageDesc {
+    uint32_t width;
+    uint32_t height;
+    int32_t format;      /* PahoeImageFormat */
+    uint32_t usage;      /* PAHOE_IMAGE_USAGE_* bits; 0 -> PAHOE_IMAGE_USAGE_DEFAULT */
+    int32_t tiling;      /* PahoeImageTiling */
+    uint64_t drm_modifier; /* 0 unless DRM_MODIFIER tiling; AUTO resolves */
+    int32_t handle_type; /* PAHOE_EXT_HANDLE_* or -1 for auto */
+    uint32_t plane_count;
+    PahoeImagePlaneLayout plane_layouts[PAHOE_IMAGE_MAX_PLANES];
+} PahoeImageDesc;
+
+typedef struct PahoeExternalImageDesc {
+    int32_t fd;
+    int32_t handle_type;
+    int32_t format;      /* PahoeImageFormat */
+    int32_t tiling;      /* PahoeImageTiling (explicit for import) */
+    uint32_t width;
+    uint32_t height;
+    uint32_t usage;
+    uint32_t plane_count; /* producer memory-plane count forwarded for DRM_MODIFIER; ignored for linear/optimal */
+    uint64_t drm_modifier;
+    uint64_t allocation_size;
+    PahoeImagePlaneLayout plane_layouts[PAHOE_IMAGE_MAX_PLANES];
+    uint8_t device_uuid[16];
+} PahoeExternalImageDesc;
+
+typedef struct PahoeImageCaps {
+    int32_t supported;
+    int32_t exportable;
+    int32_t importable;
+    int32_t handle_type; /* resolved PAHOE_EXT_HANDLE_* */
+    int32_t tiling;      /* resolved PahoeImageTiling */
+    uint64_t drm_modifier;
+    uint32_t plane_count;
+} PahoeImageCaps;
 
 typedef struct PahoeVulkanDLPackHandle {
     uint64_t magic;
@@ -192,6 +265,43 @@ PahoeBuffer *pahoe_buf_import_external(
     uint64_t size_bytes,
     int32_t handle_type
 );
+/* 2D external-memory images (vkinterop-backed M0 surface) */
+int32_t pahoe_image_query_support(const PahoeContext *ctx, const PahoeImageDesc *desc, PahoeImageCaps *out_caps);
+PahoeImage *pahoe_image_create(PahoeContext *ctx, const PahoeImageDesc *desc);
+void pahoe_image_destroy(PahoeContext *ctx, PahoeImage *image);
+int32_t pahoe_image_export(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    int32_t handle_type,
+    PahoeExternalImageDesc *out_desc
+);
+PahoeImage *pahoe_image_import(PahoeContext *ctx, const PahoeExternalImageDesc *desc);
+int32_t pahoe_image_copy_to_buffer(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    PahoeBuffer *buffer,
+    uint64_t buffer_offset
+);
+int32_t pahoe_image_copy_from_buffer(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    const PahoeBuffer *buffer,
+    uint64_t buffer_offset
+);
+int32_t pahoe_image_plane_count(const PahoeImage *image);
+uint64_t pahoe_image_plane_nbytes(const PahoeImage *image, uint32_t plane);
+int32_t pahoe_image_plane_layout(const PahoeImage *image, uint32_t plane, PahoeImagePlaneLayout *out_layout);
+uint64_t pahoe_image_allocation_size(const PahoeImage *image);
+int32_t pahoe_image_width(const PahoeImage *image);
+int32_t pahoe_image_height(const PahoeImage *image);
+int32_t pahoe_image_format(const PahoeImage *image);
+int32_t pahoe_image_tiling(const PahoeImage *image);
+int32_t pahoe_image_handle_type(const PahoeImage *image);
+uint32_t pahoe_image_usage(const PahoeImage *image);
+uint64_t pahoe_image_drm_modifier(const PahoeImage *image);
+
 PahoeSemaphore *pahoe_sem_create_external(
     PahoeContext *ctx,
     int32_t timeline,

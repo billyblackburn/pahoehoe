@@ -239,15 +239,18 @@ if (vkinterop_import_image(vk_device, &info, dmabuf_fd, &nv12) != VK_SUCCESS) {
 
 Important boundary: pahoehoe's **Python** `pahoe.dlpack` surface exports/imports SSBO
 buffers and semaphores (`export_external_buffer`, `export_semaphore`, `SYNC_FD`), and
-`capabilities(dev)` reports `image_drm_format_modifier`. The multi-plane `VkImage` NV12
-import/export API lives in [`vkinterop.h`](https://github.com/billyblackburn/vkinterop/blob/main/include/vkinterop.h)
-(C layer) and is used end-to-end by [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop);
-use `vkinterop` directly for FFmpeg/GStreamer/PipeWire/libplacebo image planes, and
-pahoehoe's Python demos for buffer/semaphore handoffs. PyAV (`av`) and OpenCV (`cv2`) can
-also hand decoded NumPy frames to `pahoe.asarray` when zero-copy DMA-BUF plumbing is not
-needed; GStreamer apps can use `GstAppSink`/`videoconvert` or DMA-BUF caps with the C
-layer. See [`docs/design/pahoe-image.md`](../../docs/design/pahoe-image.md) for the scoped
-`pahoe.Image` surface that will wrap this path in Python and extend the Slang kernel ABI.
+`capabilities(dev)` reports `image_drm_format_modifier`. **`pahoe.Image` (M0)** now also
+wraps the multi-plane `VkImage` path directly in Python and the C SDK
+(`Device.create_image` / `import_image` / `Image.export_image` / GPU copies, `rgba8`…`nv12`,
+DMA-BUF + DRM modifier plane layouts, `SYNC_FD`/timeline sync via `flush_sync`); the underlying
+[`vkinterop.h`](https://github.com/billyblackburn/vkinterop/blob/main/include/vkinterop.h)
+C layer remains available for FFmpeg/GStreamer/PipeWire/libplacebo handoffs and is used
+end-to-end by [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop). PyAV (`av`)
+and OpenCV (`cv2`) can also hand decoded NumPy frames to `pahoe.asarray` when zero-copy
+DMA-BUF plumbing is not needed; GStreamer apps can use `GstAppSink`/`videoconvert` or DMA-BUF
+caps with the C/Python image surface. Slang image/sampler bindings (M1), conversion kernels
+(M2), and FFmpeg/GStreamer/Wayland demos (M3) remain scoped in
+[`docs/design/pahoe-image.md`](../../docs/design/pahoe-image.md).
 
 ---
 

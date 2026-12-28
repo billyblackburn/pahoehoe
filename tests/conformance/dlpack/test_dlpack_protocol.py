@@ -619,3 +619,27 @@ def test_async_flush_sync_pipelined_sync_fd(dev):
         gc.collect()
         after_fds = _fd_count()
         assert after_fds == before_fds, f"Async SYNC_FD leak detected: before={before_fds}, after={after_fds}"
+
+
+def test_dlpack_and_arrow_cdata_pycapsule_ctypes_import_order():
+    # ctypes.pythonapi caches one function object per symbol; importing pahoe.arrow.cdata
+    # after pahoe.dlpack must not overwrite dlpack's PyCapsule_New argtypes.
+    code = """
+import numpy as np
+import pahoe
+from pahoe import dlpack
+from pahoe.arrow import Column, cdata  # noqa: F401 - import order regression
+
+with pahoe.Device(0) as dev:
+    arr = dlpack.empty_shareable((4,), np.float32, device=dev)
+    arr.buffer.upload(np.arange(4, dtype=np.float32))
+    cap = dlpack.export_vulkan_dlpack(arr, copy=False)
+    out = dlpack.import_vulkan_dlpack(cap, device=dev)
+    np.testing.assert_array_equal(out.to_numpy(), np.arange(4, dtype=np.float32))
+col = Column.from_numpy(np.array([1, 2, 3], dtype=np.int32))
+schema_cap, array_cap = col.__arrow_c_array__()
+assert type(schema_cap).__name__ == "PyCapsule"
+assert type(array_cap).__name__ == "PyCapsule"
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr or proc.stdout

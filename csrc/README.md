@@ -12,7 +12,7 @@ the only required Python dependency.
 
 | File | Role |
 | --- | --- |
-| `pahoe_runtime.c` / `.h` | C11 Vulkan runtime exposed as `libpahoe.so`: device enumeration and capability probes, buffer lifecycle/pooling/staging, host upload/download, kernel pipeline creation, batched dispatch (up to 256 queued dispatches with compute barriers), push constants, memory stats, and zero-copy DLPack/`kDLVulkan` external-buffer + semaphore hooks |
+| `pahoe_runtime.c` / `.h` | C11 Vulkan runtime exposed as `libpahoe.so`: device enumeration and capability probes, buffer lifecycle/pooling/staging, host upload/download, kernel pipeline creation, batched dispatch (up to 256 queued dispatches with compute barriers), push constants, memory stats, zero-copy DLPack/`kDLVulkan` external-buffer + semaphore hooks, and `PahoeImage` 2D external images (`DMA_BUF` + DRM modifier / `OPAQUE_FD`, multi-plane NV12, GPU copies to/from buffers) |
 | `pahoe_slang.cpp` / `.h` | C ABI bridge exposed as `libpahoe_slang.so`: compiles Slang source to SPIR-V in-process, reflects threadgroup size/bindings/push fields/user attributes to JSON, and supports generic link-time specialization plus optimization levels (`0=none`…`3=maximal`) |
 | `pahoe_bindings.h` | Shared strict ABI constants: descriptor set `0`, `PAHOE_MAX_BUFFERS = 8`, `PAHOE_MAX_PUSH_BYTES = 128` |
 | `third_party/vkinterop/` | Vendored [`vkinterop`](https://github.com/billyblackburn/vkinterop) `0.3.0` (upstream `d57d872`): pure-C Vulkan external memory/semaphore helpers (`OPAQUE_FD`, `DMA_BUF`, timeline/`SYNC_FD` semaphores, multi-plane DRM modifiers) |
@@ -43,9 +43,10 @@ cc app.c $(pkg-config --cflags --libs pahoe) -o app
 
 `PAHOE_BUILD_C_SDK` defaults to `ON` for standalone CMake builds and is bypassed for
 `SKBUILD` Python wheel/editable installs (libraries stay in the `pahoe/` Python package as
-before). `PAHOE_BUILD_C_EXAMPLES` also builds `pahoe_c_smoke` from [`examples/c/smoke.c`](../examples/c/smoke.c).
-The install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md)
-for build instructions and conda-linker notes.
+before). `PAHOE_BUILD_C_EXAMPLES` also builds `pahoe_c_smoke` from [`examples/c/smoke.c`](../examples/c/smoke.c),
+which dispatches a Slang kernel and roundtrips a 2D external image through `PahoeImage` /
+`pahoe_image_*` (`<pahoe/pahoe.h>`). The install/consumer smoke test is `tests/test_c_sdk.py`;
+see [`examples/c/README.md`](../examples/c/README.md) for build instructions and conda-linker notes.
 
 ## Build and install
 
@@ -76,8 +77,13 @@ Runtime library lookup order:
 - **Lazy batching:** dispatches append to a reusable command buffer with compute-to-compute barriers
   and flush on download, `sync()`, `flush_sync()`, or batch limit (256). `PAHOE_TRACE=1` logs
   dispatches and transfers.
-- **Capability gates:** `shaderFloat64`, `shaderInt64`, and external memory/semaphore features are
-  probed from `Device.info()` / `Device.capabilities()` and raise explicitly when unavailable.
+- **Capability gates:** `shaderFloat64`, `shaderInt64`, and external memory/semaphore/image
+  features are probed from `Device.info()` / `Device.capabilities()` and raise explicitly when
+  unavailable.
+- **External 2D images (`PahoeImage`, M0):** wraps vendored `vkinterop` image create/import/export
+  (DMA-BUF + DRM format modifiers, `OPAQUE_FD`, multi-plane NV12 plane layouts) with synchronous
+  per-plane GPU copies to/from `PahoeBuffer` and loud validation; `VK_EXT_image_drm_format_modifier`
+  is enabled conditionally when advertised. Shader image bindings arrive in M1.
 - **Validation:** set `PAHOE_VALIDATION=1` to enable `VK_LAYER_KHRONOS_validation`; tests run with
   validation enabled on RADV and Lavapipe (`pixi run test-vvl`, `pixi run test-lavapipe`).
 

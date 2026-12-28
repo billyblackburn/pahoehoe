@@ -29,8 +29,13 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   memory/DLPack interop, runtime safety/validation, memory accounting, and CLI doctor commands.
 - `test_torch_bridge.py` — optional PyTorch/Slang autograd bridge (`pytest.importorskip("torch")`;
   missing-dependency/lazy-import checks run without PyTorch).
+- `test_image.py` — `pahoe.Image` M0: capability probes, formats (`rgba8`…`rgba32f`, multi-plane
+  `nv12`), linear/optimal/DRM modifier create/export/import, raw-FD and `ExternalImageHandle`
+  ownership, zero-host-transfer GPU copies (checked via `Device.stats()`), cross-device
+  zero-copy handoff, UUID mismatch rejection, and `SYNC_FD` producer/consumer sync; DRM cases
+  skip honestly when the device lacks DMA-BUF/DRM modifier support (e.g., Lavapipe).
 - `test_c_sdk.py` — installs a standalone C SDK prefix (`pahoe.h`, CMake package, pkg-config)
-  and builds/runs `examples/c/smoke.c` against it.
+  and builds/runs `examples/c/smoke.c` (Slang dispatch + `PahoeImage` image roundtrip) against it.
 - `test_gguf.py`, `test_mini_llama.py`, `test_mcmc.py`, `test_simulations.py`,
   `test_maxwell_fdtd.py` — quantized/LLM, MCMC, and domain reference workloads.
 
