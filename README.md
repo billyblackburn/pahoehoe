@@ -6,7 +6,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Run NumPy, SciPy, and custom Slang shaders on any Vulkan GPU — with `numpy` as the only dependency.**
+**Python + Slang GPU runtime (`numpy` + system `libvulkan`) with provable ecosystem conformance: Apache Arrow, DLPack, Array API, and NumPy.**
 
 Portable across AMD, NVIDIA, Intel, and CPU Lavapipe on Linux `x86_64` and `aarch64`.
 
@@ -302,6 +302,10 @@ pahoehoe/
 ├── tests/        # Full pytest VVL suite (RADV, NVIDIA, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
+
+Subfolder guides: [`shaders/README.md`](shaders/README.md) · [`csrc/README.md`](csrc/README.md) ·
+[`tests/README.md`](tests/README.md) · [`benchmarks/README.md`](benchmarks/README.md) ·
+[`apps/README.md`](apps/README.md) · [`scripts/README.md`](scripts/README.md)
 
 **Environment variables & diagnostics:**
 - `PAHOE_VALIDATION=1` — enable Vulkan Validation Layers (VVL).

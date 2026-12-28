@@ -1,0 +1,66 @@
+# pahoehoe native runtime (`csrc/`)
+
+[Back to README](../README.md) · [Programming model & ABI](../docs/standards/pahoe-programming-model.md) ·
+[Shaders](../shaders/README.md) · [Tests](../tests/README.md)
+
+This directory contains the small native core behind the Python package: a C11 Vulkan compute
+runtime, an optional C++17 in-process Slang compiler/reflection bridge, and the vendored
+`vkinterop` external-memory helper library. Python talks to them through `ctypes`; `numpy` remains
+the only required Python dependency.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| `pahoe_runtime.c` / `.h` | C11 Vulkan runtime exposed as `libpahoe.so`: device enumeration and capability probes, buffer lifecycle/pooling/staging, host upload/download, kernel pipeline creation, batched dispatch (up to 256 queued dispatches with compute barriers), push constants, memory stats, and zero-copy DLPack/`kDLVulkan` external-buffer + semaphore hooks |
+| `pahoe_slang.cpp` / `.h` | C ABI bridge exposed as `libpahoe_slang.so`: compiles Slang source to SPIR-V in-process, reflects threadgroup size/bindings/push fields/user attributes to JSON, and supports generic link-time specialization plus optimization levels (`0=none`…`3=maximal`) |
+| `pahoe_bindings.h` | Shared strict ABI constants: descriptor set `0`, `PAHOE_MAX_BUFFERS = 8`, `PAHOE_MAX_PUSH_BYTES = 128` |
+| `third_party/vkinterop/` | Vendored [`vkinterop`](https://github.com/billyblackburn/vkinterop) `0.3.0` (upstream `d57d872`): pure-C Vulkan external memory/semaphore helpers (`OPAQUE_FD`, `DMA_BUF`, timeline/`SYNC_FD` semaphores, multi-plane DRM modifiers) |
+| `CMakeLists.txt` | Build/install rules for `libpahoe.so`, optional `libpahoe_slang.so`, and installed `pahoe/_shaders/` |
+
+## Build and install
+
+From the repository root, using the pinned pixi environment:
+
+```bash
+pixi run build             # cmake -S csrc -B build -G Ninja && cmake --build build --parallel
+pixi run install-editable  # pip install --no-build-isolation --no-deps -e .
+```
+
+`CMakeLists.txt` locates `libvulkan.so.1`/headers on Debian/Ubuntu, conda-forge, Arch/SteamOS, and
+aarch64 layouts (or accepts `-DVulkan_LIBRARY=...`). `libpahoe_slang.so` is built automatically
+when both `slang.h` and `libslang-compiler.so` are found (the pixi environment provides
+`shader-slang`); without it, inline kernels can still fall back to the external `slangc` CLI, which
+provides parsed reflection but not user attributes or link-time specialization.
+
+Runtime library lookup order:
+
+- `libpahoe.so`: `PAHOE_LIB` override → package directory → `build/` → `csrc/build/`.
+- `libpahoe_slang.so`: `PAHOE_SLANG_LIB` override → package directory → `build/` → `csrc/build/`.
+
+## Runtime contract highlights
+
+- **One device/buffer model:** every buffer and kernel belongs to exactly one `pahoe.Device`;
+  cross-device use fails loudly instead of silently migrating.
+- **Strict ABI:** every kernel uses set 0, contiguous storage-buffer bindings `0..N-1`, and
+  `<= 128` bytes of push constants; violations fail at pipeline creation.
+- **Lazy batching:** dispatches append to a reusable command buffer with compute-to-compute barriers
+  and flush on download, `sync()`, `flush_sync()`, or batch limit (256). `PAHOE_TRACE=1` logs
+  dispatches and transfers.
+- **Capability gates:** `shaderFloat64`, `shaderInt64`, and external memory/semaphore features are
+  probed from `Device.info()` / `Device.capabilities()` and raise explicitly when unavailable.
+- **Validation:** set `PAHOE_VALIDATION=1` to enable `VK_LAYER_KHRONOS_validation`; tests run with
+  validation enabled on RADV and Lavapipe (`pixi run test-vvl`, `pixi run test-lavapipe`).
+
+## Changing native code
+
+- Keep the C11 runtime dependency-free beyond Vulkan and the vendored `vkinterop`; keep C++17
+  bridge dependencies limited to Slang's compiler library.
+- Update matching `ctypes` signatures in [`python/pahoe/runtime.py`](../python/pahoe/runtime.py)
+  and [`python/pahoe/slang_rt.py`](../python/pahoe/slang_rt.py) whenever C function signatures or
+  struct layouts change.
+- Add/extend tests for both hardware (RADV/NVIDIA) and CPU Lavapipe; verify both Linux `x86_64`
+  and `aarch64` portability.
+- Avoid adding Python runtime dependencies or changing the strict binding ABI. External-memory
+  interop belongs in vendored `vkinterop` (keep `vkinterop` itself a small pure-C library; Python
+  demos stay in [`examples/integrations/`](../examples/integrations/)).

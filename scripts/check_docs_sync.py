@@ -24,6 +24,12 @@ MD_FILES = (
     *sorted((ROOT / "examples").rglob("*.md")),
     *sorted((ROOT / "tests/conformance").rglob("*.md")),
     ROOT / "repros/README.md",
+    ROOT / "csrc/README.md",
+    ROOT / "shaders/README.md",
+    ROOT / "tests/README.md",
+    ROOT / "benchmarks/README.md",
+    ROOT / "apps/README.md",
+    ROOT / "scripts/README.md",
 )
 
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
