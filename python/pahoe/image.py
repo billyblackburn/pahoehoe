@@ -302,6 +302,14 @@ class ImagePlaneLayout:
 
 
 @dataclass(frozen=True)
+class ImagePlane:
+    """Logical plane selector passed to image kernel keyword arguments."""
+
+    image: Any
+    plane: int = 0
+
+
+@dataclass(frozen=True)
 class ImageCapabilities:
     """Result of querying external image support for a configuration."""
 
@@ -426,6 +434,16 @@ class Image:
     def plane_nbytes(self, plane: int = 0) -> int:
         _shape, _dtype, nbytes = _plane_geometry(self.format, self.width, self.height, int(plane))
         return int(nbytes)
+
+    def plane(self, plane: int = 0) -> ImagePlane:
+        """Return a logical plane selector for binding this image's plane to a shader image."""
+        plane = int(plane)
+        if plane < 0 or plane >= self.plane_count:
+            raise ValueError(
+                f"plane {plane} is out of range; {self.format} has {self.plane_count} logical plane(s)"
+            )
+        self._check_open()
+        return ImagePlane(self, plane)
 
     @property
     def modifier(self) -> int:
@@ -869,5 +887,6 @@ __all__ = [
     "ExternalImageHandle",
     "Image",
     "ImageCapabilities",
+    "ImagePlane",
     "ImagePlaneLayout",
 ]

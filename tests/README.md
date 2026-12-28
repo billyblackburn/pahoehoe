@@ -34,8 +34,14 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   ownership, zero-host-transfer GPU copies (checked via `Device.stats()`), cross-device
   zero-copy handoff, UUID mismatch rejection, and `SYNC_FD` producer/consumer sync; DRM cases
   skip honestly when the device lacks DMA-BUF/DRM modifier support (e.g., Lavapipe).
+- `test_image_kernels.py` — M1 image/sampler kernel ABI: reflected `Texture2D`/`RWTexture2D`/
+  `SamplerState` keyword dispatch, `pahoe.Sampler`, NV12 Y/UV `Image.plane()` views, mixed
+  SSBO/image/sampler/push kernels, auto-grid/push inference, unused bindings, chained image
+  dispatches, imported shared-image compute, usage/device/type validation, unsupported shader
+  rejection, and sampler lifecycle; VVL-clean on RADV and Lavapipe.
 - `test_c_sdk.py` — installs a standalone C SDK prefix (`pahoe.h`, CMake package, pkg-config)
-  and builds/runs `examples/c/smoke.c` (Slang dispatch + `PahoeImage` image roundtrip) against it.
+  and builds/runs `examples/c/smoke.c` (Slang SSBO dispatch + `PahoeImage` roundtrip + M1
+  `pahoe_kernel_create_ex`/`pahoe_dispatch_resources` image-kernel roundtrip) against it.
 - `test_gguf.py`, `test_mini_llama.py`, `test_mcmc.py`, `test_simulations.py`,
   `test_maxwell_fdtd.py` — quantized/LLM, MCMC, and domain reference workloads.
 

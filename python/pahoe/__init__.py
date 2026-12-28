@@ -61,6 +61,7 @@ _LAZY_SUBMODULES = frozenset(
         "photonics",
         "random",
         "safetensors",
+        "sampler",
         "scipy",
         "scipy_bridge",
         "sklearn",
@@ -107,7 +108,9 @@ _LAZY_SYMBOLS = {
     "Image": ("image", "Image"),
     "ExternalImageHandle": ("image", "ExternalImageHandle"),
     "ImageCapabilities": ("image", "ImageCapabilities"),
+    "ImagePlane": ("image", "ImagePlane"),
     "ImagePlaneLayout": ("image", "ImagePlaneLayout"),
+    "Sampler": ("sampler", "Sampler"),
     # Optional PyTorch/Slang autograd bridge (torch imported lazily when invoked)
     "torch_slang_op": ("torch_bridge", "torch_slang_op"),
     # Photonics inverse-design helper (custom Slang FDTD + bwd_diff kernels)
@@ -235,7 +238,9 @@ __all__ = [
     "Image",
     "ExternalImageHandle",
     "ImageCapabilities",
+    "ImagePlane",
     "ImagePlaneLayout",
+    "Sampler",
     "arange",
     "asarray",
     "from_dlpack",

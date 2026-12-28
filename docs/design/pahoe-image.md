@@ -1,16 +1,22 @@
-# `pahoe.Image` — external 2D images (M0 shipped; M1–M3 scoped)
+# `pahoe.Image` — external 2D images and M1 image/sampler kernels (M0–M1 shipped)
 
 [Back to README](../../README.md) · [Ecosystem guide](../../examples/integrations/ecosystem_guide.md) ·
 [DLPack / `vkinterop` contract](../standards/dlpack.md) ·
 [Native runtime](../../csrc/README.md)
 
-**Status:** **M0 implemented** (`python/pahoe/image.py`, `csrc/pahoe_runtime.{c,h}`,
-`tests/test_image.py`, C SDK `PahoeImage` API + `examples/c/smoke.c`). External image
-handles (`DMA_BUF` + DRM format modifier / `OPAQUE_FD`, multi-plane NV12), GPU copies
-to/from `pahoe.Buffer`/`pahoe.Array`, capability probing, loud validation, and explicit
-`SYNC_FD`/timeline sync hooks are available now. **M1** (versioned Slang image/sampler ABI),
-**M2** (format-conversion kernels), and **M3** (FFmpeg/GStreamer/Wayland demos) remain scoped
-below.
+**Status:** **M0 and M1 implemented.**
+- **M0** (`python/pahoe/image.py`, `csrc/pahoe_runtime.{c,h}`, `tests/test_image.py`, C SDK
+  `PahoeImage` API): external image handles (`DMA_BUF` + DRM format modifier / `OPAQUE_FD`,
+  multi-plane NV12), GPU copies to/from `pahoe.Buffer`/`pahoe.Array`, capability probing,
+  loud validation, and explicit `SYNC_FD`/timeline sync hooks.
+- **M1** (`python/pahoe/sampler.py`, `python/pahoe/runtime.py`, `csrc/pahoe_runtime.{c,h}`,
+  `csrc/pahoe_slang.cpp`, `tests/test_image_kernels.py`, C SDK `PahoeKernelResourceDesc` +
+  `pahoe_kernel_create_ex`/`pahoe_dispatch_resources` + `examples/c/smoke.c`): versioned
+  Slang image/sampler kernel ABI (`Texture2D`, `RWTexture2D`, `SamplerState`, `pahoe.Sampler`,
+  `Image.plane()` / `ImagePlane` for NV12 Y/UV plane views), reflection, validation, and
+  keyword dispatch, while legacy SSBO-only kernels remain unchanged.
+- **M2** (format-conversion kernels) and **M3** (FFmpeg/GStreamer/Wayland demos) remain scoped
+  below.
 
 ## Why a second native surface
 
@@ -96,6 +102,73 @@ with pahoe.Device(0) as dev:
     frame.close()
 ```
 
+### M1 image/sampler kernel ABI (implemented)
+
+```python
+import numpy as np
+import pahoe
+
+with pahoe.Device(0) as dev:
+    usage = ["transfer_src", "transfer_dst", "sampled", "storage"]
+    src = dev.create_image(8, 8, format="rgba8", usage=usage)
+    dst = dev.create_image(8, 8, format="rgba32f", usage=usage)
+    sampler = dev.create_sampler(mag_filter="nearest", min_filter="nearest")
+
+    kernel = pahoe.slang_kernel(
+        source="""
+[[vk::binding(0,0)]] Texture2D<float4> tex;
+[[vk::binding(1,0)]] SamplerState samp;
+[[vk::binding(2,0)]] RWTexture2D<float4> outTex;
+[shader("compute")] [numthreads(8,8,1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= 8 || tid.y >= 8) return;
+    float2 uv = (float2(tid.xy) + 0.5) / 8.0;
+    outTex[tid.xy] = tex.SampleLevel(samp, uv, 0);
+}
+""",
+        entry="main",
+        device=dev,
+    )
+    kernel(tex=src, samp=sampler, outTex=dst)  # grid inferred from dst image
+    dev.sync()
+
+    # NV12 plane views: plane 0 is R8 (Y), plane 1 is R8G8 (interleaved UV).
+    nv12 = dev.create_image(16, 12, format="nv12", usage=["transfer_src", "transfer_dst", "sampled"])
+    yuv_kernel(yTex=nv12, uvTex=nv12.plane(1), outTex=dst)
+```
+
+- **Supported descriptors:** `StructuredBuffer`/`ByteAddressBuffer`/`RWStructuredBuffer`/
+  `RWByteAddressBuffer`, non-array 2D `Texture2D<T>` (read-only sampled image),
+  `RWTexture2D<T>` (storage image), and `SamplerState` (separate sampler descriptor).
+  Combined Slang `Sampler2D` bindings are rejected loudly in Python M1 (declare
+  `Texture2D` + `SamplerState` separately); 3D/array/multisample/shadow textures and other
+  descriptor kinds are rejected at kernel load with actionable errors. All descriptors live
+  on set 0 with unique bindings (up to 16 total resources, at most 8 SSBOs).
+- **Usage checks:** sampled/sampled-sampler bindings require the image to be created with
+  `"sampled"` usage; storage bindings require `"storage"` usage and reject multi-planar NV12
+  (`Image.plane()` plane views are sampled images).
+- **Plane views:** `Image.plane(plane=0|1)` returns a lightweight `ImagePlane` selector used
+  as a keyword value (`uvTex=nv12.plane(1)`), letting one NV12 image feed multiple plane
+  bindings. `Image` itself means plane 0 for single-plane formats (and Y for NV12).
+- **Samplers:** `Device.create_sampler(*, mag_filter="nearest", min_filter=None,
+  mipmap_mode="nearest", address_u="clamp_to_edge", address_v=None, address_w=None,
+  min_lod=0.0, max_lod=0.0, anisotropy=False, max_anisotropy=1.0) -> Sampler`. Filters:
+  `"nearest"`/`"linear"`; address modes: `"repeat"`, `"mirrored_repeat"`,
+  `"clamp_to_edge"`, `"clamp_to_border"`. Samplers are immutable, owned by one Device, and
+  closed with `close()`/context manager or `Device.close()`.
+- **Dispatch:** keywords match reflected Slang names (`kernel(bias=buf, tex=image,
+  samp=sampler, outTex=out_image, gain=2.0)`). If `grid` is omitted it is inferred from the
+  first writable buffer or storage image; push fields `n`, `width`, `height` are auto-filled
+  from that target when not supplied. Unused reflected resources may be omitted. Legacy
+  `Kernel.dispatch(buffers, grid, push)` remains for SSBO-only kernels and loudly rejects
+  M1 resource-manifest kernels.
+- **Layouts/order:** before dispatch, bound image planes are transitioned/ordered to
+  `VK_IMAGE_LAYOUT_GENERAL` (valid for sampled and storage descriptors) with compute
+  barriers; batched dispatches share compute-to-compute barriers. NV12 images are created
+  with `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` and explicit R8/R8G8 view formats in
+  `VkImageFormatListCreateInfo` (via `vkinterop`'s `view_formats`), keeping plane views VVL
+  clean with linear, optimal, and DRM-modifier tiling.
+
 ### M0 API summary
 
 - `Device.image_capabilities(*, width=64, height=64, format="rgba8", usage=None, tiling="auto",
@@ -166,7 +239,7 @@ Design constraints and M0 semantics:
 
 ## Native architecture
 
-### Runtime (`csrc/pahoe_runtime.{c,h}`) — M0 implemented
+### Runtime (`csrc/pahoe_runtime.{c,h}`) — M0–M1 implemented
 
 - `PahoeImage` sits alongside `PahoeBuffer`/`PahoeKernel` with public C structs/enums in
   `pahoe_runtime.h` (re-exported by `<pahoe/pahoe.h>`):
@@ -190,35 +263,62 @@ Design constraints and M0 semantics:
 - Copies flush pending/in-flight work, track per-plane layouts, and submit
   `vkCmdCopyImageToBuffer`/`vkCmdCopyBufferToImage` in `GENERAL` layout with aspect
   `COLOR`/`PLANE_0`/`PLANE_1` and image/buffer memory barriers; they run synchronously and do
-  not touch host-staging counters. M0 copies are not queued into the lazy dispatch batch yet;
-  shader image bindings and sampler descriptors arrive in M1.
+  not touch host-staging counters. Copies remain synchronous; dispatch kernels use the
+  normal lazy batch.
+- **M1 runtime additions:**
+  - `PahoeSamplerDesc` / `PahoeSampler` (`pahoe_sampler_create` / `pahoe_sampler_destroy`)
+    wrap immutable `VkSampler` objects.
+  - `PahoeKernelResourceKind` (`STORAGE_BUFFER`, `SAMPLED_IMAGE`, `STORAGE_IMAGE`, `SAMPLER`,
+    `COMBINED_IMAGE_SAMPLER`), `PahoeKernelResourceDesc` (binding/set/kind/`UNUSED` flag),
+    `PahoeKernelArg` (resource pointer, logical `image_plane`, optional combined sampler) and
+    `pahoe_kernel_create_ex` / `pahoe_dispatch_resources`. The legacy `pahoe_kernel_create` /
+    `pahoe_dispatch` path is untouched and rejects versioned kernels loudly in `pahoe_dispatch`.
+  - Image views are cached lazily per logical plane (`VkImageView` with `COLOR_BIT` or
+    NV12 `PLANE_0_BIT`/`PLANE_1_BIT` views, plane formats `R8_UNORM`/`R8G8_UNORM`) and
+    destroyed with the image. NV12 image creation/import sets
+    `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` and passes `view_formats` through `vkinterop`
+    (`VkImageFormatListCreateInfo`) so plane views pass validation on DRM-modifier tiling.
+  - Descriptor pools allocate all five descriptor classes; `shaderStorageImageWriteWithoutFormat`,
+    `shaderStorageImageReadWithoutFormat`, and `shaderStorageImageExtendedFormats` are enabled
+    when advertised so Slang's format-less float storage images work on RADV and Lavapipe.
+  - M1 dispatch validates resource kinds, usage flags, planes, devices, and combined-sampler
+    arguments before mutating the batch; emits per-image `GENERAL` layout/acquire barriers;
+    binds mixed SSBO/sampled-image/storage-image/sampler descriptors and push constants.
 
-### Slang kernel ABI (M1, versioned extension)
+### Slang kernel ABI (M1 implemented)
 
-Current strict ABI (`pahoe_bindings.h`): set 0, contiguous SSBO bindings `0..N-1` (`1..8`),
-push constants `<= 128 B`. Options to evaluate in the M1 RFC:
+The legacy strict ABI (`pahoe_bindings.h`) is unchanged: `pahoe_kernel_create` still
+accepts set 0 contiguous SSBO bindings `0..N-1` (`1..8`) and push constants `<= 128 B`.
+M1 adds a versioned manifest path rather than loosening that contract:
 
-1. **Versioned kernel create:** keep `pahoe_kernel_create` for SSBO-only kernels and add a
-   descriptor-manifest extension (`pahoe_kernel_create_ex`) that binds mixed
-   buffers/images/samplers; extend reflection JSON with resource kind, `VkFormat`, access
-   (`sampled`/`storage`), and binding entries.
-2. **Slang support:** allow `Texture2D<T>`/`RWTexture2D<T>`/`Texture2D`+`SamplerState` (or
-   Slang's Vulkan image parameter forms), verify Slang reflection categories, validate
-   descriptor types/layout, and generate descriptor set layouts/pool bindings in the C
-   runtime. Keep buffer bindings contiguous per descriptor class and reject unsupported
-   combinations loudly.
-3. **ABI invariants:** existing kernels and `Kernel.__call__` reflection dispatch remain
-   backward compatible; image kernels get a `pahoe.ImageKernel` or extended `Kernel` with
-   explicit `image=` keywords and strict validation. No silent image→buffer reinterpretation.
-4. **Compatibility gates:** image storage formats depend on Vulkan feature bits
-   (`shaderStorageImageWriteWithoutFormat`, format support); probe at kernel load and raise.
+- `pahoe_kernel_create_ex(ctx, spv, spv_bytes, entry, resources, num_resources, push_bytes)`
+  creates a `VkDescriptorSetLayout` from an explicit manifest on set 0 (unique bindings,
+  1..`PAHOE_MAX_KERNEL_RESOURCES = 16`). Each entry names a descriptor class among storage
+  buffer, sampled image, storage image, sampler, or combined image sampler, and may be marked
+  unused.
+- `pahoe_dispatch_resources(ctx, kernel, args, num_args, push_data, push_bytes, gx, gy, gz)`
+  resolves each manifest entry against a `PahoeKernelArg` (`PahoeBuffer*`, `PahoeImage*`,
+  `PahoeSampler*`, plane index, optional combined sampler), checks image usage and planes,
+  emits image barriers, writes descriptors, and records the dispatch in the existing batch.
+- Python `load_slang_source`/`compile_kernel`/`slang_kernel` automatically select the
+  versioned path when reflection contains images/samplers; `Kernel.__call__` dispatches
+  versioned kernels by Slang parameter name and infers grid/push values from the target.
+- Python M1 intentionally rejects combined `Sampler2D` (use separate `Texture2D` +
+  `SamplerState`); the C manifest supports combined image samplers for future bindings.
+  Explicit caller-managed initial/final image layouts and image arrays are future work if
+  ecosystem interop requires them.
 
 ### Reflection (`csrc/pahoe_slang.cpp`, `python/pahoe/slang_rt.py`)
 
-Extend `Reflection`/JSON with optional image bindings (name, set, binding, access, format,
-Slang type) while preserving existing JSON fields and `pahoe_slang_compile_source_ex`
-signature compatibility. Python `Kernel` dispatch resolves buffer vs image keywords
-explicitly; missing/duplicate bindings remain hard errors.
+The in-process reflection JSON now reports `"buffers"` (SSBOs only), `"images"`
+(`name`, `binding`, `set`, `writable`, `used`, `shape`, `combined`, `is_array`,
+`multisample`, `shadow`, `result_type`, `scalar`, `channels`, `attributes`), `"samplers"`
+(`name`, `binding`, `set`, `used`, `attributes`), and `"unsupported"` entries for
+descriptor parameters outside the M1 set. `slang_rt.py` parses/serializes
+`ImageBinding`, `SamplerBinding`, and `UnsupportedBinding` on `Reflection` (including the
+source SPIR-V cache sidecar JSON). If a fallback compiler produces SPIR-V that uses image or
+sampler types without reporting them in reflection, kernel loading fails loudly and asks for
+the in-process Slang compiler instead of misbinding them as SSBOs.
 
 ## Ecosystem surface unlocked
 
@@ -245,7 +345,7 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 | Milestone | Scope | Exit criteria |
 | --- | --- | --- |
 | **M0 — external image handle + GPU copy (implemented)** | C `PahoeImage` create/import/export wrapping `vkinterop`; Python `pahoe.Image` / `ExternalImageHandle`; `to_array()`/`from_array()`/`to_buffers()` GPU copies; sync via existing semaphores/`flush_sync`; C SDK headers + `smoke.c` image roundtrip | RADV + VVL: RGBA8/NV12 linear/optimal/DRM roundtrips, zero-copy cross-device handoff, `SYNC_FD` ping-pong, and zero host-transfer GPU copies pass; Lavapipe + VVL: linear/optimal OPAQUE_FD roundtrips pass and DRM probes skip honestly |
-| **M1 — Slang image ABI** | Versioned kernel descriptor manifest + Slang image/sampler reflection + Python keyword dispatch (`image=`), validation/format gates; C SDK consumer example | A Slang compute kernel reads `Texture2D`/writes `RWTexture2D` or NV12 planes; parity tests + VVL on RADV; existing SSBO-only ABI tests unchanged |
+| **M1 — Slang image ABI (implemented)** | Versioned kernel descriptor manifest (`pahoe_kernel_create_ex`/`pahoe_dispatch_resources`) + Slang `Texture2D`/`RWTexture2D`/`SamplerState` reflection + `pahoe.Sampler`/`ImagePlane` + Python keyword dispatch; validation/usage gates; C SDK smoke example (`examples/c/smoke.c`) | Slang compute kernels read `Texture2D` and NV12 plane views and write `RWTexture2D`; parity tests pass on RADV+VVL and Lavapipe+VVL (`tests/test_image_kernels.py`); existing SSBO-only ABI tests unchanged |
 | **M2 — conversion + format kernels** | GPU RGBA8↔NV12/YUV, common format converts, resize/blit; Python arrays from/to image views/copies; zero-copy external-plane sharing where feasible | NV12→RGBA→NV12 pipeline bit-exact/parity tests; no host roundtrip in graph |
 | **M3 — ecosystem demos** | FFmpeg + GStreamer/PipeWire C/Python demos, Wayland/EGL display example, optional PyAV/OpenCV recipe, ROS 2 recipe; link obs-vkinterop | At least FFmpeg/GStreamer NV12 DMA-BUF demo verified on RADV and one viewer/display path documented; CI/Lavapipe coverage for non-DRM paths |
 
@@ -256,14 +356,22 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
   cross-device UUID mismatch rejection, modifier/plane layout validation, zero-host-transfer
   `Device.stats()` assertions, multi-plane NV12 layouts, cross logical-device zero-copy
   handoff, and `SYNC_FD` producer/consumer ping-pong.
+- **M1 kernel tests (`tests/test_image_kernels.py`):** sampled RGBA8 + sampler → storage
+  RGBA32F parity, NV12 Y/UV plane views, storage `r32f` with auto-grid inference, mixed
+  SSBO + image + sampler + push auto-fill, unused resources, chained image dispatches in one
+  batch, imported shared-image compute on a second logical device, usage/device/plane/type
+  validation, unsupported shader rejection, sampler lifecycle, and `slang_kernel` caching.
 - **RADV/Steam Deck (local, verified):** RGBA8 + NV12 linear/optimal/DRM roundtrips,
-  multi-plane DRM layout forwarding, GPU copy parity, `SYNC_FD` ping-pong, and VVL clean with
+  multi-plane DRM layout forwarding, M1 NV12 plane views with DRM modifiers, sampler and
+  mixed-resource kernels, GPU copy parity, `SYNC_FD` ping-pong, and VVL clean with
   `PAHOE_VALIDATION=1`; `vkinterop_test --multi-plane` remains the C reference.
-- **Lavapipe (verified):** dynamic probe; linear/optimal `OPAQUE_FD` roundtrips and `SYNC_FD`
-  handoff run when supported; DRM/DMA_BUF configurations report unsupported and skip honestly.
+- **Lavapipe (verified):** dynamic probe; linear/optimal `OPAQUE_FD` roundtrips, M1 sampler
+  and NV12 plane-view kernels, and `SYNC_FD` handoff run when supported; DRM/DMA_BUF
+  configurations report unsupported and skip honestly.
 - **C SDK:** `tests/test_c_sdk.py` builds/installs the standalone SDK and runs
-  `examples/c/smoke.c`, which now also exercises `pahoe_image_create` / GPU copy / export /
-  import / metadata through `<pahoe/pahoe.h>`.
+  `examples/c/smoke.c`, which exercises `pahoe_image_create` / GPU copy / export / import /
+  metadata plus a versioned `Texture2D` + `SamplerState` → `RWTexture2D` kernel via
+  `pahoe_kernel_create_ex` / `pahoe_dispatch_resources` through `<pahoe/pahoe.h>`.
 - **CI:** keep full four-surface conformance green; image tests probe capabilities so the
   Lavapipe job never requires a physical DRM node.
 
@@ -287,6 +395,6 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 
 1. ~~M0 C runtime wrappers + `pahoe.Image` Python/ctypes surface and tests, plus C SDK
    header/smoke updates~~ — **done**.
-2. M1 descriptor-manifest/image binding extension + Slang reflection/validation and tests.
-3. M2 conversion kernels and M3 FFmpeg/GStreamer + viewer demos once the handle and
-   compute path are stable.
+2. ~~M1 descriptor-manifest/image binding extension + Slang reflection/validation and
+   tests + C SDK example~~ — **done**.
+3. M2 conversion kernels and M3 FFmpeg/GStreamer + viewer demos next.

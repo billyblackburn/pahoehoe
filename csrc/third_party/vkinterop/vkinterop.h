@@ -104,7 +104,14 @@ typedef struct vkinterop_plane_layout {
  *
  * memory_type_index may be VKINTEROP_INVALID_MEMORY_TYPE to auto-select a compatible
  * memory type (preferring VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).
+ *
+ * view_formats / view_format_count optionally populate VkImageFormatListCreateInfo
+ * on query, export, and import. They are required when VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
+ * is requested with DRM_FORMAT_MODIFIER_EXT tiling, and are what multi-planar plane
+ * views (for example NV12 R8_UNORM + R8G8_UNORM views) need for VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT.
  */
+#define VKINTEROP_MAX_IMAGE_VIEW_FORMATS 8u
+
 typedef struct vkinterop_image_info {
     uint32_t width;
     uint32_t height;
@@ -117,6 +124,8 @@ typedef struct vkinterop_image_info {
     VkImageCreateFlags flags;
     uint32_t plane_count;
     vkinterop_plane_layout_t plane_layouts[VKINTEROP_MAX_IMAGE_PLANES];
+    uint32_t view_format_count;
+    VkFormat view_formats[VKINTEROP_MAX_IMAGE_VIEW_FORMATS];
 } vkinterop_image_info_t;
 
 /*

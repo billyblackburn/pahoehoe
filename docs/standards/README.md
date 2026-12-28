@@ -72,14 +72,17 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - **Public C SDK** — standalone CMake builds install `<pahoe/pahoe.h>`, shared libraries,
   a CMake package (`pahoe::pahoe`, `pahoe::pahoe_slang`), and a pkg-config file; see
   [`csrc/README.md`](../../csrc/README.md) and [`examples/c/README.md`](../../examples/c/README.md).
-- **2D external images (`pahoe.Image`, M0 implemented)** — `python/pahoe/image.py` +
-  `csrc/pahoe_runtime.{c,h}`: create/import/export DMA-BUF/OPAQUE_FD 2D images (`rgba8`,
-  `rgba8_srgb`, `bgra8`, `r8`, `rg8`, `rgba16f`, `r32f`, `rgba32f`, multi-plane `nv12`),
-  DRM format modifiers + producer plane layouts, capability probing, device-UUID checks, and
-  zero-host-transfer GPU copies to/from `pahoe.Buffer`/`pahoe.Array`; sync via existing
-  `ExternalSemaphore`/`Device.flush_sync`. C SDK `PahoeImage` APIs and `pahoe_c_smoke` image
-  roundtrip included; M1 Slang image/sampler ABI, M2 conversion kernels, and M3 ecosystem
-  demos remain scoped in [`docs/design/pahoe-image.md`](../design/pahoe-image.md).
+- **2D external images & Slang image/sampler kernels (`pahoe.Image`, M0–M1 implemented)** —
+  `python/pahoe/image.py`, `python/pahoe/sampler.py`, `csrc/pahoe_runtime.{c,h}`: create/import/
+  export DMA-BUF/OPAQUE_FD 2D images (`rgba8`, `rgba8_srgb`, `bgra8`, `r8`, `rg8`, `rgba16f`,
+  `r32f`, `rgba32f`, multi-plane `nv12`), DRM format modifiers + producer plane layouts,
+  capability probing, device-UUID checks, zero-host-transfer GPU copies to/from
+  `pahoe.Buffer`/`pahoe.Array`, and a versioned Slang image/sampler kernel ABI
+  (`Texture2D`/`RWTexture2D`/`SamplerState`, `pahoe.Sampler`, `Image.plane()` NV12 views,
+  `pahoe_kernel_create_ex`/`pahoe_dispatch_resources`) with keyword dispatch; sync via
+  existing `ExternalSemaphore`/`Device.flush_sync`. C SDK `PahoeImage`/sampler/kernel-manifest
+  APIs and `pahoe_c_smoke` image + image-kernel roundtrips included; M2 conversion kernels and
+  M3 ecosystem demos remain scoped in [`docs/design/pahoe-image.md`](../design/pahoe-image.md).
 
 ## Roadmap TODOs
 

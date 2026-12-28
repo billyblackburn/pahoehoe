@@ -306,6 +306,22 @@ static VkResult validate_image_info_common(const vkinterop_device_t *device,
                   "to a single allocation and exports one DMA-BUF fd");
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
+    if (info->view_format_count > VKINTEROP_MAX_IMAGE_VIEW_FORMATS) {
+        set_error("view_format_count %u exceeds VKINTEROP_MAX_IMAGE_VIEW_FORMATS (%u)",
+                  info->view_format_count, VKINTEROP_MAX_IMAGE_VIEW_FORMATS);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (info->view_format_count > 0 &&
+        (info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) == 0) {
+        set_error("view_formats require VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT in info.flags");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
+        (info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 &&
+        info->view_format_count == 0) {
+        set_error("DRM_FORMAT_MODIFIER_EXT with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT requires non-empty view_formats");
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
     if (info->plane_count > VKINTEROP_MAX_IMAGE_PLANES) {
         set_error("plane_count %u exceeds VKINTEROP_MAX_IMAGE_PLANES (%u)",
                   info->plane_count, VKINTEROP_MAX_IMAGE_PLANES);
@@ -479,6 +495,12 @@ static VkResult query_image_support_impl(const vkinterop_device_t *device,
         .drmFormatModifier = info->drm_modifier,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
+    VkImageFormatListCreateInfo format_list = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+        .pNext = NULL,
+        .viewFormatCount = info->view_format_count,
+        .pViewFormats = info->view_format_count > 0 ? info->view_formats : NULL,
+    };
     VkPhysicalDeviceImageFormatInfo2 format_info = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
         .format = info->format,
@@ -487,12 +509,16 @@ static VkResult query_image_support_impl(const vkinterop_device_t *device,
         .usage = info->usage,
         .flags = info->flags,
     };
+    const void *next = &external_info;
     if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
-        format_info.pNext = &modifier_info;
-        modifier_info.pNext = &external_info;
-    } else {
-        format_info.pNext = &external_info;
+        modifier_info.pNext = next;
+        next = &modifier_info;
     }
+    if (info->view_format_count > 0) {
+        format_list.pNext = next;
+        next = &format_list;
+    }
+    format_info.pNext = next;
 
     VkExternalImageFormatProperties external_properties = {
         .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
@@ -598,6 +624,15 @@ static VkResult create_external_image(const vkinterop_device_t *device,
         }
     }
 
+    VkImageFormatListCreateInfo view_format_list = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+        .pNext = external_info.pNext,
+        .viewFormatCount = info->view_format_count,
+        .pViewFormats = info->view_format_count > 0 ? info->view_formats : NULL,
+    };
+    if (info->view_format_count > 0) {
+        external_info.pNext = &view_format_list;
+    }
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .pNext = &external_info,

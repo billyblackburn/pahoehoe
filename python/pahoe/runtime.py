@@ -21,6 +21,7 @@ from .slang_rt import (
     Reflection,
     RuntimeCompileResult,
     _normalize_opt_level,
+    _spv_uses_image_or_sampler,
     compile_source_inprocess,
     compile_source_slangc,
     is_inprocess_slang_available,
@@ -145,6 +146,24 @@ class _PahoeExternalBufferDescC(ctypes.Structure):
         ("size", ctypes.c_uint64),
         ("allocation_size", ctypes.c_uint64),
         ("device_uuid", ctypes.c_uint8 * 16),
+    ]
+
+
+class _PahoeKernelResourceDescC(ctypes.Structure):
+    _fields_ = [
+        ("binding", ctypes.c_uint32),
+        ("set", ctypes.c_uint32),
+        ("kind", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class _PahoeKernelArgC(ctypes.Structure):
+    _fields_ = [
+        ("resource", ctypes.c_void_p),
+        ("image_plane", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("sampler", ctypes.c_void_p),
     ]
 
 
@@ -301,6 +320,28 @@ def _lib() -> ctypes.CDLL:
     lib.pahoe_kernel_create.restype = ctypes.c_void_p
     lib.pahoe_kernel_destroy.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.pahoe_kernel_destroy.restype = None
+    lib.pahoe_kernel_create_ex.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_char_p,
+        ctypes.POINTER(_PahoeKernelResourceDescC),
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.pahoe_kernel_create_ex.restype = ctypes.c_void_p
+    lib.pahoe_dispatch_resources.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(_PahoeKernelArgC),
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    lib.pahoe_dispatch_resources.restype = ctypes.c_int32
 
     lib.pahoe_flush.argtypes = [ctypes.c_void_p]
     lib.pahoe_flush.restype = ctypes.c_int32
@@ -647,6 +688,93 @@ class ExternalSemaphore:
             pass
 
 
+_KERNEL_RES_STORAGE_BUFFER = 0
+_KERNEL_RES_SAMPLED_IMAGE = 1
+_KERNEL_RES_STORAGE_IMAGE = 2
+_KERNEL_RES_SAMPLER = 3
+_KERNEL_RES_COMBINED_IMAGE_SAMPLER = 4
+_KERNEL_RES_UNUSED_FLAG = 1
+_MAX_KERNEL_RESOURCES = 16
+
+
+def _iter_reflection_resources(refl: Reflection) -> tuple[tuple[int, object], ...]:
+    entries: list[tuple[int, object]] = []
+    for bb in refl.buffers:
+        entries.append((_KERNEL_RES_STORAGE_BUFFER, bb))
+    for im in refl.images:
+        kind = _KERNEL_RES_STORAGE_IMAGE if im.writable else _KERNEL_RES_SAMPLED_IMAGE
+        entries.append((kind, im))
+    for sb in refl.samplers:
+        entries.append((_KERNEL_RES_SAMPLER, sb))
+    entries.sort(key=lambda item: item[1].binding)
+    return tuple(entries)
+
+
+def _validate_m1_resources(
+    refl: Reflection,
+    *,
+    module_name: str,
+    entry: str,
+    spv: bytes,
+) -> Optional[tuple[tuple[int, object], ...]]:
+    if refl.unsupported:
+        details = ", ".join(
+            f"{u.name!r} (shape={u.shape}, type_kind={u.type_kind}, binding={u.binding})"
+            for u in refl.unsupported
+        )
+        raise ValueError(
+            f"Kernel {module_name}:{entry} declares unsupported descriptor resource(s): {details}. "
+            "M1 supports StructuredBuffer/ByteAddressBuffer, non-array 2D Texture2D/RWTexture2D, "
+            "and SamplerState resources on set 0."
+        )
+    if not refl.images and not refl.samplers:
+        if _spv_uses_image_or_sampler(spv):
+            raise RuntimeError(
+                f"Kernel {module_name}:{entry} uses image/sampler descriptors, but reflection did not "
+                "report image/sampler bindings. Image kernels require the in-process Slang compiler "
+                "(libpahoe_slang.so) for descriptor-kind reflection."
+            )
+        return None
+    for im in refl.images:
+        if im.combined:
+            raise ValueError(
+                f"Image binding {im.name!r} (binding {im.binding}) is a Slang combined Sampler2D, which "
+                "is not supported by the Python M1 dispatch surface; declare Texture2D + SamplerState "
+                "as separate bindings instead."
+            )
+        if im.shape != "2d" or im.is_array or im.multisample or im.shadow:
+            raise ValueError(
+                f"Image binding {im.name!r} (binding {im.binding}) has shape={im.shape!r}, "
+                f"array={im.is_array}, multisample={im.multisample}, shadow={im.shadow}; "
+                "M1 supports only non-array, non-multisample 2D textures."
+            )
+    entries = _iter_reflection_resources(refl)
+    if not entries or len(entries) > _MAX_KERNEL_RESOURCES:
+        raise ValueError(
+            f"Kernel {module_name}:{entry} declares {len(entries)} descriptor resources; "
+            f"M1 supports 1..{_MAX_KERNEL_RESOURCES}."
+        )
+    if len(refl.buffers) > 8:
+        raise ValueError(
+            f"Kernel {module_name}:{entry} declares {len(refl.buffers)} storage buffers; "
+            "pahoehoe allows at most 8 SSBOs."
+        )
+    seen: set[int] = set()
+    for _kind, obj in entries:
+        if obj.set != 0:
+            raise ValueError(
+                f"Kernel {module_name}:{entry} descriptor {obj.name!r} uses descriptor set {obj.set}; "
+                "pahoehoe M1 requires set 0 for all resources."
+            )
+        if obj.binding in seen:
+            raise ValueError(
+                f"Kernel {module_name}:{entry} declares duplicate descriptor binding {obj.binding} "
+                f"({obj.name!r})."
+            )
+        seen.add(obj.binding)
+    return entries
+
+
 class Kernel:
     """Compiled Vulkan compute pipeline loaded from Slang SPIR-V."""
 
@@ -662,6 +790,7 @@ class Kernel:
         entry: str = "main",
         source: str = "",
         slang_source: Optional[str] = None,
+        versioned: bool = False,
     ):
         self._device = device
         self._ptr = ptr
@@ -673,6 +802,12 @@ class Kernel:
         self.entry = entry
         self.source = source
         self.slang_source = slang_source
+        self._versioned = bool(versioned)
+        self._resource_entries = (
+            _iter_reflection_resources(reflection)
+            if (self._versioned and reflection is not None)
+            else ()
+        )
         self._label = f"{Path(source).name}:{entry}" if source else entry
 
     def describe(self) -> str:
@@ -685,6 +820,13 @@ class Kernel:
             mode = "rw" if bb.writable else "ro"
             unused = "" if bb.used else " (unused)"
             parts.append(f"{bb.name}: {mode}[{bb.binding}]{unused}")
+        for ib in getattr(r, "images", ()):
+            mode = "rw" if ib.writable else "ro"
+            unused = "" if ib.used else " (unused)"
+            parts.append(f"{ib.name}: image<{ib.result_type}>[{ib.binding}]{unused}")
+        for sb in getattr(r, "samplers", ()):
+            unused = "" if sb.used else " (unused)"
+            parts.append(f"{sb.name}: sampler[{sb.binding}]{unused}")
         auto_fields = {"n", "width", "height"}
         for pf in r.push_fields:
             tname = pf.dtype if pf.count == 1 else f"{pf.dtype}[{pf.count}]"
@@ -726,6 +868,16 @@ class Kernel:
             val = bb.name if bb.used else f"{bb.name} (unused)"
             buf_rows.append((f"[{bb.binding}] {mode}", val))
 
+        img_rows: list[tuple[str, str]] = []
+        for ib in getattr(r, "images", ()):
+            mode = "rw" if ib.writable else "ro"
+            val = f"{ib.name} <{ib.result_type}>" if ib.used else f"{ib.name} <{ib.result_type}> (unused)"
+            img_rows.append((f"[{ib.binding}] {mode}", val))
+        smp_rows: list[tuple[str, str]] = []
+        for sb in getattr(r, "samplers", ()):
+            val = sb.name if sb.used else f"{sb.name} (unused)"
+            smp_rows.append((f"[{sb.binding}]", val))
+
         auto_fields = {"n", "width", "height"}
         push_rows: list[tuple[str, str]] = []
         for pf in r.push_fields:
@@ -740,6 +892,10 @@ class Kernel:
             ("Buffers", buf_rows),
             ("Push constants", push_rows),
         ]
+        if img_rows:
+            sections.append(("Images", img_rows))
+        if smp_rows:
+            sections.append(("Samplers", smp_rows))
         return render_box(f"Kernel · {r.entry}", sections, color=color)
 
     def __repr__(self) -> str:
@@ -766,6 +922,9 @@ class Kernel:
         """
         if self.reflection is None:
             raise RuntimeError("Keyword dispatch requires reflection metadata (use compile_kernel / load_slang_source).")
+        if self._versioned:
+            self._call_versioned(grid=grid, threads=threads, push=push, kwargs=kwargs)
+            return
 
         push_field_names = {f.name for f in self.reflection.push_fields}
         known_names = {bb.name for bb in self.reflection.buffers} | push_field_names
@@ -840,6 +999,229 @@ class Kernel:
                 )
         self.dispatch(bufs, grid, push=packed_push)
 
+    def _call_versioned(
+        self,
+        *,
+        grid: Optional[Tuple[int, int, int]],
+        threads: Optional[int | Tuple[int, ...]],
+        push: Optional[bytes],
+        kwargs: dict[str, Any],
+    ) -> None:
+        from .image import Image, ImagePlane
+        from .sampler import Sampler
+
+        r = self.reflection
+        assert r is not None
+        push_field_names = {f.name for f in r.push_fields}
+        known_names = (
+            {bb.name for bb in r.buffers}
+            | {ib.name for ib in r.images}
+            | {sb.name for sb in r.samplers}
+            | push_field_names
+        )
+        unknown = [k for k in kwargs if k not in known_names]
+        if unknown:
+            raise TypeError(
+                f"Unexpected keyword argument(s) for kernel {r.entry!r}: {', '.join(sorted(unknown))}"
+            )
+        if push is not None:
+            supplied_push = sorted(k for k in kwargs if k in push_field_names)
+            if supplied_push:
+                raise TypeError(
+                    f"Cannot pass both raw push= bytes and push-constant keyword argument(s): {', '.join(supplied_push)}"
+                )
+
+        specs: list[tuple[int, int, int, int, str, bool]] = []
+        target_kind: Optional[str] = None
+        target_obj: Any = None
+        first_candidate: Optional[tuple[str, Any]] = None
+        for kind, obj in self._resource_entries:
+            name = obj.name
+            used = bool(getattr(obj, "used", True))
+            if name not in kwargs:
+                if not used:
+                    specs.append((kind, 0, 0, 0, name, False))
+                    continue
+                what = (
+                    "buffer" if kind == _KERNEL_RES_STORAGE_BUFFER
+                    else "image" if kind in (_KERNEL_RES_SAMPLED_IMAGE, _KERNEL_RES_STORAGE_IMAGE)
+                    else "sampler"
+                )
+                raise KeyError(f"Missing required {what} argument {name!r} (binding {obj.binding})")
+            val = kwargs[name]
+            if kind == _KERNEL_RES_STORAGE_BUFFER:
+                rb = getattr(val, "buffer", val)
+                if not getattr(rb, "_ptr", 0):
+                    raise RuntimeError(f"Buffer argument {name!r} is closed")
+                if getattr(rb, "_device", None) is not self._device:
+                    raise ValueError(f"Buffer argument {name!r} belongs to a different Device")
+                specs.append((kind, int(rb._ptr), 0, 0, name, True))
+                if first_candidate is None:
+                    first_candidate = ("buffer", val)
+                if getattr(obj, "writable", False) and target_kind is None:
+                    target_kind, target_obj = "buffer", val
+            elif kind in (_KERNEL_RES_SAMPLED_IMAGE, _KERNEL_RES_STORAGE_IMAGE):
+                if isinstance(val, ImagePlane):
+                    img, plane = val.image, int(val.plane)
+                elif isinstance(val, Image):
+                    img, plane = val, 0
+                else:
+                    raise TypeError(
+                        f"Image argument {name!r} expects a pahoe.Image or pahoe.ImagePlane, "
+                        f"got {type(val).__name__}"
+                    )
+                if not isinstance(img, Image):
+                    raise TypeError(f"ImagePlane argument {name!r} does not wrap a pahoe.Image")
+                if not getattr(img, "_ptr", 0) or not getattr(self._device, "_ptr", 0):
+                    raise RuntimeError(f"Image argument {name!r} is closed")
+                if img._device is not self._device:
+                    raise ValueError(f"Image argument {name!r} belongs to a different Device")
+                if plane < 0 or plane >= img.plane_count:
+                    raise ValueError(
+                        f"Image argument {name!r} plane {plane} is out of range "
+                        f"({img.format} has {img.plane_count} logical plane(s))"
+                    )
+                if kind == _KERNEL_RES_STORAGE_IMAGE:
+                    if "storage" not in img.usage:
+                        raise ValueError(
+                            f"Image argument {name!r} lacks 'storage' usage; create it with usage including 'storage'"
+                        )
+                    if img.format == "nv12":
+                        raise ValueError(
+                            f"Image argument {name!r} is NV12; storage images cannot be multi-planar (sample planes instead)"
+                        )
+                    specs.append((kind, int(img._ptr), plane, 0, name, True))
+                    if first_candidate is None:
+                        first_candidate = ("image", img)
+                    if target_kind is None:
+                        target_kind, target_obj = "image", img
+                else:
+                    if "sampled" not in img.usage:
+                        raise ValueError(
+                            f"Image argument {name!r} lacks 'sampled' usage; create it with usage including 'sampled'"
+                        )
+                    specs.append((kind, int(img._ptr), plane, 0, name, True))
+                    if first_candidate is None:
+                        first_candidate = ("image", img)
+            elif kind == _KERNEL_RES_SAMPLER:
+                if not isinstance(val, Sampler):
+                    raise TypeError(
+                        f"Sampler argument {name!r} expects a pahoe.Sampler, got {type(val).__name__}"
+                    )
+                if not getattr(val, "_ptr", 0):
+                    raise RuntimeError(f"Sampler argument {name!r} is closed")
+                if val._device is not self._device:
+                    raise ValueError(f"Sampler argument {name!r} belongs to a different Device")
+                specs.append((kind, int(val._ptr), 0, 0, name, True))
+            else:
+                raise RuntimeError(
+                    f"Resource {name!r} uses unsupported manifest kind {kind} in Python dispatch"
+                )
+
+        if target_kind is None and first_candidate is not None:
+            target_kind, target_obj = first_candidate
+
+        tx, ty, tz = r.threadgroup
+        tx, ty, tz = max(tx, 1), max(ty, 1), max(tz, 1)
+        target_shape: tuple[int, ...] = ()
+        target_image: Any = None
+        if target_kind == "buffer":
+            target_shape = tuple(getattr(target_obj, "shape", ()))
+        elif target_kind == "image":
+            target_image = target_obj
+
+        if grid is None:
+            if threads is not None:
+                t_seq = (int(threads),) if isinstance(threads, int) else tuple(int(v) for v in threads)
+                nx = t_seq[0] if len(t_seq) >= 1 else 1
+                ny = t_seq[1] if len(t_seq) >= 2 else 1
+                nz = t_seq[2] if len(t_seq) >= 3 else 1
+                grid = ((nx + tx - 1) // tx, (ny + ty - 1) // ty, (nz + tz - 1) // tz)
+            elif target_shape:
+                total = int(np.prod(target_shape)) if target_shape else 0
+                if ty > 1 and len(target_shape) >= 2:
+                    w = int(target_shape[-1])
+                    h = int(target_shape[-2])
+                    d = int(np.prod(target_shape[:-2])) if len(target_shape) > 2 else 1
+                    grid = ((w + tx - 1) // tx, (h + ty - 1) // ty, (d + tz - 1) // tz)
+                else:
+                    grid = ((total + tx - 1) // tx, 1, 1)
+            elif target_image is not None:
+                w, h = int(target_image.width), int(target_image.height)
+                if ty > 1:
+                    grid = ((w + tx - 1) // tx, (h + ty - 1) // ty, 1)
+                else:
+                    total = w * h
+                    grid = ((total + tx - 1) // tx, 1, 1)
+            else:
+                raise ValueError("Cannot infer dispatch grid without `grid`, `threads`, or a resource argument.")
+
+        push_vals = dict(kwargs)
+        if target_shape:
+            if "n" in push_field_names and "n" not in push_vals:
+                push_vals["n"] = int(np.prod(target_shape)) if target_shape else 0
+            if len(target_shape) >= 2:
+                if "width" in push_field_names and "width" not in push_vals:
+                    push_vals["width"] = int(target_shape[-1])
+                if "height" in push_field_names and "height" not in push_vals:
+                    push_vals["height"] = int(target_shape[-2])
+        elif target_image is not None:
+            if "width" in push_field_names and "width" not in push_vals:
+                push_vals["width"] = int(target_image.width)
+            if "height" in push_field_names and "height" not in push_vals:
+                push_vals["height"] = int(target_image.height)
+            if "n" in push_field_names and "n" not in push_vals:
+                push_vals["n"] = int(target_image.width) * int(target_image.height)
+
+        if push is None:
+            packed_push = r.pack_push(push_vals, strict=True)
+        else:
+            packed_push = bytes(push)
+            if len(packed_push) != r.push_bytes:
+                raise ValueError(
+                    f"Raw push= must be exactly {r.push_bytes} bytes for {r.entry!r}, got {len(packed_push)}"
+                )
+        self._dispatch_resources(specs, grid, push=packed_push)
+
+    def _dispatch_resources(
+        self,
+        specs: Sequence[tuple[int, int, int, int, str, bool]],
+        grid: Tuple[int, int, int],
+        push: bytes = b"",
+    ) -> None:
+        if not self._ptr:
+            raise RuntimeError("Cannot dispatch a closed Kernel")
+        n = len(specs)
+        if n != len(self._resource_entries):
+            raise RuntimeError(f"Internal resource argument count mismatch ({n} != {len(self._resource_entries)})")
+        c_args = (_PahoeKernelArgC * n)()
+        for i, (_kind, res_ptr, plane, sampler_ptr, _name, _used) in enumerate(specs):
+            c_args[i].resource = res_ptr or None
+            c_args[i].image_plane = int(plane)
+            c_args[i].reserved = 0
+            c_args[i].sampler = sampler_ptr or None
+        push_buf = ctypes.create_string_buffer(push, len(push)) if push else None
+        with self._device._lock:
+            rc = _lib().pahoe_dispatch_resources(
+                self._device._ptr,
+                self._ptr,
+                c_args,
+                n,
+                ctypes.addressof(push_buf) if push_buf is not None else None,
+                len(push),
+                int(grid[0]),
+                int(grid[1]),
+                int(grid[2]),
+            )
+            if rc == 0:
+                self._device._record(
+                    "dispatches",
+                    0,
+                    f"dispatch {self._label} grid={tuple(int(g) for g in grid)} resources={n}",
+                )
+        if rc != 0:
+            raise RuntimeError(f"pahoe_dispatch_resources failed: {_err()}")
+
     def dispatch(
         self,
         buffers: Sequence[object],
@@ -848,6 +1230,10 @@ class Kernel:
     ) -> None:
         if not self._ptr:
             raise RuntimeError("Cannot dispatch a closed Kernel")
+        if self._versioned:
+            raise RuntimeError(
+                "This kernel uses M1 image/sampler resources; use keyword dispatch kernel(...) instead of dispatch(buffers=...)."
+            )
         raw_bufs = [getattr(b, "buffer", b) for b in buffers]
         for idx, rb in enumerate(raw_bufs):
             if not getattr(rb, "_ptr", 0):
@@ -918,6 +1304,7 @@ class Device:
         self._live_buffers: weakref.WeakSet[Buffer] = weakref.WeakSet()
         self._live_semaphores: weakref.WeakSet[ExternalSemaphore] = weakref.WeakSet()
         self._live_images: weakref.WeakSet = weakref.WeakSet()
+        self._live_samplers: weakref.WeakSet = weakref.WeakSet()
         self._dummy_buf: Optional[Buffer] = None
         self._stats = {
             "dispatches": 0,
@@ -1247,6 +1634,37 @@ class Device:
             self._live_semaphores.add(sem)
         return sem
 
+    def create_sampler(
+        self,
+        *,
+        mag_filter: Any = "nearest",
+        min_filter: Optional[Any] = None,
+        mipmap_mode: Any = "nearest",
+        address_u: Any = "clamp_to_edge",
+        address_v: Optional[Any] = None,
+        address_w: Optional[Any] = None,
+        min_lod: float = 0.0,
+        max_lod: float = 0.0,
+        anisotropy: bool = False,
+        max_anisotropy: float = 1.0,
+    ) -> Any:
+        """Create a Vulkan sampler for M1 image/sampler kernels (owned by this Device)."""
+        from .sampler import _create_sampler
+
+        return _create_sampler(
+            self,
+            mag_filter=mag_filter,
+            min_filter=min_filter,
+            mipmap_mode=mipmap_mode,
+            address_u=address_u,
+            address_v=address_v,
+            address_w=address_w,
+            min_lod=min_lod,
+            max_lod=max_lod,
+            anisotropy=anisotropy,
+            max_anisotropy=max_anisotropy,
+        )
+
     def image_capabilities(
         self,
         *,
@@ -1529,6 +1947,39 @@ class Device:
         if not res.ok or res.reflection is None:
             raise RuntimeError(f"Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
         refl = res.reflection
+        m1_entries = _validate_m1_resources(refl, module_name=module_name, entry=entry, spv=res.spv)
+        if m1_entries is not None:
+            manifest = (_PahoeKernelResourceDescC * len(m1_entries))()
+            for i, (kind, obj) in enumerate(m1_entries):
+                manifest[i].binding = int(obj.binding)
+                manifest[i].set = int(obj.set)
+                manifest[i].kind = int(kind)
+                manifest[i].flags = 0 if getattr(obj, "used", True) else _KERNEL_RES_UNUSED_FLAG
+            spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
+            with self._lock:
+                ptr = _lib().pahoe_kernel_create_ex(
+                    self._ptr,
+                    ctypes.addressof(spv_buf),
+                    len(res.spv),
+                    entry.encode("utf-8"),
+                    manifest,
+                    len(m1_entries),
+                    refl.push_bytes,
+                )
+                if not ptr:
+                    raise RuntimeError(f"pahoe_kernel_create_ex({entry}) failed: {_err()}")
+                return Kernel(
+                    self,
+                    ptr,
+                    len(refl.buffers),
+                    refl.push_bytes,
+                    reflection=refl,
+                    runtime_compile_info=res,
+                    entry=entry,
+                    source=module_name,
+                    slang_source=source_code,
+                    versioned=True,
+                )
         if len(refl.buffers) == 0:
             raise ValueError(
                 f"Kernel {module_name}:{entry} declares 0 storage buffers; pahoehoe requires 1..8 SSBOs on set 0."
@@ -1608,6 +2059,9 @@ class Device:
                 for img in list(self._live_images):
                     img.close()
                 self._live_images.clear()
+                for smp in list(self._live_samplers):
+                    smp.close()
+                self._live_samplers.clear()
                 for buf in list(self._live_buffers):
                     buf.close()
                 self._live_buffers.clear()

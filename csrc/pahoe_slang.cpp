@@ -135,6 +135,65 @@ void append_user_attributes_json(std::ostringstream &os, AttrOwner *owner) {
     os << "]";
 }
 
+std::string resource_shape_name(unsigned shape) {
+    unsigned base = shape & SLANG_RESOURCE_BASE_SHAPE_MASK;
+    switch (base) {
+        case SLANG_TEXTURE_1D: return "1d";
+        case SLANG_TEXTURE_2D: return "2d";
+        case SLANG_TEXTURE_3D: return "3d";
+        case SLANG_TEXTURE_CUBE: return "cube";
+        case SLANG_TEXTURE_BUFFER: return "texture_buffer";
+        case SLANG_STRUCTURED_BUFFER: return "structured_buffer";
+        case SLANG_BYTE_ADDRESS_BUFFER: return "byte_address_buffer";
+        case SLANG_ACCELERATION_STRUCTURE: return "acceleration_structure";
+        case SLANG_TEXTURE_SUBPASS: return "subpass";
+        case SLANG_RESOURCE_NONE: return "none";
+        default: return "other";
+    }
+}
+
+std::string slang_result_base_name(slang::TypeReflection::ScalarType st) {
+    using ST = slang::TypeReflection::ScalarType;
+    switch (st) {
+        case ST::Float32: return "float";
+        case ST::Float64: return "double";
+        case ST::Float16: return "half";
+        case ST::Int32: return "int";
+        case ST::UInt32: return "uint";
+        case ST::Int64: return "int64_t";
+        case ST::UInt64: return "uint64_t";
+        case ST::Int16: return "int16_t";
+        case ST::UInt16: return "uint16_t";
+        case ST::Int8: return "int8_t";
+        case ST::UInt8: return "uint8_t";
+        case ST::Bool: return "bool";
+        default: return "unknown";
+    }
+}
+
+std::string result_type_name(
+    slang::TypeReflection *t,
+    int *out_channels,
+    std::string *out_scalar
+) {
+    *out_channels = 0;
+    *out_scalar = "unknown";
+    if (!t) return "unknown";
+    if (t->getKind() == slang::TypeReflection::Kind::Scalar) {
+        *out_channels = 1;
+        *out_scalar = scalar_type_name(t->getScalarType());
+        return slang_result_base_name(t->getScalarType());
+    }
+    if (t->getKind() == slang::TypeReflection::Kind::Vector) {
+        *out_channels = static_cast<int>(t->getElementCount());
+        *out_scalar = scalar_type_name(t->getScalarType());
+        std::string base = slang_result_base_name(t->getScalarType());
+        return *out_channels > 1 ? base + std::to_string(*out_channels) : base;
+    }
+    const char *name = t->getName();
+    return name ? name : "unknown";
+}
+
 std::string reflect_to_json(
     slang::ProgramLayout *layout,
     slang::IMetadata *metadata,
@@ -178,8 +237,42 @@ std::string reflect_to_json(
         size_t size;
         slang::VariableReflection *var;
     };
+    struct ImageInfo {
+        std::string name;
+        unsigned binding;
+        unsigned set;
+        bool writable;
+        bool used;
+        bool combined;
+        bool is_array;
+        bool multisample;
+        bool shadow;
+        std::string shape;
+        std::string result_type;
+        std::string scalar;
+        int channels;
+        slang::VariableReflection *var;
+    };
+    struct SamplerInfo {
+        std::string name;
+        unsigned binding;
+        unsigned set;
+        bool used;
+        slang::VariableReflection *var;
+    };
+    struct UnsupportedInfo {
+        std::string name;
+        unsigned binding;
+        unsigned set;
+        int type_kind;
+        std::string shape;
+        slang::VariableReflection *var;
+    };
 
     std::vector<BufInfo> buffers;
+    std::vector<ImageInfo> images;
+    std::vector<SamplerInfo> samplers;
+    std::vector<UnsupportedInfo> unsupported;
     std::vector<PushField> push_fields;
     size_t push_bytes = 0;
     bool push_used = false;
@@ -231,35 +324,92 @@ std::string reflect_to_json(
             } else if (
                 cat == slang::ParameterCategory::DescriptorTableSlot ||
                 cat == slang::ParameterCategory::ShaderResource ||
-                cat == slang::ParameterCategory::UnorderedAccess
+                cat == slang::ParameterCategory::UnorderedAccess ||
+                cat == slang::ParameterCategory::SamplerState
             ) {
-                BufInfo bi;
-                bi.name = pname ? pname : ("buf" + std::to_string(i));
-                bi.binding = param->getBindingIndex();
-                bi.set = param->getBindingSpace();
-                bi.writable = false;
-                bi.used = true;
-                bi.var = param->getVariable();
-                auto *t = tlayout->getType();
-                if (t) {
-                    auto access = t->getResourceAccess();
-                    bi.writable = (access == SLANG_RESOURCE_ACCESS_READ_WRITE || access == SLANG_RESOURCE_ACCESS_WRITE);
-                }
+                std::string name = pname ? pname : ("res" + std::to_string(i));
+                unsigned binding = param->getBindingIndex();
+                unsigned set = param->getBindingSpace();
+                bool used = true;
                 if (metadata) {
                     bool u = true;
                     SlangResult rc = metadata->isParameterLocationUsed(
-                        static_cast<SlangParameterCategory>(cat), bi.set, bi.binding, u
+                        static_cast<SlangParameterCategory>(cat), set, binding, u
                     );
                     if (SLANG_FAILED(rc)) {
                         rc = metadata->isParameterLocationUsed(
-                            SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT, bi.set, bi.binding, u
+                            SLANG_PARAMETER_CATEGORY_DESCRIPTOR_TABLE_SLOT, set, binding, u
                         );
                     }
                     if (SLANG_SUCCEEDED(rc)) {
-                        bi.used = u;
+                        used = u;
                     }
                 }
-                buffers.push_back(bi);
+
+                auto *t = tlayout->getType();
+                auto tkind = t ? t->getKind() : slang::TypeReflection::Kind::None;
+                unsigned shape = 0;
+                unsigned access = 0;
+                if (t && tkind == slang::TypeReflection::Kind::Resource) {
+                    shape = t->getResourceShape();
+                    access = t->getResourceAccess();
+                }
+                unsigned base_shape = shape & SLANG_RESOURCE_BASE_SHAPE_MASK;
+                bool writable = (access == SLANG_RESOURCE_ACCESS_READ_WRITE || access == SLANG_RESOURCE_ACCESS_WRITE);
+
+                if (tkind == slang::TypeReflection::Kind::SamplerState) {
+                    SamplerInfo si;
+                    si.name = name;
+                    si.binding = binding;
+                    si.set = set;
+                    si.used = used;
+                    si.var = param->getVariable();
+                    samplers.push_back(si);
+                } else if (
+                    tkind == slang::TypeReflection::Kind::ShaderStorageBuffer ||
+                    (tkind == slang::TypeReflection::Kind::Resource &&
+                     (base_shape == SLANG_STRUCTURED_BUFFER || base_shape == SLANG_BYTE_ADDRESS_BUFFER))
+                ) {
+                    BufInfo bi;
+                    bi.name = name;
+                    bi.binding = binding;
+                    bi.set = set;
+                    bi.writable = writable;
+                    bi.used = used;
+                    bi.var = param->getVariable();
+                    buffers.push_back(bi);
+                } else if (
+                    tkind == slang::TypeReflection::Kind::Resource &&
+                    (base_shape == SLANG_TEXTURE_1D || base_shape == SLANG_TEXTURE_2D ||
+                     base_shape == SLANG_TEXTURE_3D || base_shape == SLANG_TEXTURE_CUBE ||
+                     base_shape == SLANG_TEXTURE_BUFFER || base_shape == SLANG_TEXTURE_SUBPASS)
+                ) {
+                    ImageInfo ii;
+                    ii.name = name;
+                    ii.binding = binding;
+                    ii.set = set;
+                    ii.writable = writable;
+                    ii.used = used;
+                    ii.combined = (shape & SLANG_TEXTURE_COMBINED_FLAG) != 0;
+                    ii.is_array = (shape & SLANG_TEXTURE_ARRAY_FLAG) != 0;
+                    ii.multisample = (shape & SLANG_TEXTURE_MULTISAMPLE_FLAG) != 0;
+                    ii.shadow = (shape & SLANG_TEXTURE_SHADOW_FLAG) != 0;
+                    ii.shape = resource_shape_name(shape);
+                    auto *result_t = t->getResourceResultType();
+                    if (!result_t) result_t = t->getElementType();
+                    ii.result_type = result_type_name(result_t, &ii.channels, &ii.scalar);
+                    ii.var = param->getVariable();
+                    images.push_back(ii);
+                } else {
+                    UnsupportedInfo ui;
+                    ui.name = name;
+                    ui.binding = binding;
+                    ui.set = set;
+                    ui.type_kind = static_cast<int>(tkind);
+                    ui.shape = shape != 0 ? resource_shape_name(shape) : "none";
+                    ui.var = param->getVariable();
+                    unsupported.push_back(ui);
+                }
             }
         }
     }
@@ -274,6 +424,49 @@ std::string reflect_to_json(
            << "\"used\":" << (buffers[i].used ? "true" : "false") << ","
            << "\"attributes\":";
         append_user_attributes_json(os, buffers[i].var);
+        os << "}";
+    }
+    os << "],\"images\":[";
+    for (size_t i = 0; i < images.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"name\":\"" << json_escape(images[i].name) << "\","
+           << "\"binding\":" << images[i].binding << ","
+           << "\"set\":" << images[i].set << ","
+           << "\"writable\":" << (images[i].writable ? "true" : "false") << ","
+           << "\"used\":" << (images[i].used ? "true" : "false") << ","
+           << "\"combined\":" << (images[i].combined ? "true" : "false") << ","
+           << "\"is_array\":" << (images[i].is_array ? "true" : "false") << ","
+           << "\"multisample\":" << (images[i].multisample ? "true" : "false") << ","
+           << "\"shadow\":" << (images[i].shadow ? "true" : "false") << ","
+           << "\"shape\":\"" << json_escape(images[i].shape) << "\","
+           << "\"result_type\":\"" << json_escape(images[i].result_type) << "\","
+           << "\"scalar\":\"" << json_escape(images[i].scalar) << "\","
+           << "\"channels\":" << images[i].channels << ","
+           << "\"attributes\":";
+        append_user_attributes_json(os, images[i].var);
+        os << "}";
+    }
+    os << "],\"samplers\":[";
+    for (size_t i = 0; i < samplers.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"name\":\"" << json_escape(samplers[i].name) << "\","
+           << "\"binding\":" << samplers[i].binding << ","
+           << "\"set\":" << samplers[i].set << ","
+           << "\"used\":" << (samplers[i].used ? "true" : "false") << ","
+           << "\"attributes\":";
+        append_user_attributes_json(os, samplers[i].var);
+        os << "}";
+    }
+    os << "],\"unsupported\":[";
+    for (size_t i = 0; i < unsupported.size(); ++i) {
+        if (i) os << ",";
+        os << "{\"name\":\"" << json_escape(unsupported[i].name) << "\","
+           << "\"binding\":" << unsupported[i].binding << ","
+           << "\"set\":" << unsupported[i].set << ","
+           << "\"type_kind\":" << unsupported[i].type_kind << ","
+           << "\"shape\":\"" << json_escape(unsupported[i].shape) << "\","
+           << "\"attributes\":";
+        append_user_attributes_json(os, unsupported[i].var);
         os << "}";
     }
     os << "],\"push_bytes\":" << push_bytes

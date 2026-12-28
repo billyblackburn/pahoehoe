@@ -66,6 +66,10 @@ struct PahoeSemaphore {
     int32_t handle_type;
 };
 
+struct PahoeSampler {
+    VkSampler sampler;
+};
+
 struct PahoeImage {
     vkinterop_image_t handle;
     uint32_t width;
@@ -80,6 +84,7 @@ struct PahoeImage {
     PahoeImagePlaneLayout plane_layouts[PAHOE_IMAGE_MAX_PLANES];
     VkImageLayout plane_layout_state[PAHOE_IMAGE_MAX_PLANES];
     uint8_t plane_touched[PAHOE_IMAGE_MAX_PLANES];
+    VkImageView plane_views[PAHOE_IMAGE_MAX_PLANES];
 };
 
 #define PAHOE_MAX_INFLIGHT 4u
@@ -151,7 +156,19 @@ struct PahoeKernel {
     VkPipeline pipeline;
     uint32_t num_buffers;
     uint32_t push_bytes;
+    uint8_t versioned;
+    uint32_t num_resources;
+    PahoeKernelResourceDesc resources[PAHOE_MAX_KERNEL_RESOURCES];
 };
+
+static int32_t image_acquire_view(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    int32_t for_storage,
+    VkImageView *out_view
+);
+static VkImageAspectFlags image_aspect_for_plane(const PahoeImage *image, uint32_t plane);
 
 static uint32_t size_to_bucket(uint64_t size, uint64_t *out_cap) {
     uint64_t cap = 256u;
@@ -618,6 +635,17 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
         enabled_features.shaderInt64 = VK_TRUE;
         ctx->has_int64 = 1;
     }
+    /* M1 image/sampler ABI: Slang emits format-less float storage images (Unknown), so
+     * enable the format-less storage image features when the physical device supports them. */
+    if (supported_features.shaderStorageImageWriteWithoutFormat) {
+        enabled_features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+    }
+    if (supported_features.shaderStorageImageReadWithoutFormat) {
+        enabled_features.shaderStorageImageReadWithoutFormat = VK_TRUE;
+    }
+    if (supported_features.shaderStorageImageExtendedFormats) {
+        enabled_features.shaderStorageImageExtendedFormats = VK_TRUE;
+    }
 
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline_supported = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
@@ -754,15 +782,33 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
     }
 
     VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    VkDescriptorPoolSize dps = {
-        .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_BUFFERS,
+    VkDescriptorPoolSize dpss[5] = {
+        {
+            .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_KERNEL_RESOURCES,
+        },
+        {
+            .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_KERNEL_RESOURCES,
+        },
+        {
+            .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_KERNEL_RESOURCES,
+        },
+        {
+            .type = VK_DESCRIPTOR_TYPE_SAMPLER,
+            .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_KERNEL_RESOURCES,
+        },
+        {
+            .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = PAHOE_MAX_BATCH_DISPATCHES * PAHOE_MAX_KERNEL_RESOURCES,
+        },
     };
     VkDescriptorPoolCreateInfo dpci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = PAHOE_MAX_BATCH_DISPATCHES,
-        .poolSizeCount = 1,
-        .pPoolSizes = &dps,
+        .poolSizeCount = 5,
+        .pPoolSizes = dpss,
     };
     for (uint32_t i = 0; i < PAHOE_MAX_INFLIGHT; ++i) {
         ctx->slots[i].cmd_buf = cmd_bufs[i];
@@ -1303,7 +1349,15 @@ int32_t pahoe_dispatch(
     uint32_t gy,
     uint32_t gz
 ) {
-    if (!ctx || !k || !bufs || num_bufs != k->num_buffers) {
+    if (!ctx || !k) {
+        set_error("NULL context or kernel");
+        return -1;
+    }
+    if (k->versioned) {
+        set_error("kernel uses an M1 resource manifest; dispatch it with pahoe_dispatch_resources");
+        return -1;
+    }
+    if (!bufs || num_bufs != k->num_buffers) {
         set_error("buffer count mismatch: got %u, kernel expects %u", num_bufs, k ? k->num_buffers : 0u);
         return -1;
     }
@@ -1389,6 +1443,538 @@ int32_t pahoe_dispatch(
         };
     }
     vkUpdateDescriptorSets(ctx->device, num_bufs, writes, 0, NULL);
+
+    vkCmdBindPipeline(slot->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
+    vkCmdBindDescriptorSets(slot->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->layout, 0, 1, &dset, 0, NULL);
+    if (push_bytes > 0 && push_data) {
+        vkCmdPushConstants(slot->cmd_buf, k->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push_data);
+    }
+    vkCmdDispatch(slot->cmd_buf, gx, gy, gz);
+    ctx->batch_count += 1u;
+    return 0;
+}
+
+static VkDescriptorType kernel_resource_descriptor_type(int32_t kind) {
+    switch (kind) {
+        case PAHOE_KERNEL_RESOURCE_STORAGE_BUFFER: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        case PAHOE_KERNEL_RESOURCE_SAMPLED_IMAGE: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        case PAHOE_KERNEL_RESOURCE_STORAGE_IMAGE: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        case PAHOE_KERNEL_RESOURCE_SAMPLER: return VK_DESCRIPTOR_TYPE_SAMPLER;
+        case PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER: return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        default: return VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    }
+}
+
+static const char *kernel_resource_kind_name(int32_t kind) {
+    switch (kind) {
+        case PAHOE_KERNEL_RESOURCE_STORAGE_BUFFER: return "storage_buffer";
+        case PAHOE_KERNEL_RESOURCE_SAMPLED_IMAGE: return "sampled_image";
+        case PAHOE_KERNEL_RESOURCE_STORAGE_IMAGE: return "storage_image";
+        case PAHOE_KERNEL_RESOURCE_SAMPLER: return "sampler";
+        case PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER: return "combined_image_sampler";
+        default: return "unknown";
+    }
+}
+
+PahoeKernel *pahoe_kernel_create_ex(
+    PahoeContext *ctx,
+    const uint32_t *spv_words,
+    size_t spv_bytes,
+    const char *entry_name,
+    const PahoeKernelResourceDesc *resources,
+    uint32_t num_resources,
+    uint32_t push_bytes
+) {
+    if (!ctx || !spv_words || spv_bytes == 0 || (spv_bytes % 4) != 0) {
+        set_error("invalid SPIR-V payload");
+        return NULL;
+    }
+    if (!resources || num_resources == 0 || num_resources > PAHOE_MAX_KERNEL_RESOURCES) {
+        set_error("resource manifest must declare 1..%u descriptors (got %u)",
+                  PAHOE_MAX_KERNEL_RESOURCES, num_resources);
+        return NULL;
+    }
+    if (push_bytes > PAHOE_MAX_PUSH_BYTES) {
+        set_error("push_bytes %u exceeds limit %u", push_bytes, PAHOE_MAX_PUSH_BYTES);
+        return NULL;
+    }
+    VkDescriptorSetLayoutBinding bindings[PAHOE_MAX_KERNEL_RESOURCES];
+    for (uint32_t i = 0; i < num_resources; ++i) {
+        const PahoeKernelResourceDesc *r = &resources[i];
+        if (r->set != PAHOE_DESCRIPTOR_SET) {
+            set_error("resource %u (%s) uses descriptor set %u; pahoehoe M1 requires set 0",
+                      i, kernel_resource_kind_name(r->kind), r->set);
+            return NULL;
+        }
+        VkDescriptorType dt = kernel_resource_descriptor_type(r->kind);
+        if (dt == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
+            set_error("resource %u has invalid kind %d", i, r->kind);
+            return NULL;
+        }
+        if ((r->flags & ~PAHOE_KERNEL_RESOURCE_FLAG_UNUSED) != 0u) {
+            set_error("resource %u has unknown flags 0x%x", i, r->flags);
+            return NULL;
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (resources[j].binding == r->binding) {
+                set_error("duplicate descriptor binding %u (resources %u and %u)", r->binding, j, i);
+                return NULL;
+            }
+        }
+        bindings[i] = (VkDescriptorSetLayoutBinding){
+            .binding = r->binding,
+            .descriptorType = dt,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        };
+    }
+
+    PahoeKernel *k = (PahoeKernel *)calloc(1, sizeof(PahoeKernel));
+    if (!k) {
+        set_error("out of host memory");
+        return NULL;
+    }
+    k->versioned = 1u;
+    k->num_resources = num_resources;
+    memcpy(k->resources, resources, num_resources * sizeof(PahoeKernelResourceDesc));
+    k->num_buffers = 0u;
+    k->push_bytes = push_bytes;
+
+    VkShaderModuleCreateInfo smci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = spv_bytes,
+        .pCode = spv_words,
+    };
+    VkResult rc = vkCreateShaderModule(ctx->device, &smci, NULL, &k->shader);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateShaderModule failed (VkResult=%d)", (int)rc);
+        free(k);
+        return NULL;
+    }
+    VkDescriptorSetLayoutCreateInfo dslci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = num_resources,
+        .pBindings = bindings,
+    };
+    rc = vkCreateDescriptorSetLayout(ctx->device, &dslci, NULL, &k->dsl);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateDescriptorSetLayout (M1 resource manifest) failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+    VkPushConstantRange pcr = {
+        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        .offset = 0,
+        .size = push_bytes,
+    };
+    VkPipelineLayoutCreateInfo plci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &k->dsl,
+        .pushConstantRangeCount = push_bytes > 0 ? 1u : 0u,
+        .pPushConstantRanges = push_bytes > 0 ? &pcr : NULL,
+    };
+    rc = vkCreatePipelineLayout(ctx->device, &plci, NULL, &k->layout);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreatePipelineLayout (M1 resource manifest) failed (VkResult=%d)", (int)rc);
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+    VkComputePipelineCreateInfo cpci = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = k->shader,
+            .pName = (entry_name && entry_name[0]) ? entry_name : "main",
+        },
+        .layout = k->layout,
+    };
+    rc = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci, NULL, &k->pipeline);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateComputePipelines (M1 resource manifest) failed (VkResult=%d): %s",
+                  (int)rc, vkinterop_last_error());
+        pahoe_kernel_destroy(ctx, k);
+        return NULL;
+    }
+    return k;
+}
+
+PahoeSampler *pahoe_sampler_create(PahoeContext *ctx, const PahoeSamplerDesc *desc) {
+    if (!ctx || !desc) {
+        set_error("NULL argument to pahoe_sampler_create");
+        return NULL;
+    }
+    if (desc->mag_filter < PAHOE_FILTER_NEAREST || desc->mag_filter > PAHOE_FILTER_LINEAR ||
+        desc->min_filter < PAHOE_FILTER_NEAREST || desc->min_filter > PAHOE_FILTER_LINEAR ||
+        desc->mipmap_mode < PAHOE_FILTER_NEAREST || desc->mipmap_mode > PAHOE_FILTER_LINEAR) {
+        set_error("invalid sampler filter/mipmap mode");
+        return NULL;
+    }
+    if (desc->address_u < PAHOE_ADDRESS_REPEAT || desc->address_u > PAHOE_ADDRESS_CLAMP_TO_BORDER ||
+        desc->address_v < PAHOE_ADDRESS_REPEAT || desc->address_v > PAHOE_ADDRESS_CLAMP_TO_BORDER ||
+        desc->address_w < PAHOE_ADDRESS_REPEAT || desc->address_w > PAHOE_ADDRESS_CLAMP_TO_BORDER) {
+        set_error("invalid sampler address mode");
+        return NULL;
+    }
+    if (desc->min_lod < 0.0f || desc->max_lod < 0.0f || desc->min_lod > desc->max_lod) {
+        set_error("invalid sampler LOD range [%f, %f]", desc->min_lod, desc->max_lod);
+        return NULL;
+    }
+    if (desc->anisotropy_enable) {
+        if (!(desc->max_anisotropy > 0.0f) ||
+            desc->max_anisotropy > ctx->props.limits.maxSamplerAnisotropy) {
+            set_error("sampler max_anisotropy %f out of range (device max %f)",
+                      desc->max_anisotropy, ctx->props.limits.maxSamplerAnisotropy);
+            return NULL;
+        }
+    }
+    PahoeSampler *out = (PahoeSampler *)calloc(1, sizeof(PahoeSampler));
+    if (!out) {
+        set_error("out of host memory");
+        return NULL;
+    }
+    VkSamplerCreateInfo sci = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = desc->mag_filter == PAHOE_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+        .minFilter = desc->min_filter == PAHOE_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
+        .mipmapMode = desc->mipmap_mode == PAHOE_FILTER_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        .addressModeU = (VkSamplerAddressMode)(
+            desc->address_u == PAHOE_ADDRESS_REPEAT ? VK_SAMPLER_ADDRESS_MODE_REPEAT :
+            desc->address_u == PAHOE_ADDRESS_MIRRORED_REPEAT ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT :
+            desc->address_u == PAHOE_ADDRESS_CLAMP_TO_EDGE ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER),
+        .addressModeV = (VkSamplerAddressMode)(
+            desc->address_v == PAHOE_ADDRESS_REPEAT ? VK_SAMPLER_ADDRESS_MODE_REPEAT :
+            desc->address_v == PAHOE_ADDRESS_MIRRORED_REPEAT ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT :
+            desc->address_v == PAHOE_ADDRESS_CLAMP_TO_EDGE ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER),
+        .addressModeW = (VkSamplerAddressMode)(
+            desc->address_w == PAHOE_ADDRESS_REPEAT ? VK_SAMPLER_ADDRESS_MODE_REPEAT :
+            desc->address_w == PAHOE_ADDRESS_MIRRORED_REPEAT ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT :
+            desc->address_w == PAHOE_ADDRESS_CLAMP_TO_EDGE ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE :
+            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER),
+        .anisotropyEnable = desc->anisotropy_enable ? VK_TRUE : VK_FALSE,
+        .maxAnisotropy = desc->anisotropy_enable ? desc->max_anisotropy : 1.0f,
+        .compareEnable = VK_FALSE,
+        .compareOp = VK_COMPARE_OP_ALWAYS,
+        .mipLodBias = 0.0f,
+        .minLod = desc->min_lod,
+        .maxLod = desc->max_lod,
+        .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
+        .unnormalizedCoordinates = VK_FALSE,
+    };
+    VkResult rc = vkCreateSampler(ctx->device, &sci, NULL, &out->sampler);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateSampler failed (VkResult=%d)", (int)rc);
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+void pahoe_sampler_destroy(PahoeContext *ctx, PahoeSampler *sampler) {
+    if (!ctx || !sampler) return;
+    if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
+        pahoe_flush(ctx);
+    }
+    if (sampler->sampler) vkDestroySampler(ctx->device, sampler->sampler, NULL);
+    free(sampler);
+}
+
+int32_t pahoe_dispatch_resources(
+    PahoeContext *ctx,
+    PahoeKernel *k,
+    const PahoeKernelArg *args,
+    uint32_t num_args,
+    const void *push_data,
+    uint32_t push_bytes,
+    uint32_t gx,
+    uint32_t gy,
+    uint32_t gz
+) {
+    if (!ctx || !k || !k->versioned) {
+        set_error("pahoe_dispatch_resources requires a kernel created with pahoe_kernel_create_ex");
+        return -1;
+    }
+    if (!args || num_args != k->num_resources) {
+        set_error("resource count mismatch: got %u, kernel expects %u", num_args, k->num_resources);
+        return -1;
+    }
+    if (push_bytes != k->push_bytes) {
+        set_error("push_bytes mismatch: got %u, kernel expects %u", push_bytes, k->push_bytes);
+        return -2;
+    }
+    if (push_bytes > 0 && !push_data) {
+        set_error("push_data is NULL but kernel expects %u push bytes", push_bytes);
+        return -2;
+    }
+
+    VkImageView views[PAHOE_MAX_KERNEL_RESOURCES];
+    PahoeBuffer *bufs[PAHOE_MAX_KERNEL_RESOURCES];
+    PahoeImage *images[PAHOE_MAX_KERNEL_RESOURCES];
+    PahoeSampler *samplers[PAHOE_MAX_KERNEL_RESOURCES];
+    memset(views, 0, sizeof(views));
+    memset(bufs, 0, sizeof(bufs));
+    memset(images, 0, sizeof(images));
+    memset(samplers, 0, sizeof(samplers));
+
+    for (uint32_t i = 0; i < k->num_resources; ++i) {
+        const PahoeKernelResourceDesc *r = &k->resources[i];
+        const PahoeKernelArg *a = &args[i];
+        if (r->flags & PAHOE_KERNEL_RESOURCE_FLAG_UNUSED) {
+            continue;
+        }
+        switch (r->kind) {
+            case PAHOE_KERNEL_RESOURCE_STORAGE_BUFFER: {
+                if (a->image_plane != 0u || a->sampler != NULL) {
+                    set_error("resource %u (%s) is a storage buffer; image_plane/sampler must be unset",
+                              i, r->kind == 0 ? "?" : kernel_resource_kind_name(r->kind));
+                    return -3;
+                }
+                PahoeBuffer *b = (PahoeBuffer *)a->resource;
+                if (!b || !b->buffer) {
+                    set_error("storage buffer argument %u is NULL or destroyed", i);
+                    return -3;
+                }
+                bufs[i] = b;
+                break;
+            }
+            case PAHOE_KERNEL_RESOURCE_SAMPLED_IMAGE:
+            case PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER: {
+                if (a->resource == NULL) {
+                    set_error("image argument %u is NULL", i);
+                    return -3;
+                }
+                if (r->kind == PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER) {
+                    if (!a->sampler) {
+                        set_error("combined image sampler argument %u requires a sampler", i);
+                        return -3;
+                    }
+                } else if (a->sampler != NULL) {
+                    set_error("sampled image argument %u does not take a sampler (use a separate sampler resource)",
+                              i);
+                    return -3;
+                }
+                PahoeImage *img = (PahoeImage *)a->resource;
+                if (!img->handle.image) {
+                    set_error("image argument %u is destroyed", i);
+                    return -3;
+                }
+                if ((img->usage & PAHOE_IMAGE_USAGE_SAMPLED) == 0u) {
+                    set_error("image argument %u (%ux%u format=%d) lacks 'sampled' usage; create it with usage including 'sampled'",
+                              i, img->width, img->height, img->format);
+                    return -4;
+                }
+                if (a->image_plane >= img->plane_count) {
+                    set_error("image argument %u plane %u is out of range (format has %u logical plane(s))",
+                              i, a->image_plane, img->plane_count);
+                    return -4;
+                }
+                if (image_acquire_view(ctx, img, a->image_plane, 0, &views[i]) != 0) {
+                    return -5;
+                }
+                images[i] = img;
+                if (r->kind == PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER) {
+                    PahoeSampler *sp = (PahoeSampler *)a->sampler;
+                    if (!sp->sampler) {
+                        set_error("sampler for combined image argument %u is destroyed", i);
+                        return -3;
+                    }
+                    samplers[i] = sp;
+                }
+                break;
+            }
+            case PAHOE_KERNEL_RESOURCE_STORAGE_IMAGE: {
+                if (a->sampler != NULL) {
+                    set_error("storage image argument %u does not take a sampler", i);
+                    return -3;
+                }
+                PahoeImage *img = (PahoeImage *)a->resource;
+                if (!img || !img->handle.image) {
+                    set_error("storage image argument %u is NULL or destroyed", i);
+                    return -3;
+                }
+                if ((img->usage & PAHOE_IMAGE_USAGE_STORAGE) == 0u) {
+                    set_error("storage image argument %u (%ux%u format=%d) lacks 'storage' usage; create it with usage including 'storage'",
+                              i, img->width, img->height, img->format);
+                    return -4;
+                }
+                if (img->format == PAHOE_IMAGE_FORMAT_NV12) {
+                    set_error("storage image argument %u is NV12; multi-planar storage images are not supported (sample its planes instead)",
+                              i);
+                    return -4;
+                }
+                if (a->image_plane >= img->plane_count) {
+                    set_error("storage image argument %u plane %u is out of range", i, a->image_plane);
+                    return -4;
+                }
+                if (image_acquire_view(ctx, img, a->image_plane, 1, &views[i]) != 0) {
+                    return -5;
+                }
+                images[i] = img;
+                break;
+            }
+            case PAHOE_KERNEL_RESOURCE_SAMPLER: {
+                if (a->image_plane != 0u || a->sampler != NULL) {
+                    set_error("sampler argument %u must not set image_plane or sampler fields", i);
+                    return -3;
+                }
+                PahoeSampler *sp = (PahoeSampler *)a->resource;
+                if (!sp || !sp->sampler) {
+                    set_error("sampler argument %u is NULL or destroyed", i);
+                    return -3;
+                }
+                samplers[i] = sp;
+                break;
+            }
+            default:
+                set_error("resource %u has unsupported kind %d", i, r->kind);
+                return -3;
+        }
+    }
+
+    if (ctx->batch_count >= PAHOE_MAX_BATCH_DISPATCHES) {
+        int32_t frc = pahoe_flush(ctx);
+        if (frc != 0) return frc;
+    }
+    PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
+    if (ctx->batch_count == 0u) {
+        if (slot->in_flight) {
+            int32_t wrc = wait_slot(ctx, ctx->cur_slot);
+            if (wrc != 0) return wrc;
+        }
+        vkResetCommandBuffer(slot->cmd_buf, 0);
+        VkCommandBufferBeginInfo cbbi = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        };
+        VkResult rc = vkBeginCommandBuffer(slot->cmd_buf, &cbbi);
+        if (rc != VK_SUCCESS) {
+            set_error("vkBeginCommandBuffer failed (VkResult=%d)", (int)rc);
+            return -3;
+        }
+    } else {
+        VkMemoryBarrier mb = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        vkCmdPipelineBarrier(
+            slot->cmd_buf,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 1, &mb, 0, NULL, 0, NULL
+        );
+    }
+
+    VkDescriptorSet dset = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo dsai = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = slot->dpool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &k->dsl,
+    };
+    VkResult rc = vkAllocateDescriptorSets(ctx->device, &dsai, &dset);
+    if (rc != VK_SUCCESS) {
+        set_error("vkAllocateDescriptorSets failed (VkResult=%d)", (int)rc);
+        return -7;
+    }
+
+    /* Transition bound images to GENERAL (valid for sampled + storage descriptors) and
+     * order them against prior transfers/dispatches. */
+    for (uint32_t i = 0; i < k->num_resources; ++i) {
+        const PahoeKernelResourceDesc *r = &k->resources[i];
+        if (!images[i] || (r->flags & PAHOE_KERNEL_RESOURCE_FLAG_UNUSED)) continue;
+        PahoeImage *img = images[i];
+        uint32_t plane = args[i].image_plane;
+        VkImageLayout old_layout = img->plane_layout_state[plane];
+        VkPipelineStageFlags src_stage;
+        VkAccessFlags src_access;
+        if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            src_access = 0u;
+        } else {
+            src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            src_access = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        }
+        VkImageMemoryBarrier ib = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = src_access,
+            .dstAccessMask = (r->kind == PAHOE_KERNEL_RESOURCE_STORAGE_IMAGE)
+                ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
+                : VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = old_layout,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = img->handle.image,
+            .subresourceRange = {
+                .aspectMask = image_aspect_for_plane(img, plane),
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+        };
+        vkCmdPipelineBarrier(slot->cmd_buf, src_stage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, NULL, 0, NULL, 1, &ib);
+        img->plane_layout_state[plane] = VK_IMAGE_LAYOUT_GENERAL;
+        img->plane_touched[plane] = 1u;
+    }
+
+    VkDescriptorBufferInfo dbis[PAHOE_MAX_KERNEL_RESOURCES];
+    VkDescriptorImageInfo iis[PAHOE_MAX_KERNEL_RESOURCES];
+    VkWriteDescriptorSet writes[PAHOE_MAX_KERNEL_RESOURCES];
+    memset(dbis, 0, sizeof(dbis));
+    memset(iis, 0, sizeof(iis));
+    memset(writes, 0, sizeof(writes));
+    uint32_t num_writes = 0;
+    for (uint32_t i = 0; i < k->num_resources; ++i) {
+        const PahoeKernelResourceDesc *r = &k->resources[i];
+        if (r->flags & PAHOE_KERNEL_RESOURCE_FLAG_UNUSED) continue;
+        VkWriteDescriptorSet *w = &writes[num_writes];
+        *w = (VkWriteDescriptorSet){
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = dset,
+            .dstBinding = r->binding,
+            .descriptorCount = 1,
+            .descriptorType = kernel_resource_descriptor_type(r->kind),
+        };
+        if (r->kind == PAHOE_KERNEL_RESOURCE_STORAGE_BUFFER) {
+            dbis[i] = (VkDescriptorBufferInfo){
+                .buffer = bufs[i]->buffer,
+                .offset = 0,
+                .range = VK_WHOLE_SIZE,
+            };
+            w->pBufferInfo = &dbis[i];
+        } else if (r->kind == PAHOE_KERNEL_RESOURCE_SAMPLER) {
+            iis[i] = (VkDescriptorImageInfo){
+                .sampler = samplers[i]->sampler,
+                .imageView = VK_NULL_HANDLE,
+                .imageLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            };
+            w->pImageInfo = &iis[i];
+        } else if (r->kind == PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER) {
+            iis[i] = (VkDescriptorImageInfo){
+                .sampler = samplers[i]->sampler,
+                .imageView = views[i],
+                .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            };
+            w->pImageInfo = &iis[i];
+        } else {
+            iis[i] = (VkDescriptorImageInfo){
+                .sampler = VK_NULL_HANDLE,
+                .imageView = views[i],
+                .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            };
+            w->pImageInfo = &iis[i];
+        }
+        ++num_writes;
+    }
+    if (num_writes > 0u) {
+        vkUpdateDescriptorSets(ctx->device, num_writes, writes, 0, NULL);
+    }
 
     vkCmdBindPipeline(slot->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
     vkCmdBindDescriptorSets(slot->cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->layout, 0, 1, &dset, 0, NULL);
@@ -2089,6 +2675,25 @@ static uint32_t image_logical_planes(int32_t format) {
     return format == PAHOE_IMAGE_FORMAT_NV12 ? 2u : 1u;
 }
 
+static VkImageCreateFlags image_create_flags(int32_t format) {
+    /* Multi-planar NV12 plane views need per-plane formats, which Vulkan permits on a
+     * multi-planar image only when the image is created with MUTABLE_FORMAT. */
+    return format == PAHOE_IMAGE_FORMAT_NV12 ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
+}
+
+static uint32_t image_view_formats(
+    int32_t format,
+    VkFormat *out_formats,
+    uint32_t max_formats
+) {
+    if (format == PAHOE_IMAGE_FORMAT_NV12 && out_formats && max_formats >= 2u) {
+        out_formats[0] = VK_FORMAT_R8_UNORM;
+        out_formats[1] = VK_FORMAT_R8G8_UNORM;
+        return 2u;
+    }
+    return 0u;
+}
+
 static int32_t image_plane_geometry(
     const PahoeImage *img,
     uint32_t plane,
@@ -2124,6 +2729,83 @@ static int32_t image_plane_geometry(
     *out_width = img->width;
     *out_height = img->height;
     *out_nbytes = (uint64_t)img->width * (uint64_t)img->height * (uint64_t)texel;
+    return 0;
+}
+
+static VkImageAspectFlags image_aspect_for_plane(const PahoeImage *image, uint32_t plane) {
+    if (!image) return VK_IMAGE_ASPECT_COLOR_BIT;
+    if (image->format == PAHOE_IMAGE_FORMAT_NV12) {
+        return plane == 0u ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_PLANE_1_BIT;
+    }
+    return VK_IMAGE_ASPECT_COLOR_BIT;
+}
+
+static int32_t image_acquire_view(
+    PahoeContext *ctx,
+    PahoeImage *image,
+    uint32_t plane,
+    int32_t for_storage,
+    VkImageView *out_view
+) {
+    if (!ctx || !image || !out_view) {
+        set_error("NULL argument to image view acquisition");
+        return -1;
+    }
+    if (plane >= image->plane_count || plane >= PAHOE_IMAGE_MAX_PLANES) {
+        set_error("image plane %u out of range (image has %u plane(s))", plane, image->plane_count);
+        return -1;
+    }
+    if (for_storage && image->format == PAHOE_IMAGE_FORMAT_NV12) {
+        set_error("NV12 multi-planar images cannot be bound as storage images; bind plane views as sampled images");
+        return -2;
+    }
+    if (image->plane_views[plane]) {
+        *out_view = image->plane_views[plane];
+        return 0;
+    }
+    VkFormat view_format = VK_FORMAT_UNDEFINED;
+    VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    if (image->format == PAHOE_IMAGE_FORMAT_NV12) {
+        view_format = plane == 0u ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8_UNORM;
+        aspect = plane == 0u ? VK_IMAGE_ASPECT_PLANE_0_BIT : VK_IMAGE_ASPECT_PLANE_1_BIT;
+    } else {
+        VkFormat vkfmt = VK_FORMAT_UNDEFINED;
+        uint32_t texel = 0u;
+        int32_t fmt_planes = 0;
+        if (map_image_format(image->format, &vkfmt, &texel, &fmt_planes) != 0) {
+            set_error("unsupported image format %d for descriptor view", image->format);
+            return -1;
+        }
+        view_format = vkfmt;
+        aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    }
+    VkImageViewCreateInfo ivci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = image->handle.image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = view_format,
+        .components = {
+            .r = VK_COMPONENT_SWIZZLE_IDENTITY,
+            .g = VK_COMPONENT_SWIZZLE_IDENTITY,
+            .b = VK_COMPONENT_SWIZZLE_IDENTITY,
+            .a = VK_COMPONENT_SWIZZLE_IDENTITY,
+        },
+        .subresourceRange = {
+            .aspectMask = aspect,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+    VkImageView view = VK_NULL_HANDLE;
+    VkResult rc = vkCreateImageView(ctx->device, &ivci, NULL, &view);
+    if (rc != VK_SUCCESS) {
+        set_error("vkCreateImageView failed (VkResult=%d) for image format %d plane %u", (int)rc, image->format, plane);
+        return -3;
+    }
+    image->plane_views[plane] = view;
+    *out_view = view;
     return 0;
 }
 
@@ -2186,9 +2868,11 @@ static int32_t query_image_candidate(
         .drm_modifier = vk_modifier,
         .handle_type = (vkinterop_handle_type_t)handle_type,
         .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
-        .flags = 0,
+        .flags = image_create_flags(desc->format),
         .plane_count = 0,
     };
+    info.view_format_count = image_view_formats(
+        desc->format, info.view_formats, VKINTEROP_MAX_IMAGE_VIEW_FORMATS);
     VkExternalMemoryFeatureFlags feats = 0;
     VkResult rc = vkinterop_query_image_support(ctx->vkinterop, &info, &feats);
     if (rc != VK_SUCCESS || feats == 0u) {
@@ -2391,6 +3075,12 @@ void pahoe_image_destroy(PahoeContext *ctx, PahoeImage *image) {
     if (ctx->batch_count > 0u || ctx->inflight_count > 0u) {
         pahoe_flush(ctx);
     }
+    for (uint32_t i = 0; i < PAHOE_IMAGE_MAX_PLANES; ++i) {
+        if (image->plane_views[i]) {
+            vkDestroyImageView(ctx->device, image->plane_views[i], NULL);
+            image->plane_views[i] = VK_NULL_HANDLE;
+        }
+    }
     if (ctx->vkinterop) {
         vkinterop_image_destroy(ctx->vkinterop, &image->handle);
     }
@@ -2528,9 +3218,11 @@ PahoeImage *pahoe_image_import(PahoeContext *ctx, const PahoeExternalImageDesc *
         .drm_modifier = desc->drm_modifier,
         .handle_type = (vkinterop_handle_type_t)handle_type,
         .memory_type_index = VKINTEROP_INVALID_MEMORY_TYPE,
-        .flags = 0,
+        .flags = image_create_flags(desc->format),
         .plane_count = import_plane_count,
     };
+    info.view_format_count = image_view_formats(
+        desc->format, info.view_formats, VKINTEROP_MAX_IMAGE_VIEW_FORMATS);
     for (uint32_t i = 0; i < import_plane_count && i < PAHOE_IMAGE_MAX_PLANES; ++i) {
         info.plane_layouts[i].offset = (VkDeviceSize)desc->plane_layouts[i].offset;
         info.plane_layouts[i].size = (VkDeviceSize)desc->plane_layouts[i].size;

@@ -9,7 +9,9 @@ a compute pipeline, flushes, downloads, and verifies the output. It then exercis
 `PahoeImage` M0 surface: creates an external 2D `rgba8` image, GPU-copies a buffer into it,
 exports/imports the external image handle, copies it back into a buffer, and verifies pixel and
 metadata parity (`pahoe_image_create`, `pahoe_image_export`, `pahoe_image_import`,
-`pahoe_image_copy_from_buffer`, `pahoe_image_copy_to_buffer`).
+`pahoe_image_copy_from_buffer`, `pahoe_image_copy_to_buffer`). Finally it compiles and dispatches
+an M1 image kernel (`Texture2D<float4>` + `SamplerState` → `RWTexture2D<float4>`) through
+`pahoe_kernel_create_ex` / `pahoe_dispatch_resources` and verifies normalized sampled output.
 
 ## Build and run
 

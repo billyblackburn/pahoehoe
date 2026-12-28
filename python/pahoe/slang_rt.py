@@ -54,6 +54,52 @@ class BufferBinding:
 
 
 @dataclass(frozen=True)
+class ImageBinding:
+    name: str
+    binding: int
+    set: int
+    writable: bool
+    used: bool = True
+    shape: str = "2d"
+    combined: bool = False
+    is_array: bool = False
+    multisample: bool = False
+    shadow: bool = False
+    result_type: str = ""
+    scalar: str = ""
+    channels: int = 0
+    attributes: tuple[UserAttribute, ...] = ()
+
+    def find_attribute(self, name: str) -> Optional[UserAttribute]:
+        return _find_attr(self.attributes, name)
+
+
+@dataclass(frozen=True)
+class SamplerBinding:
+    name: str
+    binding: int
+    set: int
+    used: bool = True
+    attributes: tuple[UserAttribute, ...] = ()
+
+    def find_attribute(self, name: str) -> Optional[UserAttribute]:
+        return _find_attr(self.attributes, name)
+
+
+@dataclass(frozen=True)
+class UnsupportedBinding:
+    name: str
+    binding: int
+    set: int
+    type_kind: int = 0
+    shape: str = "none"
+    attributes: tuple[UserAttribute, ...] = ()
+
+    def find_attribute(self, name: str) -> Optional[UserAttribute]:
+        return _find_attr(self.attributes, name)
+
+
+@dataclass(frozen=True)
 class PushField:
     name: str
     dtype: str
@@ -75,6 +121,9 @@ class Reflection:
     push_fields: tuple[PushField, ...]
     push_used: bool = True
     attributes: tuple[UserAttribute, ...] = ()
+    images: tuple[ImageBinding, ...] = ()
+    samplers: tuple[SamplerBinding, ...] = ()
+    unsupported: tuple[UnsupportedBinding, ...] = ()
 
     def find_attribute(self, name: str) -> Optional[UserAttribute]:
         return _find_attr(self.attributes, name)
@@ -256,6 +305,46 @@ def _reflection_to_json(refl: Reflection) -> str:
                 }
                 for b in refl.buffers
             ],
+            "images": [
+                {
+                    "name": im.name,
+                    "binding": im.binding,
+                    "set": im.set,
+                    "writable": im.writable,
+                    "used": im.used,
+                    "shape": im.shape,
+                    "combined": im.combined,
+                    "is_array": im.is_array,
+                    "multisample": im.multisample,
+                    "shadow": im.shadow,
+                    "result_type": im.result_type,
+                    "scalar": im.scalar,
+                    "channels": im.channels,
+                    "attributes": [_attr_to_dict(a) for a in im.attributes],
+                }
+                for im in refl.images
+            ],
+            "samplers": [
+                {
+                    "name": sm.name,
+                    "binding": sm.binding,
+                    "set": sm.set,
+                    "used": sm.used,
+                    "attributes": [_attr_to_dict(a) for a in sm.attributes],
+                }
+                for sm in refl.samplers
+            ],
+            "unsupported": [
+                {
+                    "name": ub.name,
+                    "binding": ub.binding,
+                    "set": ub.set,
+                    "type_kind": ub.type_kind,
+                    "shape": ub.shape,
+                    "attributes": [_attr_to_dict(a) for a in ub.attributes],
+                }
+                for ub in refl.unsupported
+            ],
             "push_bytes": refl.push_bytes,
             "push_used": refl.push_used,
             "push_fields": [
@@ -303,6 +392,61 @@ def _parse_reflection(raw: dict[str, Any], entry: str) -> Reflection:
         )
         for f in raw.get("push_fields", [])
     )
+    imgs = tuple(
+        sorted(
+            (
+                ImageBinding(
+                    name=im["name"],
+                    binding=int(im["binding"]),
+                    set=int(im["set"]),
+                    writable=bool(im["writable"]),
+                    used=bool(im.get("used", True)),
+                    shape=str(im.get("shape", "2d")),
+                    combined=bool(im.get("combined", False)),
+                    is_array=bool(im.get("is_array", False)),
+                    multisample=bool(im.get("multisample", False)),
+                    shadow=bool(im.get("shadow", False)),
+                    result_type=str(im.get("result_type", "")),
+                    scalar=str(im.get("scalar", "")),
+                    channels=int(im.get("channels", 0)),
+                    attributes=tuple(_attr_from_dict(a) for a in (im.get("attributes") or ())),
+                )
+                for im in raw.get("images", [])
+            ),
+            key=lambda x: x.binding,
+        )
+    )
+    samplers = tuple(
+        sorted(
+            (
+                SamplerBinding(
+                    name=sm["name"],
+                    binding=int(sm["binding"]),
+                    set=int(sm["set"]),
+                    used=bool(sm.get("used", True)),
+                    attributes=tuple(_attr_from_dict(a) for a in (sm.get("attributes") or ())),
+                )
+                for sm in raw.get("samplers", [])
+            ),
+            key=lambda x: x.binding,
+        )
+    )
+    unsupported = tuple(
+        sorted(
+            (
+                UnsupportedBinding(
+                    name=ub.get("name", ""),
+                    binding=int(ub.get("binding", 0)),
+                    set=int(ub.get("set", 0)),
+                    type_kind=int(ub.get("type_kind", 0)),
+                    shape=str(ub.get("shape", "none")),
+                    attributes=tuple(_attr_from_dict(a) for a in (ub.get("attributes") or ())),
+                )
+                for ub in raw.get("unsupported", [])
+            ),
+            key=lambda x: x.binding,
+        )
+    )
     return Reflection(
         entry=raw.get("entry", entry),
         threadgroup=(tg[0], tg[1], tg[2]) if len(tg) >= 3 else (1, 1, 1),
@@ -311,6 +455,9 @@ def _parse_reflection(raw: dict[str, Any], entry: str) -> Reflection:
         push_fields=pfs,
         push_used=bool(raw.get("push_used", True)),
         attributes=tuple(_attr_from_dict(a) for a in (raw.get("attributes") or ())),
+        images=imgs,
+        samplers=samplers,
+        unsupported=unsupported,
     )
 
 
@@ -398,6 +545,27 @@ def _spv_used_resource_names(spv: bytes) -> tuple[set[str], set[str]]:
                 push_ids.add(rid)
         i += wc
     return ({names[i] for i in buf_ids if i in names}, {names[i] for i in push_ids if i in names})
+
+
+def _spv_uses_image_or_sampler(spv: bytes) -> bool:
+    """Return True if SPIR-V declares an OpTypeImage/OpTypeSampler/OpTypeSampledImage."""
+    if len(spv) < 20 or len(spv) % 4 != 0:
+        return False
+    words = struct.unpack(f"<{len(spv) // 4}I", spv)
+    if words[0] != 0x07230203:
+        return False
+    i = 5
+    nwords = len(words)
+    while i < nwords:
+        w = words[i]
+        wc = w >> 16
+        op = w & 0xFFFF
+        if wc == 0 or i + wc > nwords:
+            break
+        if op in (25, 26, 27):  # OpTypeImage, OpTypeSampler, OpTypeSampledImage
+            return True
+        i += wc
+    return False
 
 
 def _filter_reflection_with_spv(refl: Reflection, spv: bytes) -> Reflection:

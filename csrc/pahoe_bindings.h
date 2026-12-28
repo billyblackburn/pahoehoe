@@ -14,5 +14,7 @@
 #define PAHOE_DESCRIPTOR_SET 0u
 #define PAHOE_MAX_BUFFERS 8u
 #define PAHOE_MAX_PUSH_BYTES 128u
+/* Versioned M1 resource-manifest kernels: buffers, images, and samplers on set 0. */
+#define PAHOE_MAX_KERNEL_RESOURCES 16u
 
 #endif /* PAHOE_BINDINGS_H */

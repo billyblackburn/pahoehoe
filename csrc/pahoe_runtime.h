@@ -16,6 +16,7 @@ typedef struct PahoeBuffer PahoeBuffer;
 typedef struct PahoeKernel PahoeKernel;
 typedef struct PahoeSemaphore PahoeSemaphore;
 typedef struct PahoeImage PahoeImage;
+typedef struct PahoeSampler PahoeSampler;
 
 /* External memory / semaphore handle types (aligned with vkinterop_handle_type_t). */
 #define PAHOE_EXT_HANDLE_DMA_BUF 0
@@ -170,6 +171,81 @@ typedef struct PahoeImageCaps {
     uint64_t drm_modifier;
     uint32_t plane_count;
 } PahoeImageCaps;
+
+/* Versioned M1 kernel resource manifest (images + samplers on set 0). */
+typedef enum PahoeKernelResourceKind {
+    PAHOE_KERNEL_RESOURCE_STORAGE_BUFFER = 0,
+    PAHOE_KERNEL_RESOURCE_SAMPLED_IMAGE = 1,
+    PAHOE_KERNEL_RESOURCE_STORAGE_IMAGE = 2,
+    PAHOE_KERNEL_RESOURCE_SAMPLER = 3,
+    PAHOE_KERNEL_RESOURCE_COMBINED_IMAGE_SAMPLER = 4
+} PahoeKernelResourceKind;
+
+#define PAHOE_KERNEL_RESOURCE_FLAG_UNUSED (1u << 0)
+
+typedef struct PahoeKernelResourceDesc {
+    uint32_t binding;
+    uint32_t set;
+    int32_t kind;   /* PahoeKernelResourceKind */
+    uint32_t flags; /* PAHOE_KERNEL_RESOURCE_FLAG_UNUSED */
+} PahoeKernelResourceDesc;
+
+typedef struct PahoeKernelArg {
+    const void *resource; /* PahoeBuffer*, PahoeImage*, or PahoeSampler* */
+    uint32_t image_plane; /* logical image plane: 0, or 1 for NV12 UV */
+    uint32_t reserved;
+    const void *sampler;  /* PahoeSampler* for COMBINED_IMAGE_SAMPLER, else NULL */
+} PahoeKernelArg;
+
+/* Vulkan sampler descriptor (M1 image/sampler ABI). */
+typedef enum PahoeFilter {
+    PAHOE_FILTER_NEAREST = 0,
+    PAHOE_FILTER_LINEAR = 1
+} PahoeFilter;
+
+typedef enum PahoeAddressMode {
+    PAHOE_ADDRESS_REPEAT = 0,
+    PAHOE_ADDRESS_MIRRORED_REPEAT = 1,
+    PAHOE_ADDRESS_CLAMP_TO_EDGE = 2,
+    PAHOE_ADDRESS_CLAMP_TO_BORDER = 3
+} PahoeAddressMode;
+
+typedef struct PahoeSamplerDesc {
+    int32_t mag_filter;      /* PahoeFilter */
+    int32_t min_filter;      /* PahoeFilter */
+    int32_t mipmap_mode;     /* PahoeFilter */
+    int32_t address_u;       /* PahoeAddressMode */
+    int32_t address_v;       /* PahoeAddressMode */
+    int32_t address_w;       /* PahoeAddressMode */
+    int32_t reserved;
+    float min_lod;
+    float max_lod;
+    int32_t anisotropy_enable;
+    float max_anisotropy;
+} PahoeSamplerDesc;
+
+PahoeSampler *pahoe_sampler_create(PahoeContext *ctx, const PahoeSamplerDesc *desc);
+void pahoe_sampler_destroy(PahoeContext *ctx, PahoeSampler *sampler);
+PahoeKernel *pahoe_kernel_create_ex(
+    PahoeContext *ctx,
+    const uint32_t *spv_words,
+    size_t spv_bytes,
+    const char *entry_name,
+    const PahoeKernelResourceDesc *resources,
+    uint32_t num_resources,
+    uint32_t push_bytes
+);
+int32_t pahoe_dispatch_resources(
+    PahoeContext *ctx,
+    PahoeKernel *kernel,
+    const PahoeKernelArg *args,
+    uint32_t num_args,
+    const void *push_data,
+    uint32_t push_bytes,
+    uint32_t gx,
+    uint32_t gy,
+    uint32_t gz
+);
 
 typedef struct PahoeVulkanDLPackHandle {
     uint64_t magic;
