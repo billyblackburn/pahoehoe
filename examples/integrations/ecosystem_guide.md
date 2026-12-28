@@ -301,6 +301,33 @@ demos (M3) remain scoped in [`docs/design/pahoe-image.md`](../../docs/design/pah
 
 ---
 
+## Domain plugin protocols
+
+### NetworkX backend plugin (`backend="pahoe"`)
+NetworkX 3.x discovers third-party backends through the standard `networkx.backends`
+entry point. Pahoehoe registers `pahoe.networkx_backend` and converts `nx.Graph` /
+`nx.DiGraph` into a compact CSR backend graph, then runs `pagerank` (GPU power iteration via
+`pahoe.sparse.CSRMatrix`), `bfs_edges` / `bfs_layers`, unweighted and weighted shortest paths,
+`has_path`, and connected / weakly / strongly connected components on Vulkan with cached Slang
+kernels. `networkx` remains an optional dependency (importing NetworkX stays lazy: `pahoe`
+is not imported until the backend is actually used).
+
+```python
+import networkx as nx
+import pahoe
+
+G = nx.karate_club_graph()
+with pahoe.use_device(0) as dev:
+    pr = nx.pagerank(G, backend="pahoe")
+    layers = list(nx.bfs_layers(G, 0, backend="pahoe"))
+    assert nx.is_connected(G, backend="pahoe")
+    print(dev.stats().dispatches, "Vulkan graph dispatches")
+```
+
+Enable it globally with `nx.config.backend_priority.algos = ["pahoe"]`, or per call with
+`backend="pahoe"`. Runnable:
+[`networkx_backend_example.py`](networkx_backend_example.py).
+
 ## What stays upstream
 
 `pahoehoe` keeps `numpy` as its only required dependency and does not ship framework

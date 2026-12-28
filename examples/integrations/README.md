@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 42 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 43 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -59,6 +59,9 @@ ecosystems beyond these surfaces, see the companion
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load/metadata I/O
+
+### Domain plugin protocols (NetworkX backend)
+- [`networkx_backend_example.py`](networkx_backend_example.py) — `backend="pahoe"` for `nx.pagerank`, `bfs_edges`/`bfs_layers`, unweighted/weighted shortest paths, and connected/weak/strong components on Vulkan via `pahoe.sparse` + cached Slang kernels (lazy entry point; `networkx` optional)
 
 ### Notebooks & Live Slang
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython

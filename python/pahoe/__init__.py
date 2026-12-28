@@ -57,6 +57,7 @@ _LAZY_SUBMODULES = frozenset(
         "mcmc",
         "mini_llama",
         "ndimage",
+        "networkx_backend",
         "nn",
         "photonics",
         "random",

@@ -32,6 +32,9 @@ Issues = "https://github.com/billyblackburn/pahoehoe/issues"
 [project.scripts]
 pahoe = "pahoe.__main__:main"
 
+[project.entry-points."networkx.backends"]
+pahoe = "pahoe.networkx_backend"
+
 [project.optional-dependencies]
 apps = [
     "marimo>=0.20",
@@ -46,6 +49,9 @@ arrow = [
     "pyarrow>=14.0",
     "polars>=1.0",
     "duckdb>=1.0",
+]
+networkx = [
+    "networkx>=3.0",
 ]
 
 [tool.scikit-build]

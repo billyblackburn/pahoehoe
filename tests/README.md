@@ -39,6 +39,10 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   SSBO/image/sampler/push kernels, auto-grid/push inference, unused bindings, chained image
   dispatches, imported shared-image compute, usage/device/type validation, unsupported shader
   rejection, and sampler lifecycle; VVL-clean on RADV and Lavapipe.
+- `test_networkx_backend.py` — optional NetworkX backend plugin conformance
+  (`pytest.importorskip("networkx")`): lazy entry-point discovery, PageRank parity/dispatch,
+  BFS edge/layer variants, weighted/unweighted shortest paths, connected/weak/strong
+  components, graph conversion/attributes, and GPU dispatch assertions.
 - `test_c_sdk.py` — installs a standalone C SDK prefix (`pahoe.h`, CMake package, pkg-config)
   and builds/runs `examples/c/smoke.c` (Slang SSBO dispatch + `PahoeImage` roundtrip + M1
   `pahoe_kernel_create_ex`/`pahoe_dispatch_resources` image-kernel roundtrip) against it.

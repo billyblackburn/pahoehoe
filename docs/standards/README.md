@@ -83,6 +83,14 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   existing `ExternalSemaphore`/`Device.flush_sync`. C SDK `PahoeImage`/sampler/kernel-manifest
   APIs and `pahoe_c_smoke` image + image-kernel roundtrips included; M2 conversion kernels and
   M3 ecosystem demos remain scoped in [`docs/design/pahoe-image.md`](../design/pahoe-image.md).
+- **NetworkX backend plugin (`pahoe.networkx_backend`)** — official ``networkx.backends`` entry point
+  (`backend="pahoe"` or ``nx.config.backend_priority.algos = ["pahoe"]``): converts
+  ``nx.Graph``/``nx.DiGraph`` into a compact CSR backend graph and runs PageRank
+  (``pahoe.sparse.CSRMatrix`` + GPU power iteration), BFS distances/layers, unweighted and
+  weighted shortest paths (GPU fixed-point relaxation), and connected/weak/strong components
+  on Vulkan via cached Slang kernels; import stays lazy (importing NetworkX does not import
+  ``pahoe``) and ``networkx`` stays an optional extra. Runnable:
+  [`examples/integrations/networkx_backend_example.py`](../../examples/integrations/networkx_backend_example.py).
 
 ## Roadmap TODOs
 
