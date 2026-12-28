@@ -11,7 +11,7 @@
 Portable across AMD, NVIDIA, Intel, and CPU Lavapipe on Linux `x86_64` and `aarch64`.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=9" alt="One pahoe.Array GPU buffer + pahoe.Image shared through four open interfaces and two new surfaces" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=10" alt="One pahoe.Array GPU buffer shared through four open interfaces and two new surfaces" width="480" />
 </p>
 
 ## See it in action
@@ -107,7 +107,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability interfaces so downstream libraries plug in lazily without extra dependencies. **Each integration uses only the surface(s) it needs.**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=9" alt="Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), two new surfaces (pahoe.Image M0-M3, NetworkX backend plugin), and one shared Vulkan + Slang core" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=10" alt="Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), two new surfaces (pahoe.Image M0-M3, NetworkX backend plugin), and one shared Vulkan + Slang core" width="480" />
 </p>
 
 | Standard | Entry point & status |

@@ -53,7 +53,7 @@
 
   <!-- Core card -->
   <rect x="68" y="358" width="480" height="124" rx="16" fill="url(#coreGrad)" stroke="#f97316" stroke-width="2"/>
-  <text x="96" y="406" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#fff7ed">One pahoe.Array · pahoe.Image</text>
+  <text x="96" y="406" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22" font-weight="700" fill="#fff7ed">One pahoe.Array · Vulkan + Slang</text>
   <text x="96" y="446" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="14.5" fill="#fed7aa">One Vulkan + Slang core · shared everywhere</text>
 
   <!-- Right column: 2x2 Conformance Surface Cards (compact) -->
