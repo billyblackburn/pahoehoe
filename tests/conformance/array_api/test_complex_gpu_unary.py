@@ -380,3 +380,85 @@ def test_complex128_unary_gpu_resident_and_values(name: str, fn, np_fn) -> None:
 
     expected = np_fn(vals)
     _assert_complex_matches(y.to_numpy(), expected, atol=1e-12, rtol=1e-12)
+
+
+def test_complex_reductions_axis_empty_and_prod() -> None:
+    xp = pahoe.array_api
+    vals = np.array([[1.0 + 2.0j, 3.0 - 1.0j], [0.5j, -2.0 + 1.0j]], dtype=np.complex64)
+    with pahoe.Device(0) as dev:
+        x = xp.asarray(vals, device=dev)
+        for axis in (None, 0, 1, ()):
+            got = xp.prod(x, axis=axis)
+            expected = np.prod(vals, axis=axis, dtype=np.complex64)
+            assert got.dtype == xp.complex64
+            assert got.shape == expected.shape
+            np.testing.assert_allclose(np.asarray(got), expected, rtol=1e-5, atol=1e-5)
+        empty_sum = xp.sum(x, axis=())
+        assert empty_sum.dtype == xp.complex64
+        np.testing.assert_allclose(np.asarray(empty_sum), vals, rtol=1e-6, atol=1e-6)
+        empty_all = xp.all(x, axis=())
+        assert empty_all.dtype == xp.bool
+        np.testing.assert_array_equal(np.asarray(empty_all), np.ones(vals.shape, dtype=bool))
+
+
+def test_complex_where_indexing_and_linalg_fallbacks() -> None:
+    xp = pahoe.array_api
+    vals = np.array([1.0 + 2.0j, 3.0 - 4.0j, 5.0 + 6.0j], dtype=np.complex64)
+    mask_np = np.array([True, False, True])
+    idx_np = np.array([2, 0], dtype=np.int32)
+    with pahoe.Device(0) as dev:
+        x = xp.asarray(vals, device=dev)
+        mask = xp.asarray(mask_np, device=dev)
+        zeros_np = np.zeros(vals.shape, dtype=np.complex64)
+        got_where = xp.where(mask, x, xp.asarray(zeros_np, device=dev))
+        np.testing.assert_allclose(np.asarray(got_where), np.where(mask_np, vals, zeros_np), rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(np.asarray(x[mask]), vals[mask_np], rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(
+            np.asarray(xp.compress(mask, x, axis=None)), np.compress(mask_np, vals), rtol=1e-6, atol=1e-6
+        )
+        idx = xp.asarray(idx_np, device=dev)
+        np.testing.assert_allclose(np.asarray(xp.take(x, idx)), vals[idx_np], rtol=1e-6, atol=1e-6)
+        taa = xp.take_along_axis(x[None, :], xp.asarray(idx_np[None, :], device=dev))
+        np.testing.assert_allclose(np.asarray(taa), vals[None, :][:, idx_np], rtol=1e-6, atol=1e-6)
+
+        # Scalar boolean mask prepends a length-1 or length-0 dimension.
+        assert x[xp.asarray(True, device=dev)].shape == (1, 3)
+        assert x[xp.asarray(False, device=dev)].shape == (0, 3)
+
+        # Complex linalg uses the host-staged NumPy fallback and preserves dtypes/shapes.
+        base = np.array([[2.0 + 0.0j, 1.0 - 1.0j], [1.0 + 1.0j, 2.5 + 0.0j]], dtype=np.complex64)
+        a = xp.asarray(base, device=dev)
+        chol_l = xp.linalg.cholesky(a)
+        np.testing.assert_allclose(np.asarray(chol_l), np.linalg.cholesky(base), rtol=1e-5, atol=1e-5)
+        chol_u = xp.linalg.cholesky(a, upper=True)
+        np.testing.assert_allclose(
+            np.asarray(chol_u), np.swapaxes(np.linalg.cholesky(base).conj(), -1, -2), rtol=1e-5, atol=1e-5
+        )
+        det_val = xp.linalg.det(a)
+        assert det_val.dtype == xp.complex64 and det_val.shape == ()
+        np.testing.assert_allclose(np.asarray(det_val), np.linalg.det(base), rtol=1e-5, atol=1e-5)
+        sign, logabs = xp.linalg.slogdet(a)
+        assert sign.dtype == xp.complex64 and logabs.dtype == xp.float32
+        sign_np, logabs_np = np.linalg.slogdet(base)
+        np.testing.assert_allclose(np.asarray(sign), sign_np, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(np.asarray(logabs), logabs_np, rtol=1e-5, atol=1e-5)
+        inv_val = xp.linalg.inv(a)
+        np.testing.assert_allclose(np.asarray(inv_val), np.linalg.inv(base), rtol=1e-5, atol=1e-5)
+        b_mat = np.array([[1.0 + 2.0j, 0.5j], [3.0 - 1.0j, 2.0j]], dtype=np.complex64)
+        sol = xp.linalg.solve(a, xp.asarray(b_mat, device=dev))
+        np.testing.assert_allclose(np.asarray(sol), np.linalg.solve(base, b_mat), rtol=1e-5, atol=1e-5)
+        q, r = xp.linalg.qr(a)
+        assert q.dtype == xp.complex64 and r.dtype == xp.complex64
+        np.testing.assert_allclose(np.asarray(q) @ np.asarray(r), base, rtol=1e-5, atol=1e-5)
+        u, s, vh = xp.linalg.svd(a, full_matrices=False)
+        assert u.dtype == xp.complex64 and s.dtype == xp.float32 and vh.dtype == xp.complex64
+        np.testing.assert_allclose(
+            np.asarray(u) @ np.diag(np.asarray(s)) @ np.asarray(vh), base, rtol=1e-5, atol=1e-5
+        )
+        diag = xp.linalg.diagonal(a)
+        np.testing.assert_allclose(np.asarray(diag), np.diagonal(base), rtol=1e-6, atol=1e-6)
+        vnorm = xp.linalg.vector_norm(a[0])
+        assert vnorm.dtype == xp.float32 and vnorm.shape == ()
+        mnorm = xp.linalg.matrix_norm(a)
+        assert mnorm.dtype == xp.float32 and mnorm.shape == ()
+        assert xp.linalg.matrix_rank(a).dtype == xp.int32

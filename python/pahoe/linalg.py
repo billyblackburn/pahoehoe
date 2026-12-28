@@ -112,6 +112,14 @@ def _linalg_dtype(arr: Array, dev: Device, op: str) -> Tuple[Array, np.dtype, st
     raise NotImplementedError(f"{op} is not implemented for dtype {arr.dtype}")
 
 
+def _complex_host_real_dtype(arr: Array, dev: Device, op: str) -> np.dtype:
+    """Gate complex128 on shaderFloat64 and return the real component dtype."""
+    if arr.dtype == complex128:
+        _require_float64(dev, f"complex128 {op}")
+        return float64
+    return float32
+
+
 def _linalg_promote(a: Array, b: Array, dev: Device, op: str) -> Tuple[Array, Array, np.dtype, str, str]:
     dt = float64 if (a.dtype == float64 or b.dtype == float64) else float32
     if dt == float64:
@@ -314,6 +322,16 @@ def cholesky(a: Any, *, upper: builtins.bool = False, device: Optional[Device] =
     """Compute the Cholesky decomposition of symmetric positive-definite matrix/batch ``a``."""
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        _complex_host_real_dtype(arr, dev, "cholesky")
+        if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
+            raise ValueError(f"cholesky requires square (..., M, M) input (got {arr.shape})")
+        x_np = arr.to_numpy()
+        if x_np.size == 0:
+            return asarray(np.asarray(x_np, dtype=arr.dtype), dtype=arr.dtype, device=dev)
+        l_np = np.linalg.cholesky(x_np).astype(arr.dtype, copy=False)
+        res_np = np.swapaxes(l_np.conj(), -1, -2) if upper else l_np
+        return asarray(np.ascontiguousarray(res_np, dtype=arr.dtype), dtype=arr.dtype, device=dev)
     arr, dt, shader, suffix = _linalg_dtype(arr, dev, "cholesky")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
         raise ValueError(f"cholesky requires square (..., M, M) input (got {arr.shape})")
@@ -485,20 +503,65 @@ def lu_solve(
 
 
 def solve(a: Any, b: Any, *, device: Optional[Device] = None) -> Array:
-    """Solve a linear system ``a @ x = b`` on GPU (supports batched matrices)."""
+    """Solve a linear system ``a @ x = b`` on GPU (supports batched/broadcast matrices)."""
     dev = device or _peer_device(a, b)
     a_arr = _as_gpu(a, device=dev)
-    lu, piv = lu_factor(a_arr, device=dev)
+    b_arr = _as_gpu(b, device=dev)
+    if a_arr.ndim < 2 or a_arr.shape[-2] != a_arr.shape[-1]:
+        raise ValueError(f"solve requires square (..., M, M) input (got {a_arr.shape})")
+    N = a_arr.shape[-1]
+    if b_arr.ndim == 1:
+        if b_arr.shape[0] != N:
+            raise ValueError(f"solve shape mismatch: a={a_arr.shape}, b={b_arr.shape}")
+        squeeze_rhs = True
+        b_mat = b_arr.reshape((1,) * (a_arr.ndim - 2) + (N, 1))
+    elif b_arr.ndim >= 2 and b_arr.shape[-2] == N:
+        squeeze_rhs = False
+        b_mat = b_arr
+    else:
+        raise ValueError(f"solve shape mismatch: a={a_arr.shape}, b={b_arr.shape}")
+
+    batch_shape = _broadcast_shapes(a_arr.shape[:-2], b_mat.shape[:-2])
+    a_shape = batch_shape + (N, N)
+    b_shape = batch_shape + (N, b_mat.shape[-1])
+    a_full = broadcast_to(a_arr, a_shape) if a_arr.shape != a_shape else a_arr
+    b_full = broadcast_to(b_mat, b_shape) if b_mat.shape != b_shape else b_mat
+    out_shape = batch_shape + ((N,) if squeeze_rhs else (N, b_mat.shape[-1]))
+
+    if np.issubdtype(a_full.dtype, np.complexfloating) or np.issubdtype(b_full.dtype, np.complexfloating):
+        dt = _promote(a_full.dtype, b_full.dtype)
+        if dt == complex128:
+            _require_float64(dev, "complex128 solve")
+        if b_full.size == 0:
+            return Array(_alloc_out(dev, out_shape, dt), out_shape, dtype=dt)
+        res_np = np.linalg.solve(
+            a_full.to_numpy().astype(dt, copy=False),
+            b_full.to_numpy().astype(dt, copy=False),
+        )
+        if squeeze_rhs:
+            res_np = res_np[..., 0]
+        return asarray(np.ascontiguousarray(res_np.astype(dt, copy=False)), dtype=dt, device=dev)
+
+    a_rt, b_rt, dt, _, _ = _linalg_promote(a_full, b_full, dev, "solve")
+    if b_rt.size == 0:
+        return Array(_alloc_out(dev, out_shape, dt), out_shape, dtype=dt)
+    lu, piv = lu_factor(a_rt, device=dev)
     diag = diagonal(lu, axis1=-2, axis2=-1)
     if diag.size > 0 and bool(gpu_any(diag == 0.0).to_numpy()):
         raise np.linalg.LinAlgError("Singular matrix")
-    return lu_solve((lu, piv), b, device=dev)
-
+    res = lu_solve((lu, piv), b_rt, device=dev)
+    return squeeze(res, axis=-1) if squeeze_rhs else res
 
 def inv(a: Any, *, device: Optional[Device] = None) -> Array:
     """Compute the multiplicative inverse of a square matrix or batch on GPU."""
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        _complex_host_real_dtype(arr, dev, "inv")
+        if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
+            raise ValueError(f"inv requires square (..., N, N) input (got {arr.shape})")
+        res_np = np.linalg.inv(arr.to_numpy()).astype(arr.dtype, copy=False)
+        return asarray(np.ascontiguousarray(res_np), dtype=arr.dtype, device=dev)
     arr, dt, _, _ = _linalg_dtype(arr, dev, "inv")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
         raise ValueError(f"inv requires square (..., N, N) input (got {arr.shape})")
@@ -511,6 +574,15 @@ def slogdet(a: Any, *, device: Optional[Device] = None) -> SlogdetResult:
     """Compute the sign and natural log of the absolute value of the determinant on GPU."""
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        real_dt = _complex_host_real_dtype(arr, dev, "slogdet")
+        if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
+            raise ValueError(f"slogdet requires square (..., N, N) input (got {arr.shape})")
+        sign_np, logabs_np = np.linalg.slogdet(arr.to_numpy())
+        return SlogdetResult(
+            asarray(np.asarray(sign_np, dtype=arr.dtype), dtype=arr.dtype, device=dev),
+            asarray(np.asarray(logabs_np, dtype=real_dt), dtype=real_dt, device=dev),
+        )
     arr, dt, _, _ = _linalg_dtype(arr, dev, "slogdet")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
         raise ValueError(f"slogdet requires square (..., N, N) input (got {arr.shape})")
@@ -537,7 +609,15 @@ def det(a: Any, *, device: Optional[Device] = None) -> Array:
     """Compute the determinant of a square matrix or batch on GPU."""
     from .array import exp as gpu_exp
 
-    s, logabs = slogdet(a, device=device)
+    dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
+    arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        _complex_host_real_dtype(arr, dev, "det")
+        if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
+            raise ValueError(f"det requires square (..., N, N) input (got {arr.shape})")
+        res_np = np.asarray(np.linalg.det(arr.to_numpy()), dtype=arr.dtype)
+        return asarray(res_np, dtype=arr.dtype, device=dev)
+    s, logabs = slogdet(arr, device=dev)
     return where(s == 0.0, 0.0, s * gpu_exp(logabs))
 
 
@@ -551,6 +631,19 @@ def qr(a: Any, mode: str = "reduced", *, device: Optional[Device] = None) -> Uni
         raise ValueError(f"Unsupported mode {mode!r}; expected 'reduced', 'complete', or 'r'")
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        _complex_host_real_dtype(arr, dev, "qr")
+        if arr.ndim < 2:
+            raise ValueError(f"qr requires at least 2D input (got shape {arr.shape})")
+        res = np.linalg.qr(arr.to_numpy(), mode=mode)
+        if mode == "r":
+            r_np = np.asarray(res, dtype=arr.dtype)
+            return asarray(np.ascontiguousarray(r_np), dtype=arr.dtype, device=dev)
+        q_np, r_np = res
+        return QRResult(
+            asarray(np.ascontiguousarray(q_np.astype(arr.dtype, copy=False)), dtype=arr.dtype, device=dev),
+            asarray(np.ascontiguousarray(r_np.astype(arr.dtype, copy=False)), dtype=arr.dtype, device=dev),
+        )
     arr, dt, shader, suffix = _linalg_dtype(arr, dev, "qr")
     if arr.ndim < 2:
         raise ValueError(f"qr requires at least 2D input (got shape {arr.shape})")
@@ -763,6 +856,22 @@ def svd(
     """Compute Singular Value Decomposition ``a = U @ diag(S) @ Vh`` on GPU."""
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        real_dt = _complex_host_real_dtype(arr, dev, "svd")
+        if arr.ndim < 2:
+            raise ValueError(f"svd requires at least 2D input (got shape {arr.shape})")
+        res = np.linalg.svd(
+            arr.to_numpy(), full_matrices=full_matrices, compute_uv=compute_uv
+        )
+        if not compute_uv:
+            s_np = np.asarray(res, dtype=real_dt)
+            return asarray(s_np, dtype=real_dt, device=dev)
+        u_np, s_np, vh_np = res
+        return SVDResult(
+            asarray(np.ascontiguousarray(u_np.astype(arr.dtype, copy=False)), dtype=arr.dtype, device=dev),
+            asarray(np.asarray(s_np, dtype=real_dt), dtype=real_dt, device=dev),
+            asarray(np.ascontiguousarray(vh_np.astype(arr.dtype, copy=False)), dtype=arr.dtype, device=dev),
+        )
     arr, dt, shader, suffix = _linalg_dtype(arr, dev, "svd")
     if arr.ndim < 2:
         raise ValueError(f"svd requires at least 2D input (got shape {arr.shape})")
@@ -908,7 +1017,10 @@ def matrix_rank(
     """Compute the numerical rank of matrix/batch ``A`` via GPU SVD."""
     dev = device or (_as_gpu(A).device if isinstance(A, Array) else default_device())
     arr = _as_gpu(A, device=dev)
-    arr, dt, _, _ = _linalg_dtype(arr, dev, "matrix_rank")
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        dt = _complex_host_real_dtype(arr, dev, "matrix_rank")
+    else:
+        arr, dt, _, _ = _linalg_dtype(arr, dev, "matrix_rank")
     if arr.ndim < 2:
         return (gpu_any(arr != 0.0)).astype(int32)
     s = svdvals(arr, device=dev)
@@ -1060,6 +1172,24 @@ def vector_norm(
 ) -> Array:
     dev = device or (_as_gpu(x).device if isinstance(x, Array) else default_device())
     arr = _as_gpu(x, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        real_dt = _complex_host_real_dtype(arr, dev, "vector_norm")
+        a_np = np.abs(arr.to_numpy())
+        ax = axis
+        if ord == 2:
+            res_np = np.sqrt(np.sum(a_np * a_np, axis=ax, keepdims=keepdims))
+        elif ord == 1:
+            res_np = np.sum(a_np, axis=ax, keepdims=keepdims)
+        elif ord == math.inf:
+            res_np = np.max(a_np, axis=ax, keepdims=keepdims)
+        elif ord == -math.inf:
+            res_np = np.min(a_np, axis=ax, keepdims=keepdims)
+        elif ord == 0:
+            res_np = np.sum(a_np != 0, axis=ax, keepdims=keepdims)
+        else:
+            pf = float(ord)
+            res_np = np.sum(a_np ** pf, axis=ax, keepdims=keepdims) ** (1.0 / pf)
+        return asarray(np.asarray(res_np, dtype=real_dt), dtype=real_dt, device=dev)
     arr, _, _, _ = _linalg_dtype(arr, dev, "vector_norm")
     if ord == 2:
         return sqrt(gpu_sum(arr * arr, axis=axis, keepdims=keepdims))
@@ -1084,6 +1214,12 @@ def matrix_norm(
 ) -> Array:
     dev = device or (_as_gpu(x).device if isinstance(x, Array) else default_device())
     arr = _as_gpu(x, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        real_dt = _complex_host_real_dtype(arr, dev, "matrix_norm")
+        res_np = np.linalg.norm(
+            arr.to_numpy(), ord=ord, axis=(-2, -1), keepdims=keepdims
+        )
+        return asarray(np.asarray(res_np, dtype=real_dt), dtype=real_dt, device=dev)
     arr, _, _, _ = _linalg_dtype(arr, dev, "matrix_norm")
     if ord in ("fro", None):
         return sqrt(gpu_sum(arr * arr, axis=(-2, -1), keepdims=keepdims))

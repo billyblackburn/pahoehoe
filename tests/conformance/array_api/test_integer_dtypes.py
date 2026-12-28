@@ -373,3 +373,46 @@ def test_integer_shape_manipulation_and_linalg_helpers(dev, name, npdt):
         rtol=1e-5,
         atol=1e-5,
     )
+
+
+@pytest.mark.parametrize("name,npdt", INT_DTYPES)
+def test_integer_empty_axis_reductions_keep_result_dtype(dev, name, npdt):
+    xp = pahoe.array_api
+    dt = _dtype(xp, name)
+    acc = _accum_dtype(name)
+    vals_np = np.array([1, 2, 3], dtype=npdt)
+    x = xp.asarray(vals_np, device=dev)
+
+    for fn, np_fn in ((xp.sum, np.sum), (xp.prod, np.prod)):
+        out = fn(x, axis=())
+        assert out.dtype == acc
+        assert out.shape == x.shape
+        _expect_close(out, np_fn(vals_np, axis=(), dtype=acc), acc)
+        explicit = fn(x, axis=(), dtype=dt)
+        assert explicit.dtype == dt
+        _expect_close(explicit, np_fn(vals_np, axis=(), dtype=npdt), dt)
+
+    for fn, np_fn in ((xp.max, np.max), (xp.min, np.min)):
+        out = fn(x, axis=())
+        assert out.dtype == dt
+        _expect_close(out, np_fn(vals_np, axis=()), dt)
+
+    for fn, np_fn in ((xp.all, np.all), (xp.any, np.any)):
+        out = fn(x, axis=())
+        assert out.dtype == xp.bool
+        assert out.shape == x.shape
+        np.testing.assert_array_equal(np.asarray(out), np_fn(vals_np != 0, axis=()))
+
+
+def test_uint64_asarray_precision_and_take_along_axis_default(dev):
+    xp = pahoe.array_api
+    vals_np = np.array([2**63 + 1, 2**64 - 1, 0], dtype=np.uint64)
+    x = xp.asarray(vals_np.tolist(), dtype=xp.uint64, device=dev)
+    assert x.dtype == xp.uint64
+    np.testing.assert_array_equal(np.asarray(x), vals_np)
+    assert int(x[0]) == 2**63 + 1
+
+    y_np = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.int32)
+    idx_np = np.array([[2, 0], [0, 1]], dtype=np.int32)
+    got = xp.take_along_axis(xp.asarray(y_np, device=dev), xp.asarray(idx_np, device=dev))
+    np.testing.assert_array_equal(np.asarray(got), np.take_along_axis(y_np, idx_np, axis=-1))

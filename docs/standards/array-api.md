@@ -104,9 +104,10 @@ moves data across devices.
     `imag`, `angle`, `+`, `-`, `*`, `/`, `==`, `!=`, `matmul` with C99 Annex G special-value
     handling) and `complex128` (`neg`, `abs`, `square`, `reciprocal`, `conj`, `real`, `imag`,
     `+`, `-`, `*`, `/`, `matmul`).
-  - **Host-staged:** `complex128` transcendentals and `pow` (since SPIR-V `GLSL.std.450` lacks
-    `float64` transcendentals) stay on NumPy's IEEE/C99 complex paths; `complex64` `pow` with
-    `>4D` broadcast shapes stages through the same host fallback.
+  - **Host-staged:** `complex64`/`complex128` `prod` (elementwise complex reductions with
+    `axis=()` remain a casted copy), `complex128` transcendentals and `pow` (since SPIR-V
+    `GLSL.std.450` lacks `float64` transcendentals) stay on NumPy's IEEE/C99 complex paths;
+    `complex64` `pow` with `>4D` broadcast shapes stages through the same host fallback.
 - **`>4D` broadcast/shape ops and advanced indexing:**
   - **GPU-native (zero host downloads):** 4D basic slice `__setitem__` across 32/64/128-bit
     dtypes (`float32`, `int32`, `uint32`, `bool_`, `float64`, `complex64`, `int64`, `uint64`,
@@ -116,6 +117,14 @@ moves data across devices.
 - **General eigensolver & degenerate linalg paths:** `linalg.eig` / `linalg.eigvals` (batched
   non-symmetric), complex `pinv`, and rank-deficient orthonormal completion
   (`_complete_orthonormal_cols`) stage through host NumPy (`linalg.py`).
+- **Complex interop/linalg fallbacks:** `where` on complex dtypes, complex128 indexing/compaction
+  (`take`, `take_along_axis`, `compress`, `put`, boolean `__setitem__`; complex64 indexing remains
+  GPU-native via `index_f64`), complex `linalg` routines (`cholesky`, `det`, `slogdet`, `inv`,
+  `solve`, `qr`, `svd`/`svdvals`, `matrix_rank`, `vector_norm`, `matrix_norm`, `diagonal`, and
+  `matrix_power` via `inv`/matmul), and complex reduction `prod` stage through host NumPy with
+  dtype/shape semantics preserved. Scalar boolean `__getitem__`, empty-axis accumulation dtypes,
+  `take_along_axis` default-axis semantics, and exact uint64 `asarray` conversions are covered by
+  focused conformance tests.
 - **Scalar control-flow readbacks:** data-dependent output lengths/bounds (`nonzero`, `flatnonzero`,
   `argwhere`, `unique*`, `bincount`, `histogram`, `searchsorted` sorter validation) and solver
   singularity checks (`cholesky`, `solve`, `lstsq` rank) read back a scalar flag/count only.
