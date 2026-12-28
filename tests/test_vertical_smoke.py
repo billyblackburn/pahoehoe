@@ -115,6 +115,7 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "sklearn_array_api_example.py": ("sklearn", "scipy"),
     "einops_example.py": ("einops",),
     "array_api_extra_example.py": ("array_api_extra",),
+    "torch_slang_autograd_example.py": ("torch",),
 }
 
 
@@ -140,6 +141,8 @@ import pahoe.photonics
 import pahoe.mini_llama
 import pahoe.gguf
 import pahoe.safetensors
+import pahoe.torch
+import pahoe.torch_bridge
 opts = {list(OPTIONAL_PACKAGES)!r}
 loaded = sorted(p for p in opts if p in sys.modules or any(m.startswith(p + ".") for m in sys.modules))
 assert not loaded, f"Eagerly imported optional packages: {{loaded}}"

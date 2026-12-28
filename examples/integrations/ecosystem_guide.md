@@ -32,6 +32,7 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 | **ADBC drivers** (`postgresql`, `sqlite`, `flightsql`, …) | Arrow C Data | **Recipe** — fetch Arrow records/batches, hand the Arrow payloads to `pahoe.arrow` |
 | **napari / vispy / pygfx / moderngl / rerun** | `vkinterop` `OPAQUE_FD`/`DMA_BUF` + `SYNC_FD` | **C layer / existing Python EGL recipes** — [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) |
 | **PyAV / OpenCV / GStreamer / FFmpeg / PipeWire / libplacebo** | `vkinterop` multi-plane **NV12** DMA-BUF + `SYNC_FD` | **C layer** — `vkinterop_export_image`/`vkinterop_import_image` + `vkinterop_sync_fd`; existing [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) plugin uses the same path |
+| **PyTorch** (`autograd.Function` / Slang `bwd_diff()`) | DLPack + optional `pahoe.torch_slang_op` | **Runnable** — [`torch_slang_autograd_example.py`](torch_slang_autograd_example.py); CPU-staged DLPack milestone 1, zero-copy CUDA/ROCm via `vkinterop` next |
 | **JAX / ONNX Runtime / ExecuTorch** | DLPack (`__dlpack__`/`from_dlpack`) | **Recipe** — CPU-staged default `(1, 0)`; same-backend `kDLVulkan = 7` zero-copy; cross-API via `vkinterop` demos |
 | **ggml / llama.cpp / ncnn** | Vulkan external memory / DLPack | **Recipe / C layer** — share buffers via `vkinterop` when both sides use the same Vulkan device or via CPU DLPack otherwise |
 | **TensorRT / CUDA / ROCm HIP / Intel Level Zero** | `vkinterop` buffers + timeline/`SYNC_FD` | **C layer** — verified/scaffolded demos in [`vkinterop/examples`](https://github.com/billyblackburn/vkinterop/tree/main/examples); Python CUDA recipe in [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) |
@@ -245,7 +246,8 @@ use `vkinterop` directly for FFmpeg/GStreamer/PipeWire/libplacebo image planes, 
 pahoehoe's Python demos for buffer/semaphore handoffs. PyAV (`av`) and OpenCV (`cv2`) can
 also hand decoded NumPy frames to `pahoe.asarray` when zero-copy DMA-BUF plumbing is not
 needed; GStreamer apps can use `GstAppSink`/`videoconvert` or DMA-BUF caps with the C
-layer.
+layer. See [`docs/design/pahoe-image.md`](../../docs/design/pahoe-image.md) for the scoped
+`pahoe.Image` surface that will wrap this path in Python and extend the Slang kernel ABI.
 
 ---
 

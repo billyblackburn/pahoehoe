@@ -215,6 +215,8 @@ void saxpy_sin(uint3 tid : SV_DispatchThreadID) {
 
 For push-constant layouts with arrays or nested structs that reflection cannot pack as scalar/vector fields, pass raw `push=<bytes>` with explicit `grid=`/`threads=`. Inspect any `Array`, `Buffer`, `Kernel`, `Device`, or `AdvisedReport` with `pahoe.show(obj)`.
 
+**PyTorch training & non-Python consumers:** optional `pahoe.torch_slang_op(forward_fn, backward_fn)` wraps Slang `[Differentiable]`/`bwd_diff()` kernels as a `torch.autograd.Function` (see [`examples/integrations/torch_slang_autograd_example.py`](examples/integrations/torch_slang_autograd_example.py); CPU-staged DLPack milestone, zero-copy CUDA/ROCm path next). Standalone CMake builds install a public C11 SDK (`<pahoe/pahoe.h>`, CMake package, pkg-config, shared libraries) for C/C++/Rust/Julia/etc. — see [`csrc/README.md`](csrc/README.md) and [`examples/c/README.md`](examples/c/README.md). Planned next surface: [`pahoe.Image` scope](docs/design/pahoe-image.md) (DMA-BUF/NV12 + `SYNC_FD`).
+
 ## Drop into SciPy
 
 SciPy keeps ownership of the optimizer; `pahoehoe` evaluates objectives and gradients on Vulkan.
@@ -283,7 +285,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ## Examples, zero-copy pipelines & interactive apps
 
-- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, native scikit-learn `array_api_dispatch`, einops, array-api-extra, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
+- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, PyTorch/Slang autograd (`bwd_diff()`), native scikit-learn `array_api_dispatch`, einops, array-api-extra, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
 - **Interactive marimo apps:** [`apps/`](apps/) & [`docs/showcase.md`](docs/showcase.md) — Gray-Scott, N-body, WRI power map, Bayesian HMC, and Live Slang Studio built directly on `compile_kernel`, reflection, and `bwd_diff()`.
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, training/inference frameworks, and dataframe engines stay upstream.*
@@ -305,7 +307,8 @@ pahoehoe/
 
 Subfolder guides: [`shaders/README.md`](shaders/README.md) · [`csrc/README.md`](csrc/README.md) ·
 [`tests/README.md`](tests/README.md) · [`benchmarks/README.md`](benchmarks/README.md) ·
-[`apps/README.md`](apps/README.md) · [`scripts/README.md`](scripts/README.md)
+[`apps/README.md`](apps/README.md) · [`scripts/README.md`](scripts/README.md) ·
+[`examples/c/README.md`](examples/c/README.md)
 
 **Environment variables & diagnostics:**
 - `PAHOE_VALIDATION=1` — enable Vulkan Validation Layers (VVL).

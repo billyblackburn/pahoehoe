@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 41 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 42 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -38,6 +38,7 @@ ecosystems beyond these surfaces, see the companion
 
 ### DLPack & `vkinterop` external interop (`pahoe.dlpack`)
 - [`dlpack_example.py`](dlpack_example.py) — standard CPU DLPack + zero-copy `kDLVulkan` (`vkinterop`) cross-device sharing
+- [`torch_slang_autograd_example.py`](torch_slang_autograd_example.py) — PyTorch `autograd.Function` wrapping a `[Differentiable]` Slang forward + `bwd_diff()` backward, trained with `torch.optim.SGD`
 - [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) — zero-copy `pahoe.Array` ↔ CUDA (`CUdeviceptr` / CuPy / PyTorch) via `OPAQUE_FD` buffer + timeline semaphore (`ctypes`, no SDK in core; verified live on NVIDIA RTX 3070)
 - [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) — zero-copy `pahoe.Array` compute-to-EGL/OpenGL interop via `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync`) + `DMA_BUF` export check (`ctypes`, no SDK in core; verified live on Steam Deck RADV ↔ `radeonsi` and NVIDIA RTX 3060 `615.71.09`)
 - [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py) — zero-copy 3-frame Vulkan compute -> EGL/OpenGL RGBA8 texture render (`OPAQUE_FD` PBO + `SYNC_FD` into offscreen FBO, using FFT blur + Sobel edges as the sample workload), asserting `Device.stats()` zero host transfers (verified live on Steam Deck RADV ↔ `radeonsi` and NVIDIA RTX 3060 `615.71.09`)
@@ -84,6 +85,7 @@ pip install scipy pandas             # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
 pip install marimo                   # optional reactive notebook app / guide
+pip install torch                    # optional PyTorch/Slang autograd bridge (CPU-staged DLPack in milestone 1)
 pip install scikit-learn scipy       # optional CPU handoff OR native array_api_dispatch=True estimators
 pip install einops                   # optional rearrange/reduce/repeat on pahoe.Array (backend shim in example)
 pip install array-api-extra          # optional Array API utilities (one_hot/pad/cov/isclose)
@@ -922,8 +924,13 @@ series = col.to_pandas(name="ratio")
 
 **Stepping in for:** framework-specific tensor wrappers. Any DLPack consumer (NumPy, CPU PyTorch
 tensors, JAX, etc.) interoperates directly through `arr.__dlpack__()` / `pahoe.from_dlpack(x)`.
-PyTorch and ExecuTorch stay out of scope as custom wrappers — use standard DLPack (`torch.from_dlpack(x)`
-/ `pahoe.from_dlpack(t)`). Note that DLPack gives GPU zero-copy only within the **same** GPU backend
+For custom differentiable Slang kernels, the optional lazy bridge `pahoe.torch_slang_op(...)`
+wraps a forward + `bwd_diff()` backward pair as a `torch.autograd.Function`; milestone 1 stages
+tensors through CPU DLPack and works with ordinary PyTorch training loops (runnable:
+[`torch_slang_autograd_example.py`](torch_slang_autograd_example.py)). The zero-copy CUDA/ROCm
+transfer path via vendored `vkinterop` builds on the same callable contract and the existing
+CUDA/EGL examples. Framework-wide `nn.Module`/functional wrapper suites and ExecuTorch stay out of
+scope. Note that DLPack gives GPU zero-copy only within the **same** GPU backend
 (`kDLVulkan` ↔ `kDLVulkan`; mismatched backends such as Vulkan ↔ CUDA PyTorch stage through host memory).
 Standalone cross-API zero-copy examples (Vulkan ↔ CUDA, OpenGL/EGL, GBM, Wayland, plus
 SDK-gated ROCm/HIP and Level Zero scaffolds; see
@@ -947,7 +954,7 @@ cap = shared.__dlpack__(dl_device=(dlpack.DLPACK_DEVICE_VULKAN, dev.index), copy
 other = dlpack.import_vulkan_dlpack(cap, device=other_dev)
 ```
 
-See [`dlpack_example.py`](dlpack_example.py), [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py), and [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
+See [`dlpack_example.py`](dlpack_example.py), [`torch_slang_autograd_example.py`](torch_slang_autograd_example.py), [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py), and [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
 
 ---
 

@@ -27,6 +27,10 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   (lazy `pytest.importorskip` for packages absent from an environment).
 - `test_interop.py`, `test_hardening.py`, `test_memory_profile.py`, `test_cli.py` — external
   memory/DLPack interop, runtime safety/validation, memory accounting, and CLI doctor commands.
+- `test_torch_bridge.py` — optional PyTorch/Slang autograd bridge (`pytest.importorskip("torch")`;
+  missing-dependency/lazy-import checks run without PyTorch).
+- `test_c_sdk.py` — installs a standalone C SDK prefix (`pahoe.h`, CMake package, pkg-config)
+  and builds/runs `examples/c/smoke.c` against it.
 - `test_gguf.py`, `test_mini_llama.py`, `test_mcmc.py`, `test_simulations.py`,
   `test_maxwell_fdtd.py` — quantized/LLM, MCMC, and domain reference workloads.
 

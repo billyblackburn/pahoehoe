@@ -64,6 +64,17 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - **Native `pahoe` extensions** — `linalg`, `sparse`, `spatial`, `random`, `fft`, `ndimage`.
   Core library features beyond the Array API baseline; `linalg`/`fft` also surfaced through the
   namespace.
+- **Optional PyTorch / Slang autograd bridge** — `torch_bridge.py` / `torch.py` (lazy; PyTorch
+  imported only when invoked) exposes `pahoe.torch_slang_op(forward_fn, backward_fn)` as a
+  `torch.autograd.Function` for custom `[Differentiable]` + `bwd_diff()` Vulkan kernels.
+  Milestone 1 stages tensors through CPU DLPack; the zero-copy CUDA/ROCm `vkinterop` transfer
+  path is next. Runnable: [`examples/integrations/torch_slang_autograd_example.py`](../../examples/integrations/torch_slang_autograd_example.py).
+- **Public C SDK** — standalone CMake builds install `<pahoe/pahoe.h>`, shared libraries,
+  a CMake package (`pahoe::pahoe`, `pahoe::pahoe_slang`), and a pkg-config file; see
+  [`csrc/README.md`](../../csrc/README.md) and [`examples/c/README.md`](../../examples/c/README.md).
+- **Next big surface (scoped, not implemented) — `pahoe.Image`** — external DMA-BUF/OPAQUE_FD
+  2D images (including multi-plane NV12), GPU copies/conversions, and a versioned Slang image
+  binding ABI; design/milestones in [`docs/design/pahoe-image.md`](../design/pahoe-image.md).
 
 ## Roadmap TODOs
 

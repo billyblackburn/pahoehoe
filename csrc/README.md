@@ -18,6 +18,35 @@ the only required Python dependency.
 | `third_party/vkinterop/` | Vendored [`vkinterop`](https://github.com/billyblackburn/vkinterop) `0.3.0` (upstream `d57d872`): pure-C Vulkan external memory/semaphore helpers (`OPAQUE_FD`, `DMA_BUF`, timeline/`SYNC_FD` semaphores, multi-plane DRM modifiers) |
 | `CMakeLists.txt` | Build/install rules for `libpahoe.so`, optional `libpahoe_slang.so`, and installed `pahoe/_shaders/` |
 
+## Public C SDK (`pahoe.h`)
+
+Standalone CMake builds install a stable C11 SDK for non-Python consumers:
+
+- `<prefix>/include/pahoe/pahoe.h` — umbrella header (includes `pahoe_runtime.h`,
+  `pahoe_slang.h`, `pahoe_bindings.h`; defines `PAHOE_VERSION_MAJOR/MINOR/PATCH/STRING`)
+- `<prefix>/${CMAKE_INSTALL_LIBDIR}/libpahoe.so` — Vulkan runtime C API
+- `<prefix>/${CMAKE_INSTALL_LIBDIR}/libpahoe_slang.so` — optional in-process Slang bridge
+- `<prefix>/${CMAKE_INSTALL_LIBDIR}/cmake/pahoe/` — `pahoeConfig.cmake` +
+  `pahoeTargets.cmake` exporting `pahoe::pahoe` and `pahoe::pahoe_slang`
+- `<prefix>/${CMAKE_INSTALL_LIBDIR}/pkgconfig/pahoe.pc` — pkg-config metadata
+
+```bash
+cmake -S csrc -B build-c-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/usr/local -DPAHOE_BUILD_C_SDK=ON
+cmake --build build-c-sdk --parallel
+cmake --install build-c-sdk
+
+# consumer
+cc app.c $(pkg-config --cflags --libs pahoe) -o app
+# or: find_package(pahoe CONFIG REQUIRED); target_link_libraries(app PRIVATE pahoe::pahoe pahoe::pahoe_slang)
+```
+
+`PAHOE_BUILD_C_SDK` defaults to `ON` for standalone CMake builds and is bypassed for
+`SKBUILD` Python wheel/editable installs (libraries stay in the `pahoe/` Python package as
+before). `PAHOE_BUILD_C_EXAMPLES` also builds `pahoe_c_smoke` from [`examples/c/smoke.c`](../examples/c/smoke.c).
+The install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md)
+for build instructions and conda-linker notes.
+
 ## Build and install
 
 From the repository root, using the pinned pixi environment:

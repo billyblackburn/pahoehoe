@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
-project(pahoe C CXX)
+project(pahoe VERSION 0.4.0 LANGUAGES C CXX)
+
+include(GNUInstallDirs)
+
+option(PAHOE_BUILD_C_SDK "Install public C SDK headers, libraries, CMake package, and pkg-config file" ON)
+option(PAHOE_BUILD_C_EXAMPLES "Build C SDK example executables in the build tree" ON)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -37,9 +42,13 @@ endif()
 find_package(Vulkan REQUIRED)
 
 add_library(pahoe SHARED pahoe_runtime.c third_party/vkinterop/vkinterop.c)
-target_include_directories(pahoe PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkinterop
+target_include_directories(pahoe
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkinterop
 )
 target_compile_definitions(pahoe PRIVATE VKINTEROP_BUILDING)
 target_link_libraries(pahoe PRIVATE Vulkan::Vulkan)
@@ -68,9 +77,75 @@ if(SLANG_COMPILER_LIB AND SLANG_INCLUDE_DIR)
     )
 endif()
 
-# Install rules for scikit-build-core wheels and editable installs
-install(TARGETS pahoe LIBRARY DESTINATION pahoe)
-if(TARGET pahoe_slang)
-    install(TARGETS pahoe_slang LIBRARY DESTINATION pahoe)
+# Install rules: scikit-build-core wheels/editable installs keep libs inside the
+# Python package; standalone CMake builds install the public C SDK under the prefix.
+if(SKBUILD)
+    install(TARGETS pahoe LIBRARY DESTINATION pahoe)
+    if(TARGET pahoe_slang)
+        install(TARGETS pahoe_slang LIBRARY DESTINATION pahoe)
+    endif()
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/" DESTINATION pahoe/_shaders)
+elseif(PAHOE_BUILD_C_SDK)
+    install(TARGETS pahoe EXPORT pahoeTargets
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    if(TARGET pahoe_slang)
+        install(TARGETS pahoe_slang EXPORT pahoeTargets
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+        )
+        set(PAHOE_PC_LIBS "-lpahoe -lpahoe_slang")
+    else()
+        set(PAHOE_PC_LIBS "-lpahoe")
+    endif()
+
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/pahoe/pahoe.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/pahoe_bindings.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/pahoe_runtime.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/pahoe_slang.h"
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pahoe
+    )
+
+    include(CMakePackageConfigHelpers)
+    set(PAHOE_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/pahoe)
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pahoeConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/pahoeConfig.cmake"
+        INSTALL_DESTINATION ${PAHOE_CMAKE_DIR}
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/pahoeConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/pahoeConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/pahoeConfigVersion.cmake"
+        DESTINATION ${PAHOE_CMAKE_DIR}
+    )
+    install(EXPORT pahoeTargets NAMESPACE pahoe:: DESTINATION ${PAHOE_CMAKE_DIR})
+
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/pahoe.pc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/pahoe.pc"
+        @ONLY
+    )
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/pahoe.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 endif()
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/" DESTINATION pahoe/_shaders)
+
+if(NOT SKBUILD AND PAHOE_BUILD_C_EXAMPLES AND TARGET pahoe_slang)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../examples/c/smoke.c")
+        add_executable(pahoe_c_smoke "${CMAKE_CURRENT_SOURCE_DIR}/../examples/c/smoke.c")
+        target_link_libraries(pahoe_c_smoke PRIVATE pahoe pahoe_slang)
+        # Conda's linker may not search system Vulkan/glibc dirs; the shared libraries
+        # resolve their own DT_NEEDED dependencies at runtime, so allow unresolved
+        # transitive symbols in shared dependencies when linking this example.
+        target_link_options(pahoe_c_smoke PRIVATE "-Wl,--allow-shlib-undefined")
+    endif()
+endif()
