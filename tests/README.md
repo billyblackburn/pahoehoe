@@ -43,6 +43,11 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   (`pytest.importorskip("networkx")`): lazy entry-point discovery, PageRank parity/dispatch,
   BFS edge/layer variants, weighted/unweighted shortest paths, connected/weak/strong
   components, graph conversion/attributes, and GPU dispatch assertions.
+- `test_image_convert.py` — M2 GPU conversion/format/resize kernels: NV12↔RGBA8 parity across
+  BT.601/BT.709 and full/limited ranges, Y/UV block averaging, roundtrip/flat-color
+  bit-exactness, single-plane format matrix (`rgba8`/`rgba8_srgb`/`bgra8`/`r8`/`rg8`/
+  `rgba16f`/`r32f`/`rgba32f`), nearest/linear resize and NV12 direct resize, default-usage
+  source GPU staging, zero host-transfer pipelines, and validation errors.
 - `test_c_sdk.py` — installs a standalone C SDK prefix (`pahoe.h`, CMake package, pkg-config)
   and builds/runs `examples/c/smoke.c` (Slang SSBO dispatch + `PahoeImage` roundtrip + M1
   `pahoe_kernel_create_ex`/`pahoe_dispatch_resources` image-kernel roundtrip) against it.

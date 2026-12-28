@@ -1,10 +1,10 @@
-# `pahoe.Image` — external 2D images and M1 image/sampler kernels (M0–M1 shipped)
+# `pahoe.Image` — external 2D images, image kernels, and GPU conversion kernels (M0–M2 shipped)
 
 [Back to README](../../README.md) · [Ecosystem guide](../../examples/integrations/ecosystem_guide.md) ·
 [DLPack / `vkinterop` contract](../standards/dlpack.md) ·
 [Native runtime](../../csrc/README.md)
 
-**Status:** **M0 and M1 implemented.**
+**Status:** **M0, M1, and M2 implemented.**
 - **M0** (`python/pahoe/image.py`, `csrc/pahoe_runtime.{c,h}`, `tests/test_image.py`, C SDK
   `PahoeImage` API): external image handles (`DMA_BUF` + DRM format modifier / `OPAQUE_FD`,
   multi-plane NV12), GPU copies to/from `pahoe.Buffer`/`pahoe.Array`, capability probing,
@@ -15,8 +15,13 @@
   Slang image/sampler kernel ABI (`Texture2D`, `RWTexture2D`, `SamplerState`, `pahoe.Sampler`,
   `Image.plane()` / `ImagePlane` for NV12 Y/UV plane views), reflection, validation, and
   keyword dispatch, while legacy SSBO-only kernels remain unchanged.
-- **M2** (format-conversion kernels) and **M3** (FFmpeg/GStreamer/Wayland demos) remain scoped
-  below.
+- **M2** (`python/pahoe/image_convert.py`, `python/pahoe/image.py`, `tests/test_image_convert.py`):
+  GPU conversion kernels for NV12 ↔ RGBA8/RGBA32F/... (BT.601/BT.709, full/limited range),
+  common single-plane format converts (`rgba8`, `rgba8_srgb`, `bgra8`, `r8`, `rg8`,
+  `rgba16f`, `r32f`, `rgba32f`), and nearest/linear resize/blit via `Image.convert()`,
+  `Image.resize()`, and conversion arguments on `Image.to_array()`/`to_numpy()`; zero host
+  transfers through every path.
+- **M3** (FFmpeg/GStreamer/Wayland demos) remains scoped below.
 
 ## Why a second native surface
 
@@ -169,6 +174,56 @@ void main(uint3 tid : SV_DispatchThreadID) {
   `VkImageFormatListCreateInfo` (via `vkinterop`'s `view_formats`), keeping plane views VVL
   clean with linear, optimal, and DRM-modifier tiling.
 
+### M2 conversion, format, and resize kernels (implemented)
+
+```python
+with pahoe.Device(0) as dev:
+    rgba = nv12.to_array(dtype=pahoe.uint8)                # M2: NV12 -> RGBA8 pahoe.Array
+    rgba_img = nv12.convert("rgba8", matrix="bt709", range="limited")
+    nv12_back = rgba_img.convert("nv12", matrix="bt709", range="limited")
+    f32 = nv12.to_array(dtype=pahoe.float32)               # normalized float32 RGBA
+    half = rgba_img.convert("rgba16f")                     # raw uint16 half storage image
+    r8 = rgba_img.convert("r8")
+    bgra = rgba_img.convert("bgra8")
+    srgb = rgba_img.convert("rgba8_srgb")
+    small = rgba_img.resize(640, 360, filter="linear")    # GPU bilinear resize/blit
+    tiny = nv12.convert("nv12", width=320, height=180, filter="nearest")  # direct NV12 resize
+```
+
+- **`Image.convert(format=None, *, width=None, height=None, filter="nearest",
+  matrix="bt601", range="full", usage=None, tiling="auto", handle_type="auto",
+  drm_modifier=None, modifier=None) -> Image`** — allocates a target image (default usage
+  `transfer_src | transfer_dst | sampled` so it can be chained into kernels/conversions),
+  runs the conversion kernel, and GPU-copies packed planes into the target. Same-format,
+  same-size conversion is an exact GPU plane copy. `Image.resize(width, height, *,
+  filter="linear")` is a convenience wrapper preserving the source format.
+- **`Image.to_array(plane=0, *, dtype=None, format=None, width=None, height=None,
+  filter="nearest", matrix="bt601", range="full")`** — unchanged raw plane copy when no
+  conversion argument is passed; with `dtype`/`format`/resize it returns a converted
+  natural-layout `pahoe.Array` (e.g. `nv12.to_array(dtype=pahoe.uint8)` → `(H, W, 4)` uint8).
+  `to_numpy(...)` forwards the same conversion kwargs.
+- **NV12 ↔ RGB:** default full-range BT.601; `matrix="bt601"|"bt709"` and
+  `range="full"|"limited"` select the matrix/range. `nv12 -> rgba8` expands 4:2:0 chroma over
+  2×2 blocks; `rgba8 -> nv12` averages each 2×2 RGB block into one U/V sample and writes
+  packed Y/UV plane buffers. NV12 targets require even width/height.
+- **Single-plane format rules:** normalized `[0,1]` values; byte formats quantize with
+  round-to-nearest; `rgba8_srgb` sources are hardware sRGB-decoded on sample and
+  `rgba8_srgb` targets are sRGB-encoded (alpha linear); `bgra8` swaps R/B; `rgba16f` reads
+  and writes raw IEEE-754 half storage (`uint16` on `pahoe.Array`); 1-channel sources expand
+  to grayscale `(v, v, v, 1)` for RGB targets and 4/2-channel targets take the first
+  channel(s) for `r8`/`rg8`; NV12 → `r8` takes luma Y. `to_array(dtype=...)` without
+  `format=` infers `rgba8`/`rg8`/`r8` for uint8, `rgba32f`/`r32f` for float32, and
+  `rgba16f` for uint16 where a matching channel layout exists.
+- **Resize/blit:** `filter="nearest"` uses top-left source indexing
+  (`floor(dst * src / dst_size)`) with exact integer coordinate mapping; `filter="linear"`
+  uses center-aligned hardware bilinear sampling with clamp-to-edge. Resizing NV12 → NV12 is
+  done directly on Y and UV plane views without an RGB roundtrip.
+- **Zero host transfer:** kernels sample source images through the M1 image/sampler ABI
+  (transparently GPU-copying to an internal sampled image when the source lacks `sampled`
+  usage), pack target pixels into GPU SSBOs, and use M0 plane copies into target images.
+  `Device.stats()` upload/download counters remain zero for all conversion and resize paths.
+- Conversion kernels use only `numpy` + cached Slang kernels; no optional dependencies.
+
 ### M0 API summary
 
 - `Device.image_capabilities(*, width=64, height=64, format="rgba8", usage=None, tiling="auto",
@@ -284,6 +339,14 @@ Design constraints and M0 semantics:
   - M1 dispatch validates resource kinds, usage flags, planes, devices, and combined-sampler
     arguments before mutating the batch; emits per-image `GENERAL` layout/acquire barriers;
     binds mixed SSBO/sampled-image/storage-image/sampler descriptors and push constants.
+  - **M2 conversion kernels (Python-generated Slang):** `python/pahoe/image_convert.py`
+    generates small cached Slang kernels specialized by source channels/NV12 and target
+    format (and embedded BT.601/BT.709 + full/limited constants), sampling via M1
+    `Texture2D`/`SamplerState` and writing packed GPU output buffers (`RWStructuredBuffer`
+    words for byte/half outputs, `float`/`float4` for float targets, software float→half
+    packing without requiring `shaderFloat16` device features). Output buffers are copied into
+    target images through M0 `from_buffer` plane copies, so no C runtime ABI changes were
+    required for M2.
 
 ### Slang kernel ABI (M1 implemented)
 
@@ -346,7 +409,7 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 | --- | --- | --- |
 | **M0 — external image handle + GPU copy (implemented)** | C `PahoeImage` create/import/export wrapping `vkinterop`; Python `pahoe.Image` / `ExternalImageHandle`; `to_array()`/`from_array()`/`to_buffers()` GPU copies; sync via existing semaphores/`flush_sync`; C SDK headers + `smoke.c` image roundtrip | RADV + VVL: RGBA8/NV12 linear/optimal/DRM roundtrips, zero-copy cross-device handoff, `SYNC_FD` ping-pong, and zero host-transfer GPU copies pass; Lavapipe + VVL: linear/optimal OPAQUE_FD roundtrips pass and DRM probes skip honestly |
 | **M1 — Slang image ABI (implemented)** | Versioned kernel descriptor manifest (`pahoe_kernel_create_ex`/`pahoe_dispatch_resources`) + Slang `Texture2D`/`RWTexture2D`/`SamplerState` reflection + `pahoe.Sampler`/`ImagePlane` + Python keyword dispatch; validation/usage gates; C SDK smoke example (`examples/c/smoke.c`) | Slang compute kernels read `Texture2D` and NV12 plane views and write `RWTexture2D`; parity tests pass on RADV+VVL and Lavapipe+VVL (`tests/test_image_kernels.py`); existing SSBO-only ABI tests unchanged |
-| **M2 — conversion + format kernels** | GPU RGBA8↔NV12/YUV, common format converts, resize/blit; Python arrays from/to image views/copies; zero-copy external-plane sharing where feasible | NV12→RGBA→NV12 pipeline bit-exact/parity tests; no host roundtrip in graph |
+| **M2 — conversion + format kernels (implemented)** | GPU RGBA8↔NV12/YUV (BT.601/BT.709, full/limited), common single-plane format converts (`rgba8`/`rgba8_srgb`/`bgra8`/`r8`/`rg8`/`rgba16f`/`r32f`/`rgba32f`), nearest/linear resize/blit, `Image.convert`/`Image.resize`/conversion `to_array`/`to_numpy`, transparent GPU staging for images without `sampled` usage | NV12↔RGBA8 parity tests vs NumPy reference, bit-exact flat-color roundtrip, GPU-only chained conversions with zero upload/download stats, RADV+VVL and Lavapipe+VVL clean (`tests/test_image_convert.py`) |
 | **M3 — ecosystem demos** | FFmpeg + GStreamer/PipeWire C/Python demos, Wayland/EGL display example, optional PyAV/OpenCV recipe, ROS 2 recipe; link obs-vkinterop | At least FFmpeg/GStreamer NV12 DMA-BUF demo verified on RADV and one viewer/display path documented; CI/Lavapipe coverage for non-DRM paths |
 
 ## Test & CI strategy
@@ -356,6 +419,11 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
   cross-device UUID mismatch rejection, modifier/plane layout validation, zero-host-transfer
   `Device.stats()` assertions, multi-plane NV12 layouts, cross logical-device zero-copy
   handoff, and `SYNC_FD` producer/consumer ping-pong.
+- **M2 conversion tests (`tests/test_image_convert.py`):** NV12→RGBA8 parity for BT.601/709
+  × full/limited ranges, RGBA8→NV12 Y/UV block-average parity, roundtrip and flat-color
+  bit-exactness, single-plane format matrix (`r8`/`rg8`/`bgra8`/`rgba8_srgb`/`rgba16f`/
+  `r32f`/`rgba32f`), linear/nearest resize parity, NV12 direct resize, default-usage source
+  GPU staging, zero host-transfer chained pipelines, and validation errors.
 - **M1 kernel tests (`tests/test_image_kernels.py`):** sampled RGBA8 + sampler → storage
   RGBA32F parity, NV12 Y/UV plane views, storage `r32f` with auto-grid inference, mixed
   SSBO + image + sampler + push auto-fill, unused resources, chained image dispatches in one
@@ -397,4 +465,5 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
    header/smoke updates~~ — **done**.
 2. ~~M1 descriptor-manifest/image binding extension + Slang reflection/validation and
    tests + C SDK example~~ — **done**.
-3. M2 conversion kernels and M3 FFmpeg/GStreamer + viewer demos next.
+3. ~~M2 conversion kernels and format/resize surface~~ — **done**.
+4. M3 FFmpeg/GStreamer/Wayland ecosystem demos next.

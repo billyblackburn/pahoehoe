@@ -3,9 +3,10 @@
 ``pahoe.Image`` owns a 2D Vulkan image (single-plane formats or multi-plane NV12) on
 one :class:`pahoe.Device`. M0 exposes explicit create/import/export of Linux external
 image handles (``DMA_BUF`` / ``OPAQUE_FD`` with DRM format modifiers and plane layouts)
-and synchronous GPU copies to/from ``pahoe.Buffer``/``pahoe.Array``. Shader image
-bindings and format-conversion kernels are scoped as M1/M2 in
-``docs/design/pahoe-image.md``.
+and synchronous GPU copies to/from ``pahoe.Buffer``/``pahoe.Array``. M1 adds image/sampler
+kernel bindings (``Texture2D``/``RWTexture2D``/``SamplerState`` + ``Image.plane()``) and
+M2 adds GPU conversion/format/resize helpers (``Image.convert()``, ``Image.resize()``,
+and conversion arguments on ``to_array()``/``to_numpy()``).
 """
 
 from __future__ import annotations
@@ -587,14 +588,53 @@ class Image:
         if rc != 0:
             raise RuntimeError(f"pahoe_image_copy_from_buffer failed: {_err()}")
 
-    def to_array(self, *, plane: int = 0) -> Any:
-        """GPU-copy one plane into a ``pahoe.Array`` with natural shape/dtype (zero host transfer)."""
+    def to_array(
+        self,
+        *,
+        plane: int = 0,
+        dtype: Any = None,
+        format: Any = None,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        filter: str = "nearest",
+        matrix: str = "bt601",
+        range: str = "full",
+    ) -> Any:
+        """GPU-copy a plane or GPU-convert the image into a ``pahoe.Array``.
+
+        With no conversion arguments, this is the M0 zero-host-transfer raw plane copy
+        (natural shape/dtype). Passing ``dtype``, ``format``, ``width`` or ``height`` runs
+        an M2 GPU conversion kernel instead (for example ``nv12.to_array(dtype=pahoe.uint8)``
+        returns an ``rgba8`` ``(H, W, 4)`` ``uint8`` array via BT.601 color conversion).
+        """
         self._check_open()
+        conversion_requested = any(
+            v is not None for v in (dtype, format, width, height)
+        )
+        if conversion_requested:
+            from .image_convert import to_array_converted
+
+            if plane != 0:
+                raise ValueError(
+                    "to_array(plane=...) raw plane copy cannot be combined with dtype/format/resize "
+                    "conversion arguments; use plane=0 for conversion"
+                )
+            return to_array_converted(
+                self,
+                plane=0,
+                dtype=dtype,
+                format=format,
+                width=width,
+                height=height,
+                filter=filter,
+                matrix=matrix,
+                range=range,
+            )
         from .array import Array, _alloc_out
 
         plane = int(plane)
-        shape, dtype, nbytes = _plane_geometry(self.format, self.width, self.height, plane)
-        buf = _alloc_out(self._device, shape, dtype)
+        shape, dtype_nat, nbytes = _plane_geometry(self.format, self.width, self.height, plane)
+        buf = _alloc_out(self._device, shape, dtype_nat)
         with self._device._lock:
             from .runtime import _err
 
@@ -603,7 +643,55 @@ class Image:
             )
         if rc != 0:
             raise RuntimeError(f"pahoe_image_copy_to_buffer failed: {_err()}")
-        return Array(buf, shape=shape, dtype=dtype)
+        return Array(buf, shape=shape, dtype=dtype_nat)
+
+    def convert(
+        self,
+        format: Any = None,
+        *,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        filter: str = "nearest",
+        matrix: str = "bt601",
+        range: str = "full",
+        usage: Any = None,
+        tiling: Any = "auto",
+        handle_type: Any = "auto",
+        drm_modifier: Optional[int] = None,
+        modifier: Optional[int] = None,
+    ) -> "Image":
+        """GPU-convert this image to a new ``pahoe.Image`` (format and/or resize/blit).
+
+        Supports NV12 ↔ RGBA8/RGBA32F/... color conversion (``matrix="bt601"|"bt709"``,
+        ``range="full"|"limited"``), channel/format conversions between single-plane
+        formats (normalized values; sRGB formats decode on sample and encode on write),
+        and nearest/linear resize. No host transfers occur; output images default to
+        ``transfer_src|transfer_dst|sampled`` usage so they can be chained into kernels.
+        """
+        self._check_open()
+        from .image_convert import convert_image
+
+        return convert_image(
+            self,
+            format=format,
+            width=width,
+            height=height,
+            filter=filter,
+            matrix=matrix,
+            range=range,
+            usage=usage,
+            tiling=tiling,
+            handle_type=handle_type,
+            drm_modifier=drm_modifier,
+            modifier=modifier,
+        )
+
+    def resize(self, width: int, height: int, *, filter: str = "linear") -> "Image":
+        """GPU resize/blit this image to ``(width, height)`` keeping its format."""
+        self._check_open()
+        from .image_convert import resize_image
+
+        return resize_image(self, int(width), int(height), filter=filter)
 
     def from_array(self, array: Any, *, plane: int = 0) -> None:
         """GPU-copy a ``pahoe.Array`` (natural shape/dtype) into one image plane."""
@@ -650,9 +738,9 @@ class Image:
         for i, buf in enumerate(seq):
             self.from_buffer(buf, plane=i)
 
-    def to_numpy(self, *, plane: int = 0) -> np.ndarray:
-        """Explicit host download of one plane (counts as a device download)."""
-        return self.to_array(plane=plane).to_numpy()
+    def to_numpy(self, *, plane: int = 0, **kwargs: Any) -> np.ndarray:
+        """Explicit host download of one plane (or a GPU-converted array with conversion kwargs)."""
+        return self.to_array(plane=plane, **kwargs).to_numpy()
 
     def from_numpy(self, array: np.ndarray, *, plane: int = 0) -> None:
         """Explicit host upload of one plane (counts as a device upload)."""
