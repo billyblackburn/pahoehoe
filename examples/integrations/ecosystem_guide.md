@@ -251,8 +251,10 @@ C layer remains available for FFmpeg/GStreamer/PipeWire/libplacebo handoffs and 
 end-to-end by [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop). PyAV (`av`)
 and OpenCV (`cv2`) can also hand decoded NumPy frames to `pahoe.asarray` when zero-copy
 DMA-BUF plumbing is not needed; GStreamer apps can use `GstAppSink`/`videoconvert` or DMA-BUF
-caps with the C/Python image surface. FFmpeg/GStreamer/Wayland demos (M3) remain scoped in
-[`docs/design/pahoe-image.md`](../../docs/design/pahoe-image.md).
+caps with the C/Python image surface. M3 adds verified FFmpeg/GStreamer NV12 GPU
+conversion/resize demos, a Wayland/EGL presenter path, and DMA-BUF/PyAV/OpenCV/PipeWire/
+ROS 2/`obs-vkinterop` recipes in [`m3_video_display.md`](m3_video_display.md) (see also
+[`docs/design/pahoe-image.md`](../../docs/design/pahoe-image.md)).
 
 ---
 

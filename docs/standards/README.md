@@ -85,8 +85,11 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   `to_array(dtype=...)`/`to_numpy(...)`, NV12↔RGBA BT.601/BT.709 full/limited, common format
   converts, nearest/linear blits) with zero host transfers; sync via existing
   `ExternalSemaphore`/`Device.flush_sync`. C SDK `PahoeImage`/sampler/kernel-manifest APIs and
-  `pahoe_c_smoke` image + image-kernel roundtrips included; M3 ecosystem demos remain scoped
-  in [`docs/design/pahoe-image.md`](../design/pahoe-image.md).
+  `pahoe_c_smoke` image + image-kernel roundtrips included; M3 verified FFmpeg/GStreamer
+  NV12 pipelines, Wayland/EGL display path, and DMA-BUF/PyAV/OpenCV/PipeWire/ROS 2/
+  `obs-vkinterop` recipes live in
+  [`examples/integrations/m3_video_display.md`](../../examples/integrations/m3_video_display.md)
+  (design: [`docs/design/pahoe-image.md`](../design/pahoe-image.md)).
 - **NetworkX backend plugin (`pahoe.networkx_backend`)** — official ``networkx.backends`` entry point
   (`backend="pahoe"` or ``nx.config.backend_priority.algos = ["pahoe"]``): converts
   ``nx.Graph``/``nx.DiGraph`` into a compact CSR backend graph and runs PageRank

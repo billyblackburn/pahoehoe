@@ -1,10 +1,10 @@
-# `pahoe.Image` — external 2D images, image kernels, and GPU conversion kernels (M0–M2 shipped)
+# `pahoe.Image` — external 2D images, kernels, conversions, and ecosystem demos (M0–M3 shipped)
 
 [Back to README](../../README.md) · [Ecosystem guide](../../examples/integrations/ecosystem_guide.md) ·
 [DLPack / `vkinterop` contract](../standards/dlpack.md) ·
 [Native runtime](../../csrc/README.md)
 
-**Status:** **M0, M1, and M2 implemented.**
+**Status:** **M0, M1, M2, and M3 implemented.**
 - **M0** (`python/pahoe/image.py`, `csrc/pahoe_runtime.{c,h}`, `tests/test_image.py`, C SDK
   `PahoeImage` API): external image handles (`DMA_BUF` + DRM format modifier / `OPAQUE_FD`,
   multi-plane NV12), GPU copies to/from `pahoe.Buffer`/`pahoe.Array`, capability probing,
@@ -21,7 +21,15 @@
   `rgba16f`, `r32f`, `rgba32f`), and nearest/linear resize/blit via `Image.convert()`,
   `Image.resize()`, and conversion arguments on `Image.to_array()`/`to_numpy()`; zero host
   transfers through every path.
-- **M3** (FFmpeg/GStreamer/Wayland demos) remains scoped below.
+- **M3** (`examples/integrations/ffmpeg_nv12_example.py`,
+  `gstreamer_nv12_example.py`, `wayland_nv12_presenter_example.py`,
+  `m3_video_display.md`, `tests/test_m3_demos.py`): verified FFmpeg 8.1.4 NV12
+  → GPU convert/resize → NV12 pipeline (FFV1 lossless bit-exact + optional
+  `h264_vulkan` hardware encode/decode), verified GStreamer 1.28.6 Vulkan H.264
+  encode/decode + raw NV12 fallback pipeline, runnable GPU→NV12 Wayland
+  presenter (`waylandsink`, headless skip), documented EGL/OpenGL zero-copy
+  display path, DMA-BUF in-process FFmpeg/GStreamer recipes, PyAV/OpenCV/
+  PipeWire/ROS 2 recipes, and `obs-vkinterop` handoff notes.
 
 ## Why a second native surface
 
@@ -410,7 +418,7 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 | **M0 — external image handle + GPU copy (implemented)** | C `PahoeImage` create/import/export wrapping `vkinterop`; Python `pahoe.Image` / `ExternalImageHandle`; `to_array()`/`from_array()`/`to_buffers()` GPU copies; sync via existing semaphores/`flush_sync`; C SDK headers + `smoke.c` image roundtrip | RADV + VVL: RGBA8/NV12 linear/optimal/DRM roundtrips, zero-copy cross-device handoff, `SYNC_FD` ping-pong, and zero host-transfer GPU copies pass; Lavapipe + VVL: linear/optimal OPAQUE_FD roundtrips pass and DRM probes skip honestly |
 | **M1 — Slang image ABI (implemented)** | Versioned kernel descriptor manifest (`pahoe_kernel_create_ex`/`pahoe_dispatch_resources`) + Slang `Texture2D`/`RWTexture2D`/`SamplerState` reflection + `pahoe.Sampler`/`ImagePlane` + Python keyword dispatch; validation/usage gates; C SDK smoke example (`examples/c/smoke.c`) | Slang compute kernels read `Texture2D` and NV12 plane views and write `RWTexture2D`; parity tests pass on RADV+VVL and Lavapipe+VVL (`tests/test_image_kernels.py`); existing SSBO-only ABI tests unchanged |
 | **M2 — conversion + format kernels (implemented)** | GPU RGBA8↔NV12/YUV (BT.601/BT.709, full/limited), common single-plane format converts (`rgba8`/`rgba8_srgb`/`bgra8`/`r8`/`rg8`/`rgba16f`/`r32f`/`rgba32f`), nearest/linear resize/blit, `Image.convert`/`Image.resize`/conversion `to_array`/`to_numpy`, transparent GPU staging for images without `sampled` usage | NV12↔RGBA8 parity tests vs NumPy reference, bit-exact flat-color roundtrip, GPU-only chained conversions with zero upload/download stats, RADV+VVL and Lavapipe+VVL clean (`tests/test_image_convert.py`) |
-| **M3 — ecosystem demos** | FFmpeg + GStreamer/PipeWire C/Python demos, Wayland/EGL display example, optional PyAV/OpenCV recipe, ROS 2 recipe; link obs-vkinterop | At least FFmpeg/GStreamer NV12 DMA-BUF demo verified on RADV and one viewer/display path documented; CI/Lavapipe coverage for non-DRM paths |
+| **M3 — ecosystem demos (implemented)** | FFmpeg NV12 GPU conversion/resize demo (FFV1 lossless + `h264_vulkan`), GStreamer Vulkan H.264 + raw NV12 demo/fallback, Wayland presenter + EGL zero-copy display path, PyAV/OpenCV/PipeWire/ROS 2 recipes, `obs-vkinterop` handoff guide (`examples/integrations/m3_video_display.md`) | Verified on RADV: FFmpeg 8.1.4 (FFV1 bit-exact; `h264_vulkan` encode/decode MAE ~0.45), GStreamer 1.28.6 (`vulkanh264enc`/`vulkanh264dec` MAE ~0.71; raw NV12 fallback), EGL `vulkan_compute_to_egl_texture.py` zero-host-transfer display path; codec boundary host-vs-DMABUF documented honestly; non-DRM raw paths verified on Lavapipe |
 
 ## Test & CI strategy
 
@@ -436,6 +444,10 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 - **Lavapipe (verified):** dynamic probe; linear/optimal `OPAQUE_FD` roundtrips, M1 sampler
   and NV12 plane-view kernels, and `SYNC_FD` handoff run when supported; DRM/DMA_BUF
   configurations report unsupported and skip honestly.
+- **M3 ecosystem demos (`tests/test_m3_demos.py`):** runs FFmpeg NV12 GPU
+  conversion/resize + FFV1 lossless/`h264_vulkan` checks, GStreamer Vulkan H.264
+  + raw NV12 fallback, Wayland presenter skip/run path, and EGL zero-copy display
+  demo; skips cleanly when CLI tools or a display/fence path are unavailable.
 - **C SDK:** `tests/test_c_sdk.py` builds/installs the standalone SDK and runs
   `examples/c/smoke.c`, which exercises `pahoe_image_create` / GPU copy / export / import /
   metadata plus a versioned `Texture2D` + `SamplerState` → `RWTexture2D` kernel via
@@ -466,4 +478,4 @@ FFmpeg/GStreamer NV12 DMA-BUF (DRM modifier, 2 plane layouts) + SYNC_FD
 2. ~~M1 descriptor-manifest/image binding extension + Slang reflection/validation and
    tests + C SDK example~~ — **done**.
 3. ~~M2 conversion kernels and format/resize surface~~ — **done**.
-4. M3 FFmpeg/GStreamer/Wayland ecosystem demos next.
+4. ~~M3 FFmpeg/GStreamer/Wayland ecosystem demos + recipes~~ — **done**.

@@ -48,6 +48,10 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   bit-exactness, single-plane format matrix (`rgba8`/`rgba8_srgb`/`bgra8`/`r8`/`rg8`/
   `rgba16f`/`r32f`/`rgba32f`), nearest/linear resize and NV12 direct resize, default-usage
   source GPU staging, zero host-transfer pipelines, and validation errors.
+- `test_m3_demos.py` — M3 ecosystem demos: FFmpeg NV12 GPU conversion/resize with FFV1
+  lossless parity + optional `h264_vulkan`, GStreamer Vulkan H.264 + raw NV12 fallback,
+  Wayland presenter skip/run path, and the headless EGL zero-copy display demo; skips when
+  CLI tools/display paths are absent.
 - `test_c_sdk.py` — installs a standalone C SDK prefix (`pahoe.h`, CMake package, pkg-config)
   and builds/runs `examples/c/smoke.c` (Slang SSBO dispatch + `PahoeImage` roundtrip + M1
   `pahoe_kernel_create_ex`/`pahoe_dispatch_resources` image-kernel roundtrip) against it.

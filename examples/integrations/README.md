@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 43 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 47 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -59,6 +59,12 @@ ecosystems beyond these surfaces, see the companion
 - [`sklearn_style_example.py`](sklearn_style_example.py) — `FeaturePipeline` fit/transform protocol
 - [`arviz_example.py`](arviz_example.py) — GPU HMC → `to_arviz()` `InferenceData`
 - [`safetensors_example.py`](safetensors_example.py) — zero-dep `.safetensors` save/load/metadata I/O
+
+### Video, camera & display (pahoe.Image M3)
+- [`ffmpeg_nv12_example.py`](ffmpeg_nv12_example.py) — FFmpeg NV12 frames → pahoe GPU `NV12→RGBA8→resize→NV12` → FFV1 lossless roundtrip + optional `h264_vulkan` hardware encode/decode
+- [`gstreamer_nv12_example.py`](gstreamer_nv12_example.py) — GStreamer raw NV12 + `vulkanupload ! vulkanh264enc` / `vulkanh264dec ! vulkandownload` pipeline with pahoe GPU image stage and raw fallback
+- [`wayland_nv12_presenter_example.py`](wayland_nv12_presenter_example.py) — GPU NV12 frames presented via GStreamer `waylandsink` (skips honestly on headless shells)
+- [`m3_video_display.md`](m3_video_display.md) — FFmpeg/GStreamer DMA-BUF in-process recipes, EGL/OpenGL zero-copy display path, PyAV/OpenCV/PipeWire/ROS 2 recipes, and `obs-vkinterop` handoff
 
 ### Domain plugin protocols (NetworkX backend)
 - [`networkx_backend_example.py`](networkx_backend_example.py) — `backend="pahoe"` for `nx.pagerank`, `bfs_edges`/`bfs_layers`, unweighted/weighted shortest paths, and connected/weak/strong components on Vulkan via `pahoe.sparse` + cached Slang kernels (lazy entry point; `networkx` optional)
