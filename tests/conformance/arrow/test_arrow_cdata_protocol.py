@@ -115,3 +115,33 @@ def test_arrow_cdata_requested_schema_contract(dev):
     assert pa.Array._import_from_c_capsule(s_cap, a_cap).to_pylist() == [1, 2, 3]
     with pytest.raises(NotImplementedError, match="requested_schema"):
         col.__arrow_c_array__(requested_schema=pa.field("x", pa.string()).__arrow_c_schema__())
+
+
+def test_arrow_cdata_accepts_arbitrary_protocol_producers(dev):
+    class ArrayOnly:
+        def __init__(self, arr):
+            self._arr = arr
+
+        def __arrow_c_array__(self, requested_schema=None):
+            return self._arr.__arrow_c_array__(requested_schema)
+
+    src = pa.array([2.0, None, -1.5], type=pa.float32())
+    col = pa_gpu.from_arrow(ArrayOnly(src), device=dev)
+    assert pa.array(col).equals(src)
+
+    class StreamOnly:
+        def __init__(self, chunked):
+            self._chunked = chunked
+
+        def __arrow_c_stream__(self, requested_schema=None):
+            return self._chunked.__arrow_c_stream__(requested_schema)
+
+    chunked_cases = [
+        pa.chunked_array([[1, 2], [None, 4]], type=pa.int32()),
+        pa.chunked_array([[True, None], [False]], type=pa.bool_()),
+        pa.chunked_array([["a", None], ["bc"]], type=pa.string()),
+        pa.chunked_array([[[1, 2], None], [[3]]], type=pa.list_(pa.int32())),
+    ]
+    for chunked in chunked_cases:
+        col2 = pa_gpu.from_arrow(StreamOnly(chunked), device=dev)
+        assert pa.array(col2).equals(chunked.combine_chunks())

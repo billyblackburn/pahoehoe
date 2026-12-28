@@ -394,8 +394,127 @@ def _extract_c_array(
     )
 
 
+def _host_data_equal(a: HostArrowData, b: HostArrowData) -> bool:
+    return (
+        a.field == b.field
+        and a.length == b.length
+        and a.null_count == b.null_count
+        and a.validity_bytes == b.validity_bytes
+        and a.values_bytes == b.values_bytes
+        and a.offsets_bytes == b.offsets_bytes
+        and len(a.children) == len(b.children)
+        and all(_host_data_equal(ca, cb) for ca, cb in zip(a.children, b.children))
+        and (
+            (a.dictionary is None and b.dictionary is None)
+            or (a.dictionary is not None and b.dictionary is not None and _host_data_equal(a.dictionary, b.dictionary))
+        )
+    )
+
+
+def _merge_validity_chunks(chunks: List[HostArrowData]) -> tuple[Optional[bytes], int]:
+    if all(c.validity_bytes is None for c in chunks):
+        return None, 0
+    bits = []
+    for c in chunks:
+        if c.length == 0:
+            continue
+        if c.validity_bytes is None:
+            bits.append(np.ones(c.length, dtype=np.bool_))
+        else:
+            bits.append(unpack_bool_array(c.validity_bytes, c.length))
+    if not bits:
+        return None, 0
+    combined = np.concatenate(bits)
+    null_count = int(combined.size - int(np.count_nonzero(combined)))
+    if null_count == 0:
+        return None, 0
+    return pack_bool_array(combined), null_count
+
+
+def _merge_offsets_chunks(chunks: List[HostArrowData], off_dt: np.dtype) -> tuple[bytes, int]:
+    parts = []
+    running = 0
+    for c in chunks:
+        if c.length == 0:
+            continue
+        off = np.frombuffer(c.offsets_bytes or b"", dtype=off_dt).astype(off_dt, copy=True)
+        if not parts:
+            parts.append(off)
+        else:
+            parts.append((off[1:] + running).astype(off_dt, copy=True))
+        running += int(off[-1] - off[0])
+    if not parts:
+        return np.zeros((1,), dtype=off_dt).tobytes(), 0
+    return np.concatenate(parts).tobytes(), running
+
+
+def _concat_host_arrow_chunks(chunks: List[HostArrowData], raw_format: str = "") -> HostArrowData:
+    """Merge same-schema Arrow chunks from an `__arrow_c_stream__` into one HostArrowData."""
+    if len(chunks) == 1:
+        return chunks[0]
+    field = chunks[0].field
+    dtype = field.dtype
+    total_length = sum(c.length for c in chunks)
+    validity_bytes, null_count = _merge_validity_chunks(chunks)
+
+    values_bytes: Optional[bytes] = None
+    offsets_bytes: Optional[bytes] = None
+    children: Tuple[HostArrowData, ...] = ()
+    dictionary_data: Optional[HostArrowData] = None
+
+    if dtype.is_dictionary:
+        first_dict = chunks[0].dictionary
+        assert first_dict is not None
+        for c in chunks[1:]:
+            if c.dictionary is None or not _host_data_equal(first_dict, c.dictionary):
+                raise NotImplementedError(
+                    "ArrowArrayStream chunks have differing dictionary contents; "
+                    "unify/cast the dictionary before importing."
+                )
+        values_bytes = b"".join(c.values_bytes or b"" for c in chunks if c.length > 0)
+        dictionary_data = first_dict
+    elif dtype.is_boolean:
+        bits = []
+        for c in chunks:
+            if c.length > 0:
+                bits.append(unpack_bool_array(c.values_bytes or b"", c.length))
+        values_bytes = pack_bool_array(np.concatenate(bits)) if bits else b""
+    elif dtype.is_primitive:
+        values_bytes = b"".join(c.values_bytes or b"" for c in chunks if c.length > 0)
+    elif raw_format in ("vu", "vz") or dtype.is_varlen_bytes:
+        off_dt = dtype.offset_dtype
+        assert off_dt is not None
+        offsets_bytes, _ = _merge_offsets_chunks(chunks, off_dt)
+        values_bytes = b"".join(c.values_bytes or b"" for c in chunks if c.length > 0)
+    elif dtype.kind in ("list", "large_list"):
+        off_dt = dtype.offset_dtype
+        assert off_dt is not None
+        offsets_bytes, _ = _merge_offsets_chunks(chunks, off_dt)
+        children = (_concat_host_arrow_chunks([c.children[0] for c in chunks]),)
+    elif dtype.kind == "fixed_size_list":
+        children = (_concat_host_arrow_chunks([c.children[0] for c in chunks]),)
+    elif dtype.is_struct:
+        children = tuple(
+            _concat_host_arrow_chunks([c.children[i] for c in chunks])
+            for i in range(len(dtype.fields))
+        )
+    else:
+        raise NotImplementedError(f"Unsupported ArrowType kind {dtype.kind!r}")
+
+    return HostArrowData(
+        field=field,
+        length=total_length,
+        null_count=null_count,
+        validity_bytes=validity_bytes,
+        values_bytes=values_bytes,
+        offsets_bytes=offsets_bytes,
+        children=children,
+        dictionary=dictionary_data,
+    )
+
+
 def _import_from_arrow_c_stream(obj: Any) -> HostArrowData:
-    """Import a single-chunk Arrow array from an `__arrow_c_stream__` producer (e.g. Polars Series)."""
+    """Import an Arrow array from any `__arrow_c_stream__` producer (merging chunks if needed)."""
     src = obj.rechunk() if hasattr(obj, "rechunk") else obj
     stream_cap = src.__arrow_c_stream__()
     if not _PyCapsule_IsValid(stream_cap, _STREAM_CAP_NAME):
@@ -435,11 +554,7 @@ def _import_from_arrow_c_stream(obj: Any) -> HostArrowData:
     if len(chunks) == 0:
         # Empty stream: construct empty HostArrowData matching schema
         return HostArrowData(field=field, length=0, null_count=0, validity_bytes=None, values_bytes=b"", offsets_bytes=None)
-    if len(chunks) == 1:
-        return chunks[0]
-    raise ValueError(
-        f"ArrowArrayStream yielded {len(chunks)} chunks; call .rechunk() or .combine_chunks() before importing."
-    )
+    return _concat_host_arrow_chunks(chunks, raw_fmt)
 
 
 def import_from_arrow_c(obj: Any) -> HostArrowData:
