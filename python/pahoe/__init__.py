@@ -113,6 +113,8 @@ _LAZY_SYMBOLS = {
     "ImagePlaneLayout": ("image", "ImagePlaneLayout"),
     "Sampler": ("sampler", "Sampler"),
     # Optional PyTorch/Slang autograd bridge (torch imported lazily when invoked)
+    "torch_compile_slang": ("torch_bridge", "torch_compile_slang"),
+    "torch_custom_op": ("torch_bridge", "torch_custom_op"),
     "torch_slang_op": ("torch_bridge", "torch_slang_op"),
     # Photonics inverse-design helper (custom Slang FDTD + bwd_diff kernels)
     "PhotonicFDTD": ("photonics", "PhotonicFDTD"),
@@ -231,6 +233,8 @@ __all__ = [
     "scipy_residuals",
     "solve_ivp_slang",
     "sync_all_devices",
+    "torch_compile_slang",
+    "torch_custom_op",
     "torch_slang_op",
     "PhotonicFDTD",
     "photonic_fdtd",

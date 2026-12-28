@@ -167,10 +167,30 @@ def main() -> None:
             inference, F.silu(w_param.detach() * x_fit + b_param.detach()), rtol=1e-5, atol=1e-5
         )
 
+        # 4. torch.library.custom_op + torch.compile(..., fullgraph=True) with zero graph breaks.
+        custom_silu = pahoe.torch_custom_op(
+            "example_silu_affine", forward_fn, backward_fn, device=dev
+        )
+        compiled_step = pahoe.torch_compile_slang(
+            lambda x, w, b: (custom_silu(x, w, b) * 0.5).sum(),
+            fullgraph=True,
+            backend="aot_eager",
+        )
+        xc = x_t.detach().clone().requires_grad_(True)
+        wc = w_t.detach().clone().requires_grad_(True)
+        bc = b_t.detach().clone().requires_grad_(True)
+        compiled_loss = compiled_step(xc, wc, bc)
+        compiled_loss.backward()
+        torch.testing.assert_close(
+            compiled_loss.detach(), (F.silu(w_t.detach() * x_t.detach() + b_t.detach()) * 0.5).sum(), rtol=1e-5, atol=1e-5
+        )
+        assert xc.grad is not None and wc.grad is not None and bc.grad is not None
+
     print(
         "torch_slang_autograd_example.py OK "
         f"(initial_loss={initial_loss:.4f}, final_loss={final_loss:.5f}, "
-        f"w={float(w_param.detach()):.3f}, b={float(b_param.detach()):.3f})"
+        f"w={float(w_param.detach()):.3f}, b={float(b_param.detach()):.3f}, "
+        "torch.compile fullgraph=True OK)"
     )
 
 
