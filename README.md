@@ -291,6 +291,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 - **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, PyTorch/Slang autograd (`bwd_diff()`), native scikit-learn `array_api_dispatch`, einops, array-api-extra, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
 - **Plain-Python apps (no notebook runtime):** [`apps/`](apps/) & [`docs/showcase.md`](docs/showcase.md) — one app per conformance surface (`array_api_app.py`, `numpy_app.py`, `arrow_app.py`, `dlpack_app.py`, `image_app.py`, `networkx_app.py`) plus GPU-kernel/autodiff showcases in [`apps/showcase/`](apps/showcase/) (N-body, Gray-Scott, WRI power map, Bayesian HMC, Live Slang Studio). Run headless (`--frames`, `--out`) or live via `--serve` (stdlib HTML + MJPEG viewer; Pillow optional).
+- **Slang ecosystem watchlist:** [`docs/slang-ecosystem.md`](docs/slang-ecosystem.md) — project-by-project chart of SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`/`neural.slang`, Slang authoring tools, and NVIDIA neural SDKs: overlap with our bridge/runtime/kernels, verdict (keep/optional/future), and signals to revisit. Reviewed 2026-12-28.
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, training/inference frameworks, and dataframe engines stay upstream.*
 
@@ -304,6 +305,7 @@ pahoehoe/
 ├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge
 ├── apps/         # 6 plain-Python conformance-surface apps + showcase/ (N-body, Gray-Scott, power map, HMC, Slang Studio)
 ├── examples/     # CI-tested plain Python scripts and integration guides
+├── docs/         # Standards, design notes, showcase, Slang ecosystem watchlist, assets
 ├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
 ├── tests/        # Full pytest VVL suite (RADV, NVIDIA, Lavapipe)
 └── repros/       # Minimal upstream shader-slang/slang reproducers

@@ -6,7 +6,10 @@ and plugs into one of the **four conformance surfaces** documented in
 which standard carries it. Each entry links to a complete runnable script or guide. For
 additional scientific Python, Arrow engines, visualization/video, ML runtimes, and C/C++
 ecosystems beyond these surfaces, see the companion
-[broader ecosystem guide](ecosystem_guide.md).
+[broader ecosystem guide](ecosystem_guide.md). For the community Slang landscape
+(SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`/`neural.slang`, authoring
+tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, see
+[`docs/slang-ecosystem.md`](../../docs/slang-ecosystem.md).
 
 > **Snippet convention:** code blocks in this guide are compact wiring sketches. They assume
 > `dev = pahoe.default_device()` (or a device passed by your app) and application-provided

@@ -98,5 +98,9 @@ swirl=4.0` or `--code-file my_shader.slang`). Run any app with `--help` for the 
 - **Bayesian HMC:** `--out report.html` (or `report.svg`) writes a standalone report; `--open`
   opens a temporary HTML report in a browser.
 
+For the community/official Slang ecosystem (SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec,
+`slang.neural`/`neural.slang`, authoring tools) and whether any should replace our Slang
+bridge/runtime, see [`docs/slang-ecosystem.md`](../docs/slang-ecosystem.md).
+
 For non-app examples and integration recipes, start at [`examples/README.md`](../examples/README.md)
 and [`examples/integrations/README.md`](../examples/integrations/README.md).

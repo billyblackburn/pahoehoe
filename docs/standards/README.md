@@ -11,6 +11,7 @@
 - [`dlpack.md`](dlpack.md) — DLPack protocol (CPU-staged default + zero-copy `kDLVulkan` via vendored `vkinterop`).
 - [`arrow-c-data.md`](arrow-c-data.md) — Arrow C Data Interface / `pahoe.arrow` notes.
 - [`numpy-protocol.md`](numpy-protocol.md) — NEP-13 / NEP-18 NumPy compatibility layer.
+- [`../slang-ecosystem.md`](../slang-ecosystem.md) — living project-by-project watchlist of community/official Slang projects (SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`/`neural.slang`, authoring tools, NVIDIA neural SDKs) and whether they should replace anything in our Slang bridge/runtime.
 
 Conformance tests live under `tests/conformance/`; see [`tests/conformance/README.md`](../../tests/conformance/README.md).
 
