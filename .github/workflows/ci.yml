@@ -30,11 +30,10 @@ jobs:
           pixi-version: latest
           cache: true
 
-      - name: Lint Python sources and check marimo apps
+      - name: Lint Python sources and check docs sync
         run: |
           pixi run lint
           pixi run python scripts/check_docs_sync.py
-          pixi run marimo check apps/[!_]*.py
 
       - name: Build C/C++ runtime and install editable
         run: |

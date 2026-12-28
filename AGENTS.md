@@ -1,7 +1,7 @@
 # AGENTS.md — Operating Guide for `pahoehoe`
 
 This file is the canonical map of the `pahoehoe` repository for coding agents and human contributors.
-**Design philosophy:** 1 required dependency (`numpy`), **bridge-first** GPU acceleration — stay in the Python packages you already use (`scipy`, `polars`, `duckdb`, `pandas`, `pyarrow`, `scikit-learn`, `arviz`, `lonboard`, `marimo`) and offload only the hot inner kernels that benefit from Vulkan/Slang instead of migrating your whole stack to the GPU.
+**Design philosophy:** 1 required dependency (`numpy`), **bridge-first** GPU acceleration — stay in the Python packages you already use (`scipy`, `polars`, `duckdb`, `pandas`, `pyarrow`, `scikit-learn`, `arviz`, `lonboard`) and offload only the hot inner kernels that benefit from Vulkan/Slang instead of migrating your whole stack to the GPU.
 
 ## Verified Commands
 
@@ -9,9 +9,9 @@ This file is the canonical map of the `pahoehoe` repository for coding agents an
 pixi install                 # Install standalone toolchain (Slang 2026.24.2, Vulkan headers, Lavapipe, VVL, ruff, auditwheel)
 pixi run build               # Compile csrc/ -> build/libpahoe.so + build/libpahoe_slang.so
 pixi run install-editable    # Editable pip install (scikit-build-core, py3 wheel tag)
-pixi run lint                # ruff check python/ tests/ benchmarks/ examples/
-pixi run marimo check apps/[!_]*.py  # Static DAG check of all reactive marimo apps
+pixi run lint                # ruff check python/ tests/ benchmarks/ examples/ apps/
 pixi run test-vvl            # Full pytest suite on local GPU + PAHOE_VALIDATION=1
+pixi run app-array-api       # Plain-Python surface app live viewer (also app-numpy/arrow/dlpack/image/networkx + app-nbody/...)
 pixi run test-lavapipe       # Full pytest suite on Mesa Lavapipe + PAHOE_VALIDATION=1 + PAHOE_REQUIRE_VULKAN=1
 pixi run pahoe doctor --json # Full end-to-end compile -> dispatch -> download health check
 pixi run pahoe profile data.parquet --json  # One-shot GPU EDA JSON report
@@ -37,7 +37,7 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
   - Core: `runtime.py`, `array.py` (Array API 2025.12 + DLPack), `advise.py` (`advised()` profiling + hints), `nn.py`, `cache.py`, `slang_rt.py`, `testing.py`, `bench.py`, `__main__.py`.
   - Pluggable bridges: `scipy_bridge.py` (`scipy_objective`/`minimize_slang`, `scipy_residuals`/`least_squares_slang`, `linear_operator`, `ode_rhs`/`solve_ivp_slang`), `dlpack.py` (CPU-staged default + zero-copy `kDLVulkan` / `vkinterop` external memory & semaphores), `safetensors.py` (zero-dep, F32/F16/BF16 decode), `gguf.py` (zero-dep GGUF v2/v3 reader/writer, Slang dequant for Q4_0/Q8_0/F16/BF16, packed `GGUFWeight` fused-matmul path), `arrow/interop.py` (`register_duckdb_udf`, `polars_expr`, `polars_batch_fn`), `arrow/geo.py` (`points_from_lon_lat`, `to_geoparquet`, `to_lonboard_layer`).
   - Higher-level modules: `linalg.py`, `sparse.py` (`CSRMatrix`, `cg`/`bicgstab`/`gmres`/`eigsh`), `spatial.py` (`cdist`/`pdist`/`squareform`/`vq`/`knn`/`NearestNeighbors`/`KMeans`), `random.py` (`default_rng`, `bootstrap`, `permutation_test`), `sklearn.py` (`StandardScaler`, `PCA`, `TruncatedSVD`, `LinearRegression`, `Ridge`, `LogisticRegression`, `GaussianMixture`, `DBSCAN` + `spatial` re-exports), `arrow/`, `features/` (sklearn-compatible `FeaturePipeline`), `mcmc.py` (`sample_hmc`, `sample_slang_hmc` for custom `[Differentiable]` Slang `logp` + `to_arviz()`), `editor.py` (lazy). Reference-only workloads (not production domain replacements): `photonics.py` (`photonic_fdtd`; use FDTDX/Tidy3D/Meep for photonics), `mini_llama.py` (`save_safetensors`/`load_safetensors`, `from_hf_llama_safetensors`, `from_gguf`/`save_gguf`; use PyTorch/Transformers/llama.cpp/ExecuTorch for Llama runtimes), `eda/` (optional GPU helpers + CLI profile/compare; use Polars/DuckDB over Parquet for EDA).
-- `apps/` — Reactive **marimo** Python apps (`nbody.py`, `gray_scott.py`, `power_plants_map.py`, `slang_studio.py`, `bayesian_hmc.py`) — runnable as both web apps (`marimo run`) and plain Python scripts (`python apps/<name>.py`). Shared live MJPEG streaming + HUD/JPEG helpers live in `apps/_stream.py`.
+- `apps/` — Plain-Python reference apps (no notebook runtime): one app per conformance surface (`array_api_app.py`, `numpy_app.py`, `arrow_app.py`, `dlpack_app.py`, `image_app.py`, `networkx_app.py`) plus GPU-kernel/autodiff showcases in `apps/showcase/` (`nbody.py`, `gray_scott.py`, `power_plants_map.py`, `slang_studio.py`, `bayesian_hmc.py`). Run headless (`python apps/<app>.py --frames N --out frame.png`) or live with the stdlib localhost HTML + MJPEG viewer (`--serve`); shared helpers live in `apps/_stream.py` (Pillow optional for JPEG/MJPEG; PNG/PPM use stdlib only).
 - `examples/` — CI-tested plain Python scripts: existing-library drop-ins (`python_tooling.py`, `quickstart.py`, `scipy_quickstart.py`) and per-package integration scripts in `examples/integrations/` (guide `examples/integrations/README.md`); see `examples/README.md`. Domain runtimes (photonics FDTD, LLM training/inference, EDA, custom shader tooling) are out of scope and left to upstream projects.
 - `tests/` — Fast pytest suite (full pytest VVL suite) with `@pytest.mark.vulkan` gating (`PAHOE_REQUIRE_VULKAN=1` fails loudly if no Vulkan ICD exists).
 - `repros/` — Minimal standalone `.slang` reproducers for upstream `shader-slang/slang` issues.

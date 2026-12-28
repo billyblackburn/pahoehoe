@@ -116,4 +116,4 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 ### P2 — Core & Reference Apps
 - [x] **Native `pahoe` extensions:** Synced `pahoe.linalg` / `pahoe.fft` namespace exports with Array API 2025.12 (including `matrix_transpose`, `outer`, `trace`, `vecdot` in `pahoe.linalg.__all__`; verified in `tests/test_vertical_smoke.py`).
-- [x] **Domain / reference apps:** Verified reference apps parse cleanly (`marimo check apps/[!_]*.py` + `tests/test_vertical_smoke.py`) and `gguf`/`safetensors`/`mcmc`/`photonics`/`mini_llama` stay lean with NumPy only.
+- [x] **Domain / reference apps:** Plain-Python surface apps (one per surface: Array API, NumPy, Arrow C Data, DLPack, `pahoe.Image`, NetworkX backend) and showcase apps (N-body, Gray-Scott, WRI power map, Bayesian HMC, Slang Studio) run headless with a stdlib HTML/MJPEG `--serve` viewer — no notebook runtime (`apps/README.md`, `tests/test_apps.py`, `tests/test_vertical_smoke.py`); `gguf`/`safetensors`/`mcmc`/`photonics`/`mini_llama` stay lean with NumPy only.

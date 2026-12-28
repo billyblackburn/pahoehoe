@@ -12,6 +12,9 @@ the left side shows the two shortest ways to use the library. Across the 30 seco
 camera tilt/zoom/exposure and N-body gravity, softening, and simulation speed all evolve,
 with two contrasting galaxy collisions and a slow-motion wide outro.
 
+For runnable plain-Python demos — one per conformance surface plus GPU-kernel/autodiff
+showcases, with no notebook runtime — see [`apps/README.md`](../apps/README.md).
+
 > The main README keeps a compact standards-first hero; this page hosts the full demo and
 > promo assets. `promo_loop.gif` remains available as a lightweight silent loop for PyPI or
 > release posts, and `promo_poster.png` is the poster/link-preview image. To use YouTube or a

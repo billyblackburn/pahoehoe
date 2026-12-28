@@ -259,11 +259,23 @@ def test_linalg_and_fft_array_api_2025_12_parity(device) -> None:
 
 
 def test_reference_apps_parse_and_lean() -> None:
-    """Reference marimo apps parse cleanly and I/O modules stay lean."""
-    apps = sorted(APPS_DIR.glob("[!_]*.py"))
-    assert len(apps) >= 5
+    """Plain-Python surface/showcase apps parse cleanly without notebook runtimes."""
+    surface_apps = sorted(APPS_DIR.glob("*_app.py"))
+    showcase_apps = sorted((APPS_DIR / "showcase").glob("*.py"))
+    assert len(surface_apps) == 6, f"expected 6 surface apps, found {[p.name for p in surface_apps]}"
+    assert len(showcase_apps) == 5, f"expected 5 showcase apps, found {[p.name for p in showcase_apps]}"
+    apps = [*surface_apps, *showcase_apps, APPS_DIR / "_stream.py"]
     for app in apps:
-        ast.parse(app.read_text(encoding="utf-8"), filename=str(app))
+        text = app.read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=str(app))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(alias.name.split(".")[0] != "marimo" for alias in node.names), f"{app} imports marimo"
+            elif isinstance(node, ast.ImportFrom):
+                assert (node.module or "").split(".")[0] != "marimo", f"{app} imports marimo"
+    # marimo is out of scope: it must not linger in dependencies, tasks, or CI workflows.
+    for rel in ("pyproject.toml", "pixi.toml", ".github/workflows/ci.yml", ".github/workflows/release.yml"):
+        assert "marimo" not in (REPO_ROOT / rel).read_text(encoding="utf-8").lower(), f"{rel} still references marimo"
     # Ensure reference modules stay importable without extra dependencies.
     for mod in ("pahoe.gguf", "pahoe.safetensors", "pahoe.mcmc", "pahoe.photonics", "pahoe.mini_llama"):
         assert importlib.import_module(mod) is not None

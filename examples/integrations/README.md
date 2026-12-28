@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 47 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 46 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -71,7 +71,6 @@ ecosystems beyond these surfaces, see the companion
 
 ### Notebooks & Live Slang
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
-- [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
 ### Broader ecosystem guide
 - [`ecosystem_guide.md`](ecosystem_guide.md) — astropy/PyWavelets/emcee/Optuna, HF datasets/Daft/Ray/chdb/Vortex/ADBC, napari/pygfx/rerun, PyAV/OpenCV/GStreamer/FFmpeg/PipeWire/libplacebo with NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp/ncnn, TensorRT/CUDA/HIP/Level Zero, desktop/game engines, nanobind/pybind11, Arrow C++/nanoarrow
@@ -93,7 +92,6 @@ pip install pahoehoe                 # numpy + Vulkan/Slang runtime
 pip install scipy pandas             # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
-pip install marimo                   # optional reactive notebook app / guide
 pip install torch                    # optional PyTorch/Slang autograd bridge (CPU-staged DLPack in milestone 1)
 pip install scikit-learn scipy       # optional CPU handoff OR native array_api_dispatch=True estimators
 pip install einops                   # optional rearrange/reduce/repeat on pahoe.Array (backend shim in example)
@@ -623,7 +621,7 @@ table = pa.table({"city": ["Hilo", "Seattle"], "geometry": geom})
 pa_gpu.to_geoparquet(table, "cities.parquet", bbox=[-155.09, 19.72, -122.33, 47.61])
 
 gdf = pa_gpu.to_geopandas(table)       # requires geopandas
-layer = pa_gpu.to_lonboard_layer(table)  # requires lonboard (marimo/Jupyter)
+layer = pa_gpu.to_lonboard_layer(table)  # requires lonboard (Jupyter/lonboard)
 ```
 
 ---

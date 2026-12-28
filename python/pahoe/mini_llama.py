@@ -111,7 +111,7 @@ BUILTIN_CORPORA: Dict[str, str] = {
         "Typed buffers, rotary embeddings, and differentiable SwiGLU layers train without CUDA.\n"
         "Each threadgroup reduces rows in shared memory, portable across wave64 and wave8.\n"
         "Arrow columns carry validity bitmaps and extension metadata without silent casts.\n"
-        "Reactive marimo apps turn GPU shaders and data pipelines into live notebooks.\n"
+        "Plain-Python surface apps turn GPU shaders and data pipelines into live Vulkan streams.\n"
         "From steam vents on the Big Island to SPIR-V pipelines on the Steam Deck, smooth flow wins.\n\n"
     )
     * 10,

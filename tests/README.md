@@ -4,7 +4,7 @@
 [Standards & roadmap](../docs/standards/README.md) · [Shaders](../shaders/README.md)
 
 The suite covers the four interoperability conformance surfaces, GPU kernels, optional ecosystem
-integrations, native runtime hardening, and the marimo/integration smoke checks. Most tests require
+integrations, native runtime hardening, and plain-Python app/integration smoke checks. Most tests require
 a Vulkan ICD (Steam Deck RADV or Mesa Lavapipe); tests marked `vulkan` are skipped cleanly when no
 device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
 
@@ -48,6 +48,11 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
   bit-exactness, single-plane format matrix (`rgba8`/`rgba8_srgb`/`bgra8`/`r8`/`rg8`/
   `rgba16f`/`r32f`/`rgba32f`), nearest/linear resize and NV12 direct resize, default-usage
   source GPU staging, zero host-transfer pipelines, and validation errors.
+- `test_apps.py` — plain-Python apps: one test per conformance-surface app (Array API Julia,
+  NumPy Gray-Scott parity, Arrow C Data GPU filter/groupby, DLPack kDLVulkan zero-copy,
+  `pahoe.Image` NV12/resize/kernel pipeline, NetworkX `backend="pahoe"`) and showcase apps
+  (N-body, Gray-Scott, Slang Studio, Bayesian HMC, WRI power map), plus `_stream` HTML/MJPEG
+  viewer checks; skips when optional deps/datasets are absent.
 - `test_m3_demos.py` — M3 ecosystem demos: FFmpeg NV12 GPU conversion/resize with FFV1
   lossless parity + optional `h264_vulkan`, GStreamer Vulkan H.264 + raw NV12 fallback,
   Wayland presenter skip/run path, and the headless EGL zero-copy display demo; skips when
@@ -60,7 +65,7 @@ device is available unless `PAHOE_REQUIRE_VULKAN=1` is set.
 
 `conftest.py` provides the module-scoped `device` fixture and applies the `vulkan` marker gating.
 Optional dependencies in the full suite are installed via the pixi environment
-(`scipy`, `pyarrow`, `polars`, `duckdb`, `marimo`, `Pillow`, etc.); the runtime itself only needs
+(`scipy`, `pyarrow`, `polars`, `duckdb`, `Pillow`, etc.); the runtime itself only needs
 `numpy`.
 
 ## Commands

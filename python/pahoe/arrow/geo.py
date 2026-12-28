@@ -159,7 +159,7 @@ def to_lonboard_layer(
     radius_min_pixels: float = 1.5,
     pickable: bool = True,
 ) -> Any:
-    """Hand a GeoArrow table zero-copy to `lonboard.ScatterplotLayer` for WebGL maps in marimo/Jupyter."""
+    """Hand a GeoArrow table zero-copy to `lonboard.ScatterplotLayer` for WebGL maps in Jupyter/Lonboard."""
     try:
         import lonboard
     except ImportError as exc:

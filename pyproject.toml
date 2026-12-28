@@ -37,12 +37,10 @@ pahoe = "pahoe.networkx_backend"
 
 [project.optional-dependencies]
 apps = [
-    "marimo>=0.20",
     "pillow>=10.0",
 ]
 dev = [
     "pytest>=8.0",
-    "marimo>=0.20",
     "pillow>=10.0",
 ]
 arrow = [

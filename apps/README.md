@@ -1,44 +1,102 @@
-# pahoehoe interactive apps
+# pahoehoe apps
 
 [Back to README](../README.md) · [Examples](../examples/README.md) · [Showcase](../docs/showcase.md) ·
 [Shaders](../shaders/README.md)
 
-Reactive [marimo](https://marimo.io/) notebooks built directly on the core Slang/Vulkan ABI and
-custom kernels. They are reference demos, not part of the core runtime dependency surface.
+Plain-Python reference apps built directly on pahoehoe's public APIs — **no notebook
+framework or marimo runtime**. The top level has **one app per conformance surface**
+(Array API, NumPy, Arrow C Data, DLPack, plus the new `pahoe.Image` and NetworkX backend
+plugin surfaces); [`showcase/`](showcase/) keeps the GPU-kernel / autodiff / Slang studio
+demos. Headless defaults render one frame and exit; `--serve` runs a lightweight localhost
+HTML + MJPEG viewer from the stdlib `http.server` (`_stream.py`).
 
-## Apps
+## Surface apps (`apps/*_app.py`)
+
+| App | Surface | What it demonstrates | Optional extra |
+| --- | --- | --- | --- |
+| [`array_api_app.py`](array_api_app.py) | Array API 2025.12 | Animated Julia set computed purely through `pahoe.array_api` (`xp.*`) — escape-time math, smooth 5-stop palette, uint32 RGBA packing; zero uploads and one display download per frame | — |
+| [`numpy_app.py`](numpy_app.py) | NumPy NEP-13/18 | Identical `_gs_step()` written in standard NumPy calls (`np.roll` + operators) runs on CPU NumPy for parity and on GPU `pahoe.Array`; Gray-Scott reaction-diffusion with zero custom Slang kernels | — |
+| [`arrow_app.py`](arrow_app.py) | Apache Arrow C Data | Nullable PyArrow telemetry table → Arrow C Data import → GPU Kleene filter + GPU grouped mean/count → PyArrow export, checked against a NumPy reference per frame; bar-chart render of the GPU result | `pyarrow` (`pahoehoe[arrow]`) |
+| [`dlpack_app.py`](dlpack_app.py) | DLPack | Producer device A → `empty_shareable` → `kDLVulkan` (device type 7) DLPack PyCapsule → consumer device B zero-copy import → GPU tonemap; verifies producer 0 up/0 down, consumer 0 up/1 display down; CPU DLPack + raw FD handoff checks | — |
+| [`image_app.py`](image_app.py) | `pahoe.Image` | Uploaded RGBA8 pattern → GPU NV12 (BT.709 limited) → RGBA8 → linear resize → custom Slang `Texture2D` + `SamplerState` → `RWTexture2D` swirl/vignette kernel → RGBA8; zero host transfers in the image graph | — |
+| [`networkx_app.py`](networkx_app.py) | NetworkX backend plugin | Barabási–Albert graph analyzed with `backend="pahoe"`: GPU PageRank every frame (checked against the pure-Python reference), BFS shortest-path lengths, shortest path, and connected components; animated glow visualization | `networkx` (`pahoehoe[networkx]`) |
+
+## Showcase apps (`apps/showcase/`)
 
 | App | What it demonstrates |
 | --- | --- |
-| [`gray_scott.py`](gray_scott.py) | 60 FPS GPU Gray-Scott reaction-diffusion (`domains/gray_scott.slang`) with live MJPEG stream and HUD |
-| [`nbody.py`](nbody.py) | 60 FPS GPU N-body galaxy simulation and bloom/splat rendering (`domains/nbody.slang` + inline Slang render passes) |
-| [`power_plants_map.py`](power_plants_map.py) | 60 FPS GPU-rendered global power-plant map (Polars pivot + inline Slang rasterizer; downloads/caches the WRI CSV on first run) |
-| [`bayesian_hmc.py`](bayesian_hmc.py) | Interactive PyMC-style Bayesian HMC using Slang `[Differentiable]`/`bwd_diff()` parallel chains (`pahoe.mcmc`) |
-| [`slang_studio.py`](slang_studio.py) | Live Slang shader studio: edit code, hot-compile through `libslang-compiler.so`, reflected slider controls, 60 FPS Vulkan render stream |
+| [`nbody.py`](showcase/nbody.py) | GPU N-body galaxy simulation: tiled O(N²) Slang gravity + sub-pixel Gaussian starfield, quarter-res bloom, ACES tonemapper |
+| [`gray_scott.py`](showcase/gray_scott.py) | Pure Slang Gray-Scott reaction-diffusion ping-pong + GPU 5-stop colormap pass |
+| [`power_plants_map.py`](showcase/power_plants_map.py) | 34,936-plant WRI Global Power Plant GPU map: Polars pivot + inline Slang additive glow splats, timeline/fuel/CF anomaly rings (downloads/caches the 12 MB CSV on first run) |
+| [`bayesian_hmc.py`](showcase/bayesian_hmc.py) | Parallel-chain Hamiltonian Monte Carlo via Slang `[Differentiable]`/`bwd_diff()` (`pahoe.mcmc`) with inline SVG posterior plots and standalone HTML report |
+| [`slang_studio.py`](showcase/slang_studio.py) | Live Slang shader studio: in-process compile + reflection, `// @slider(...)` defaults / `--set` overrides, `--preset` or `--code-file` shaders, 60 FPS Vulkan render stream |
 
-[`_stream.py`](_stream.py) is the shared helper for the daemon localhost MJPEG streamer, FPS EMA,
-frame pacing, HUD overlays, and JPEG encoding.
+[`_stream.py`](_stream.py) is the shared plain-Python helper: HUD/JPEG encoding (Pillow optional,
+imported lazily), pure-stdlib PNG/PPM snapshots, the daemon `ThreadingHTTPServer` MJPEG + HTML viewer,
+frame pacing/FPS EMA, and shared `--frames`/`--out`/`--serve` CLI plumbing.
 
 ## Run
 
-With the pixi environment installed:
+Everything is plain Python (`python apps/<app>.py`); no marimo or notebook runtime is needed.
 
 ```bash
-pixi run app-gray-scott   # marimo run apps/gray_scott.py
-pixi run app-nbody        # marimo run apps/nbody.py
-pixi run app-power-map    # marimo run apps/power_plants_map.py
-pixi run app-slang        # marimo run apps/slang_studio.py
-pixi run app-hmc          # marimo edit apps/bayesian_hmc.py (interactive editing session)
+# Surface apps — headless one-frame smoke (works with NumPy + Vulkan only)
+python apps/array_api_app.py
+python apps/numpy_app.py --size 128 --substeps 2
+python apps/arrow_app.py --rows 4000
+python apps/dlpack_app.py --width 128
+python apps/image_app.py --width 160 --height 120
+PYTHONPATH=/path/to/networkx python apps/networkx_app.py --nodes 80
 
-# or directly:
-pixi run marimo run apps/nbody.py
+# Save a deterministic PNG frame / sequence
+python apps/array_api_app.py --frames 3 --out julia.png
+python apps/image_app.py --out-dir frames/
+
+# Live localhost viewer (HTML at /, MJPEG at /stream.mjpg)
+python apps/numpy_app.py --serve
+python apps/arrow_app.py --serve
+python apps/showcase/nbody.py --serve
+
+# Pixi tasks (same commands)
+pixi run app-array-api     pixi run app-numpy      pixi run app-arrow
+pixi run app-dlpack        pixi run app-image      pixi run app-networkx
+pixi run app-nbody         pixi run app-gray-scott pixi run app-power-map
+pixi run app-slang         pixi run app-hmc
 ```
 
-Open the printed localhost URL in a browser for the live stream. The live-view apps need a Vulkan
-device (RADV/NVIDIA, or a fast Lavapipe setup) and encode JPEG frames with Pillow; `power_plants_map`
-also needs Polars and network access on first load. `slang_studio` additionally exercises the
-in-process Slang compiler for hot reload (if `libpahoe_slang.so` is unavailable it can fall back to
-the `slangc` compile path with the documented feature limits).
+### Common CLI flags (`_stream.add_common_args`)
 
-For non-notebook examples and integration recipes, start at [`examples/README.md`](../examples/README.md)
+| Flag | Meaning |
+| --- | --- |
+| `--frames N` | Headless frames to render before exiting (default: 1) |
+| `--out PATH` | Save the final frame as `.png`/`.ppm` (stdlib) or `.jpg` (Pillow) |
+| `--out-dir DIR` | Save every headless frame as `DIR/frame_NNNN.png` |
+| `--fps N` | Target FPS / headless frame step (default: 60) |
+| `--serve` | Serve the live localhost HTML + MJPEG viewer |
+| `--serve-seconds S` | Auto-stop `--serve` after S seconds (CI smoke runs) |
+| `--open` | Open the viewer URL in a browser when using `--serve` |
+
+App-specific flags replace the old notebook widgets (for example `nbody.py --preset spiral_disk
+--n-bodies 4096`, `gray_scott.py --preset Coral --feed 0.0545`, `power_plants_map.py --region
+Europe --color-mode capacity --year 2000 --fuel Solar --fuel Wind`, `slang_studio.py --set
+swirl=4.0` or `--code-file my_shader.slang`). Run any app with `--help` for the full list.
+
+### Output and dependency notes
+
+- **Headless frames** write PNG/PPM with only the standard library + NumPy; no Pillow is needed
+  unless you request JPEG/MJPEG. `--serve` streaming needs optional Pillow
+  (`pip install 'pahoehoe[apps]'`); if it is missing, the viewer reports a clear error.
+- **Arrow app:** the threshold Column is uploaded per frame before the measured GPU stage, and
+  pahoe's Arrow `filter`/`groupby` perform small internal host metadata syncs; the summary prints
+  `meta_uploads`/`meta_downloads` alongside `dispatches` honestly.
+- **NetworkX app:** graph algorithms run on GPU kernels and results return as Python dicts/sets at
+  the NetworkX API boundary; the rotating layout is display-only. Install `networkx`
+  (`pip install 'pahoehoe[networkx]'`) or the app prints `SKIP`.
+- **Power plants map:** reads `~/.cache/pahoehoe/datasets/global_power_plant_database.csv`
+  (downloaded on first run) or `--data PATH`; if the dataset is unavailable the app prints `SKIP`
+  instead of failing.
+- **Bayesian HMC:** `--out report.html` (or `report.svg`) writes a standalone report; `--open`
+  opens a temporary HTML report in a browser.
+
+For non-app examples and integration recipes, start at [`examples/README.md`](../examples/README.md)
 and [`examples/integrations/README.md`](../examples/integrations/README.md).

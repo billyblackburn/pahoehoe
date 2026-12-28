@@ -1,7 +1,7 @@
 """Lonboard plugin: hand a GeoArrow table to a Lonboard ScatterplotLayer.
 
 ``pa_gpu.to_lonboard_layer`` wraps the same Arrow table in a Lonboard ``ScatterplotLayer``
-for zero-copy WebGL rendering in marimo/Jupyter. This standalone script only constructs
+for zero-copy WebGL rendering in Jupyter/Lonboard. This standalone script only constructs
 the layer and prints its type; notebook users would display the returned layer.
 
 Stepping in for: manually constructing a ``lonboard.ScatterplotLayer`` from coordinate and
@@ -11,7 +11,7 @@ rendering to Lonboard.
 Requires optional Lonboard + PyArrow:
     pip install lonboard pyarrow
 
-Run (in a script or marimo/Jupyter notebook):
+Run (in a script or Jupyter notebook):
     python examples/integrations/lonboard_example.py
 """
 
