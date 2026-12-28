@@ -283,7 +283,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ## Examples, zero-copy pipelines & interactive apps
 
-- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, and SciPy.
+- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, native scikit-learn `array_api_dispatch`, einops, array-api-extra, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
 - **Interactive marimo apps:** [`apps/`](apps/) & [`docs/showcase.md`](docs/showcase.md) — Gray-Scott, N-body, WRI power map, Bayesian HMC, and Live Slang Studio built directly on `compile_kernel`, reflection, and `bwd_diff()`.
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, training/inference frameworks, and dataframe engines stay upstream.*

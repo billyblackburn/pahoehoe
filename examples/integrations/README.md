@@ -1,9 +1,12 @@
-# pahoehoe integration guide — 34 tools & guides, 4 conformance surfaces
+# pahoehoe integration guide — 41 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
 [`docs/standards/README.md`](../../docs/standards/README.md) — pick your tool by name, or see
-which standard carries it. Each entry links to a complete runnable script or guide.
+which standard carries it. Each entry links to a complete runnable script or guide. For
+additional scientific Python, Arrow engines, visualization/video, ML runtimes, and C/C++
+ecosystems beyond these surfaces, see the companion
+[broader ecosystem guide](ecosystem_guide.md).
 
 > **Snippet convention:** code blocks in this guide are compact wiring sketches. They assume
 > `dev = pahoe.default_device()` (or a device passed by your app) and application-provided
@@ -15,9 +18,13 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`xarray_example.py`](xarray_example.py) — labeled DataArray compute, `apply_ufunc` FFT, NetCDF round-trip
 - [`dask_example.py`](dask_example.py) — `map_blocks` chunk-by-chunk Vulkan compute for out-of-core arrays
 - [`pypde_example.py`](pypde_example.py) — py-pde periodic diffusion parity check against GPU finite differences
+- [`sklearn_array_api_example.py`](sklearn_array_api_example.py) — native scikit-learn `array_api_dispatch=True` (StandardScaler/Ridge/PCA/GaussianNB + metrics on `pahoe.Array`)
+- [`einops_example.py`](einops_example.py) — `rearrange` / `reduce` / `repeat` on `pahoe.Array` via a tiny backend shim
+- [`array_api_extra_example.py`](array_api_extra_example.py) — `one_hot` / `pad` / `cov` / `atleast_nd` / `isclose` from `array-api-extra`
 
 ### Arrow C Data & Stream (`pahoe.arrow`)
 - [`pyarrow_example.py`](pyarrow_example.py) — Arrow `Column` import/export and GPU compute
+- [`arrow_stream_example.py`](arrow_stream_example.py) — custom `__arrow_c_array__` / multi-chunk `__arrow_c_stream__` producers → GPU `Column` → Arrow export
 - [`polars_example.py`](polars_example.py) — `polars_expr` inline GPU expression in a `LazyFrame`
 - [`duckdb_example.py`](duckdb_example.py) — `register_duckdb_udf` called from SQL
 - [`pandas_example.py`](pandas_example.py) — `pandas_apply`, `Column.from_pandas` / `to_pandas`
@@ -56,6 +63,9 @@ which standard carries it. Each entry links to a complete runnable script or gui
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 - [`marimo_guide.md`](marimo_guide.md) — reactive Slang compile/reflection + auto sliders in marimo
 
+### Broader ecosystem guide
+- [`ecosystem_guide.md`](ecosystem_guide.md) — astropy/PyWavelets/emcee/Optuna, HF datasets/Daft/Ray/chdb/Vortex/ADBC, napari/pygfx/rerun, PyAV/OpenCV/GStreamer/FFmpeg/PipeWire/libplacebo with NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp/ncnn, TensorRT/CUDA/HIP/Level Zero, desktop/game engines, nanobind/pybind11, Arrow C++/nanoarrow
+
 Each runnable script's module docstring includes a **Stepping in for:** note naming the
 upstream package function/API it replaces or accelerates and stating what still runs in the
 original library (planner, optimizer, SQL engine, renderer, etc.).
@@ -74,7 +84,9 @@ pip install scipy pandas             # optional bridges
 pip install pyarrow polars duckdb    # optional Arrow / dataframe bridges
 pip install arviz geopandas lonboard ipython  # optional integrations
 pip install marimo                   # optional reactive notebook app / guide
-pip install scikit-learn             # optional GPU prep -> NumPy -> sklearn handoff
+pip install scikit-learn scipy       # optional CPU handoff OR native array_api_dispatch=True estimators
+pip install einops                   # optional rearrange/reduce/repeat on pahoe.Array (backend shim in example)
+pip install array-api-extra          # optional Array API utilities (one_hot/pad/cov/isclose)
 pip install xarray scipy             # optional labeled arrays + NetCDF I/O
 pip install zarr                     # optional chunked N-D array I/O
 pip install h5py                     # optional HDF5 dataset window I/O
@@ -1008,15 +1020,78 @@ restored = feat.FeaturePipeline.from_json(receipt_json)
 
 Runnable: [`sklearn_style_example.py`](sklearn_style_example.py).
 
-### Native Array API dispatch — deferred
+### Native Array API dispatch — runnable for tagged estimators
 
-Our Array API 2025.12 namespace now provides the small conformance layer
-(`__array_namespace__`, hashable module-like `__name__`, `__array_namespace_info__`,
-`broadcast_shapes`, `linalg.eig`/`eigvals`, `asarray(copy=...)`, and safe Ellipsis slicing), so `sklearn.config_context(array_api_dispatch=True)`
-can discover the namespace. Full native dispatch is still deferred: only 22/182 sklearn
-estimators are tagged, and common paths need in-place mutation/boolean indexing, complete
-float64/int64 arithmetic, and `xp.linalg` (`svd`, `solve`, `diagonal`) for PCA/Ridge/covariance.
-Keep using the NumPy handoff above until GPU dense linalg is worth a dedicated core project.
+With `SCIPY_ARRAY_API=1` set **before** importing SciPy/scikit-learn and
+`sklearn.config_context(array_api_dispatch=True)`, estimators tagged for Array API support
+accept `pahoe.Array` inputs directly and return `pahoe.Array` outputs. The namespace now
+covers the main paths used by `StandardScaler`, `Ridge`, `PCA`, `GaussianNB`, and
+`r2_score` (including `xp.linalg` `svd`/`solve`/`diagonal`, reductions, `where`, and
+complex/empty-shape fallbacks). scikit-learn still owns estimator logic; small scalar
+control-flow readbacks are normal and untagged estimators may still fall back or need the
+NumPy handoff above.
+
+```python
+import os
+os.environ["SCIPY_ARRAY_API"] = "1"   # before importing sklearn/scipy
+import numpy as np, pahoe
+from sklearn import config_context
+from sklearn.linear_model import Ridge
+
+X = pahoe.asarray(X_np, device=dev)
+y = pahoe.asarray(y_np, device=dev)
+with config_context(array_api_dispatch=True):
+    model = Ridge(alpha=0.1).fit(X, y)
+    pred = model.predict(pahoe.asarray(X_test_np, device=dev))  # pahoe.Array
+```
+
+Runnable: [`sklearn_array_api_example.py`](sklearn_array_api_example.py) (requires
+`pip install scikit-learn scipy`; verified parity against CPU `StandardScaler`/`Ridge`/
+`PCA`/`GaussianNB`). For untagged estimators and CPU-only paths use the NumPy handoff above.
+
+---
+
+## einops
+
+**Stepping in for:** manual `reshape`/`transpose`/`tile`/reduction chains used to express
+attention head splits, patch merging, pooling, and repeat patterns. `einops` owns pattern
+parsing and recipes; pahoehoe runs the resulting operations on Vulkan while keeping
+`pahoe.Array` residency.
+
+einops 0.8.x uses dedicated backends rather than generic Array API discovery, so
+[`einops_example.py`](einops_example.py) registers a ~30-line `AbstractBackend` subclass
+for `pahoe.Array`. Once registered, `rearrange`, `reduce`, and `repeat` operate directly on
+pahoe arrays with zero host uploads/downloads:
+
+```python
+import pahoe
+from einops import rearrange, reduce, repeat
+# registered by examples/integrations/einops_example.py
+x = pahoe.asarray(np.random.default_rng(0).normal(size=(2, 3, 4)).astype(np.float32), device=dev)
+heads = rearrange(x, "b h w -> b w h")
+pooled = reduce(x, "b h w -> b h", "mean")
+expanded = repeat(x, "b h w -> b h (w 2)")
+```
+
+Runnable: [`einops_example.py`](einops_example.py) (requires `pip install einops`).
+
+---
+
+## array-api-extra
+
+**Stepping in for:** bespoke one-hot encoding, padding, covariance, dimension promotion,
+and tolerant comparison helpers. `array-api-extra` consumes the standard namespace via
+`__array_namespace__`, so utilities run on `pahoe.Array` with no pahoe-specific adapter.
+
+```python
+import array_api_extra as xpx
+encoded = xpx.one_hot(indices, num_classes=3)      # pahoe.Array
+padded = xpx.pad(x, ((0, 0), (1, 2)))
+cov = xpx.cov(x)
+```
+
+Runnable: [`array_api_extra_example.py`](array_api_extra_example.py) (requires
+`pip install array-api-extra`).
 
 ---
 
@@ -1102,6 +1177,14 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
 - **SciPy** GPU calls require `scipy` to be installed; without it the corresponding bridge
   functions raise an actionable `ImportError`.
+- **Broader ecosystem recipes** (astropy, PyWavelets, emcee, Optuna, Hugging Face
+  `datasets`, Daft, Ray Data, chdb, Vortex, ADBC, napari/pygfx/rerun, PyAV/OpenCV/
+  GStreamer/FFmpeg/PipeWire/libplacebo, JAX/ONNX/ExecuTorch, ggml/llama.cpp/ncnn,
+  TensorRT/CUDA/HIP/Level Zero, desktop/game engines, nanobind/pybind11, Arrow C++/
+  nanoarrow) are documented with status labels in the
+  [broader ecosystem guide](ecosystem_guide.md). They are **recipes / C-layer paths**
+  unless a runnable script is linked; pahoehoe does not bundle those runtimes or add
+  required dependencies.
 - **Out-of-scope domain runtimes** are left to upstream tools: use FDTDX/Tidy3D/Meep for
   photonics FDTD, PyTorch/Transformers, llama.cpp, or ExecuTorch for LLM training/inference,
   and Polars/DuckDB over Parquet for EDA. `pahoe.mini_llama`, `pahoe.photonic_fdtd`, and

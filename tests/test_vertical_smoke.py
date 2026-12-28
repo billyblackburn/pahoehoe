@@ -37,6 +37,8 @@ OPTIONAL_PACKAGES = (
     "ibis",
     "scipy",
     "sklearn",
+    "einops",
+    "array_api_extra",
     "PIL",
     "xarray",
     "zarr",
@@ -104,11 +106,15 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "dlpack_example.py": (),
     "safetensors_example.py": (),
     "pyarrow_example.py": ("pyarrow",),
+    "arrow_stream_example.py": ("pyarrow",),
     "polars_example.py": ("polars", "pyarrow"),
     "duckdb_example.py": ("duckdb", "pyarrow"),
     "narwhals_example.py": ("narwhals", "polars", "pyarrow"),
     "geoarrow_example.py": ("pyarrow",),
     "pillow_example.py": ("PIL",),
+    "sklearn_array_api_example.py": ("sklearn", "scipy"),
+    "einops_example.py": ("einops",),
+    "array_api_extra_example.py": ("array_api_extra",),
 }
 
 
