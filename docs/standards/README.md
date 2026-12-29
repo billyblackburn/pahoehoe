@@ -1,8 +1,8 @@
 # Standards, Architecture Status & Roadmap
 
-`pahoehoe` has **one horizontal core, four conformance surfaces, and lazy vertical adapters** — not separate repos. Every bridge shares one `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime with `numpy` as the only required dependency. **Each adapter uses only the surface(s) it needs — none requires all four.**
+`pahoehoe` has **one core runtime (two sibling primitives: `pahoe.Array` + `pahoe.Image`), four external conformance standards, and lazy plugins/integrations** — not separate repos. Both `pahoe.Array` (`VkBuffer` linear tensors) and [`pahoe.Image`](../design/pahoe-image.md) (`VkImage` 2D / NV12 / samplers) share one C11 Vulkan + Slang runtime with vendored `vkinterop` as internal interop plumbing and `numpy` as the only required dependency. **Each integration uses only the surface(s) it needs — none requires all four standards.**
 
-![Three-layer pahoehoe architecture: optional integrations, four open interfaces (Array API, NumPy, Apache Arrow, DLPack), three new surfaces (pahoe.Image M0-M3, NetworkX backend plugin, Zarr v3 GPU codecs), and one shared Vulkan + Slang core](../assets/architecture.svg)
+![Three-layer pahoehoe architecture: optional integrations, four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 GPU codecs), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL), above one core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop](../assets/architecture.svg)
 
 ## Core contract & per-surface docs
 
@@ -73,8 +73,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - **Public C SDK** — standalone CMake builds install `<pahoe/pahoe.h>`, shared libraries,
   a CMake package (`pahoe::pahoe`, `pahoe::pahoe_slang`), and a pkg-config file; see
   [`csrc/README.md`](../../csrc/README.md) and [`examples/c/README.md`](../../examples/c/README.md).
-- **2D external images, Slang image/sampler kernels & GPU conversions (`pahoe.Image`, M0–M2
-  implemented)** — `python/pahoe/image.py`, `python/pahoe/sampler.py`,
+- **Core 2D primitive — `pahoe.Image` (M0–M3 shipped, sibling to `pahoe.Array`; not an external conformance standard)** — `python/pahoe/image.py`, `python/pahoe/sampler.py`,
   `python/pahoe/image_convert.py`, `csrc/pahoe_runtime.{c,h}`: create/import/export
   DMA-BUF/OPAQUE_FD 2D images (`rgba8`, `rgba8_srgb`, `bgra8`, `r8`, `rg8`, `rgba16f`,
   `r32f`, `rgba32f`, multi-plane `nv12`), DRM format modifiers + producer plane layouts,
