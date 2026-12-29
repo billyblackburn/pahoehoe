@@ -11,7 +11,7 @@
 Portable across Vulkan 1.2+ GPUs on Linux `x86_64` and `aarch64`; verified on AMD RADV (RDNA 2 &amp; RDNA 4), NVIDIA, Intel Arc, and CPU Lavapipe (see [Verified hardware](#verified-hardware)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=15" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=16" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="480" />
 </p>
 
 ## See it in action
@@ -121,10 +121,6 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 One C11 Vulkan + Slang runtime — with vendored `vkinterop` kept as internal interop plumbing beneath the core and `pahoe.dlpack` — exposes **two sibling core primitives**: `pahoe.Array` (`VkBuffer` linear tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers, `DMA_BUF`/`OPAQUE_FD`). Above that core sit **four open-standard conformance interfaces**, optional lazy plugins, and 2D/media consumers so downstream libraries plug in lazily without extra dependencies. **Each integration uses only the surface(s) it needs.**
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=15" alt="Three-layer pahoehoe architecture: optional integrations above four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL), feeding into one core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop" width="480" />
-</p>
-
 | Standard | Entry point & status |
 | --- | --- |
 | [**Array API 2025.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1496 pass / 0 fail / 5 skip` · SciPy 2.0rc1 verified |
@@ -136,12 +132,12 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` kept as internal in
 
 **Optional lazy plugins:** **NetworkX backend plugin** — `backend="pahoe"` GPU PageRank, BFS, shortest paths, and connected components ([`networkx_backend_example.py`](examples/integrations/networkx_backend_example.py)); **Zarr v3 GPU codecs** — official `zarr.codecs` entry points (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) with bidirectional lazy loading ([`zarr_example.py`](examples/integrations/zarr_example.py)); **Awkward Array 2.x ragged GPU bridge** — `pahoe.awkward` segmented reductions, Welford var/std, `list_broadcast`, `list_softmax`, `list_cumsum`, `map_leaves`, and custom behaviors over Arrow C Data ([`awkward_example.py`](examples/integrations/awkward_example.py)).
 
-Full surface matrix: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
+Full surface matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
 
 <details>
 <summary>Roadmap &amp; conformance snapshot (11 / 11 done — expand visual)</summary>
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=14" alt="pahoehoe roadmap checklist: 11 of 11 done, pahoe.Image core primitive M0-M3 plus lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward 2.x) shipped" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=15" alt="pahoehoe roadmap checklist: 11 of 11 done, pahoe.Image core primitive M0-M3 plus lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward 2.x) shipped" width="480" /></a>
 </p>
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>

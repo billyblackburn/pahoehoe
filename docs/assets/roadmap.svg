@@ -1,119 +1,119 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 740" width="480" height="740" role="img" aria-label="pahoehoe roadmap checklist: 11 of 11 tasks done — all P0, P1, and P2 items complete, pahoe.Image core primitive M0-M3 plus lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward 2.x) shipped, Array API at 1496 passed and 0 failed">
-  <!-- Outer frame (mobile-first single column, large readable text) -->
-  <rect x="4" y="4" width="472" height="732" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <!-- Outer frame (obsidian) -->
+  <rect x="4" y="4" width="472" height="732" rx="14" fill="#09090b" stroke="#27272a" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="22" y="36" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f8fafc">ROADMAP &amp; STATUS</text>
-  <text x="458" y="36" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" text-anchor="end" fill="#4ade80">11 / 11 done</text>
+  <text x="22" y="36" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#fafafa">ROADMAP &amp; STATUS</text>
+  <text x="458" y="36" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="14" font-weight="700" text-anchor="end" fill="#6ee7b7">11 / 11 done</text>
 
   <!-- Progress bar (100%) -->
-  <rect x="22" y="48" width="436" height="8" rx="4" fill="#1e293b"/>
-  <rect x="22" y="48" width="436" height="8" rx="4" fill="#22c55e"/>
+  <rect x="22" y="48" width="436" height="8" rx="4" fill="#18181b"/>
+  <rect x="22" y="48" width="436" height="8" rx="4" fill="#10b981"/>
 
-  <!-- Surface Status 2x2 Grid (original four) -->
-  <rect x="22" y="70" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <circle cx="36" cy="88" r="4.5" fill="#22c55e"/>
-  <text x="48" y="93" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Array API</text>
-  <text x="222" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="end" fill="#4ade80">1496 pass</text>
+  <!-- Four Open Standards 2x2 Grid (cool blue stroke + emerald status) -->
+  <rect x="22" y="70" width="212" height="36" rx="7" fill="#141418" stroke="#60a5fa" stroke-width="1.2"/>
+  <circle cx="36" cy="88" r="4.5" fill="#10b981"/>
+  <text x="48" y="93" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">Array API</text>
+  <text x="222" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="end" fill="#6ee7b7">1496 pass</text>
 
-  <rect x="246" y="70" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <circle cx="260" cy="88" r="4.5" fill="#22c55e"/>
-  <text x="272" y="93" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">DLPack</text>
-  <text x="446" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#4ade80">GPU sharing</text>
+  <rect x="246" y="70" width="212" height="36" rx="7" fill="#141418" stroke="#60a5fa" stroke-width="1.2"/>
+  <circle cx="260" cy="88" r="4.5" fill="#10b981"/>
+  <text x="272" y="93" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">DLPack</text>
+  <text x="446" y="93" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#6ee7b7">GPU sharing</text>
 
-  <rect x="22" y="114" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <circle cx="36" cy="132" r="4.5" fill="#22c55e"/>
-  <text x="48" y="137" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Apache Arrow</text>
-  <text x="222" y="137" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#4ade80">tested</text>
+  <rect x="22" y="114" width="212" height="36" rx="7" fill="#141418" stroke="#60a5fa" stroke-width="1.2"/>
+  <circle cx="36" cy="132" r="4.5" fill="#10b981"/>
+  <text x="48" y="137" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">Apache Arrow</text>
+  <text x="222" y="137" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#6ee7b7">tested</text>
 
-  <rect x="246" y="114" width="212" height="36" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <circle cx="260" cy="132" r="4.5" fill="#22c55e"/>
-  <text x="272" y="137" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">NumPy</text>
-  <text x="446" y="137" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#4ade80">tested</text>
+  <rect x="246" y="114" width="212" height="36" rx="7" fill="#141418" stroke="#60a5fa" stroke-width="1.2"/>
+  <circle cx="260" cy="132" r="4.5" fill="#10b981"/>
+  <text x="272" y="137" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">NumPy</text>
+  <text x="446" y="137" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" text-anchor="end" fill="#6ee7b7">tested</text>
 
-  <!-- Core 2D primitive + optional lazy plugins (2x2 grid) -->
-  <rect x="22" y="158" width="212" height="36" rx="7" fill="#431407" stroke="#f97316" stroke-width="1.3"/>
+  <!-- Core 2D primitive (ONLY orange/molten pill) + Lazy plugins (indigo) -->
+  <rect x="22" y="158" width="212" height="36" rx="7" fill="#271208" stroke="#f97316" stroke-width="1.4"/>
   <circle cx="36" cy="176" r="4.5" fill="#fb923c"/>
   <text x="48" y="181" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fff7ed">pahoe.Image</text>
   <text x="222" y="181" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#fed7aa">core M0–M3</text>
 
-  <rect x="246" y="158" width="212" height="36" rx="7" fill="#1e293b" stroke="#f97316" stroke-width="1.3"/>
-  <circle cx="260" cy="176" r="4.5" fill="#f97316"/>
-  <text x="272" y="181" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">NetworkX</text>
-  <text x="446" y="181" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#fdba74">GPU plugin</text>
+  <rect x="246" y="158" width="212" height="36" rx="7" fill="#141418" stroke="#6366f1" stroke-width="1.3"/>
+  <circle cx="260" cy="176" r="4.5" fill="#818cf8"/>
+  <text x="272" y="181" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">NetworkX</text>
+  <text x="446" y="181" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#c7d2fe">GPU plugin</text>
 
-  <rect x="22" y="202" width="212" height="36" rx="7" fill="#1e293b" stroke="#f97316" stroke-width="1.3"/>
-  <circle cx="36" cy="220" r="4.5" fill="#f97316"/>
-  <text x="48" y="225" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Zarr v3</text>
-  <text x="222" y="225" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#fdba74">GPU codecs</text>
+  <rect x="22" y="202" width="212" height="36" rx="7" fill="#141418" stroke="#6366f1" stroke-width="1.3"/>
+  <circle cx="36" cy="220" r="4.5" fill="#818cf8"/>
+  <text x="48" y="225" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">Zarr v3</text>
+  <text x="222" y="225" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#c7d2fe">GPU codecs</text>
 
-  <rect x="246" y="202" width="212" height="36" rx="7" fill="#1e293b" stroke="#f97316" stroke-width="1.3"/>
-  <circle cx="260" cy="220" r="4.5" fill="#f97316"/>
-  <text x="272" y="225" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Awkward 2.x</text>
-  <text x="446" y="225" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#fdba74">ragged GPU</text>
+  <rect x="246" y="202" width="212" height="36" rx="7" fill="#141418" stroke="#6366f1" stroke-width="1.3"/>
+  <circle cx="260" cy="220" r="4.5" fill="#818cf8"/>
+  <text x="272" y="225" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#fafafa">Awkward 2.x</text>
+  <text x="446" y="225" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11.5" font-weight="700" text-anchor="end" fill="#c7d2fe">ragged GPU</text>
 
   <!-- P0 Section (6/6 done) -->
-  <rect x="22" y="258" width="436" height="196" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <rect x="34" y="270" width="36" height="22" rx="5" fill="#052e16" stroke="#4ade80" stroke-width="1.2"/>
-  <text x="52" y="286" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#86efac">P0</text>
-  <text x="80" y="286" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#f1f5f9">Standards &amp; Compatibility</text>
+  <rect x="22" y="258" width="436" height="196" rx="10" fill="#141418" stroke="#27272a" stroke-width="1.2"/>
+  <rect x="34" y="270" width="36" height="22" rx="5" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
+  <text x="52" y="286" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">P0</text>
+  <text x="80" y="286" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#fafafa">Standards &amp; Compatibility</text>
 
-  <circle cx="44" cy="312" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 312 L 43 314.8 L 48 309" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="317" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">Array API tests green</text>
+  <circle cx="44" cy="312" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 312 L 43 314.8 L 48 309" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="317" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">Array API tests green</text>
 
-  <circle cx="44" cy="338" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 338 L 43 340.8 L 48 335" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="343" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">Review CPU fallback paths</text>
+  <circle cx="44" cy="338" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 338 L 43 340.8 L 48 335" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="343" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">Review CPU fallback paths</text>
 
-  <circle cx="44" cy="364" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 364 L 43 366.8 L 48 361" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="369" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">DLPack: native GPU sharing</text>
+  <circle cx="44" cy="364" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 364 L 43 366.8 L 48 361" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="369" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">DLPack: native GPU sharing</text>
 
-  <circle cx="44" cy="390" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 390 L 43 392.8 L 48 387" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="395" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">DLPack: zero-copy tests passing</text>
+  <circle cx="44" cy="390" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 390 L 43 392.8 L 48 387" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="395" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">DLPack: zero-copy tests passing</text>
 
-  <circle cx="44" cy="416" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 416 L 43 418.8 L 48 413" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="421" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">Apache Arrow compatibility tests</text>
+  <circle cx="44" cy="416" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 416 L 43 418.8 L 48 413" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="421" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">Apache Arrow compatibility tests</text>
 
-  <circle cx="44" cy="442" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 442 L 43 444.8 L 48 439" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="447" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">NumPy compatibility tests</text>
+  <circle cx="44" cy="442" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 442 L 43 444.8 L 48 439" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="447" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">NumPy compatibility tests</text>
 
   <!-- P1 Section (3/3 done) -->
-  <rect x="22" y="466" width="436" height="120" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <rect x="34" y="478" width="36" height="22" rx="5" fill="#052e16" stroke="#4ade80" stroke-width="1.2"/>
-  <text x="52" y="494" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#86efac">P1</text>
-  <text x="80" y="494" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#f1f5f9">Libraries &amp; Integrations</text>
+  <rect x="22" y="466" width="436" height="120" rx="10" fill="#141418" stroke="#27272a" stroke-width="1.2"/>
+  <rect x="34" y="478" width="36" height="22" rx="5" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
+  <text x="52" y="494" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">P1</text>
+  <text x="80" y="494" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#fafafa">Libraries &amp; Integrations</text>
 
-  <circle cx="44" cy="520" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 520 L 43 522.8 L 48 517" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="525" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">SciPy 2.0 Array API check</text>
+  <circle cx="44" cy="520" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 520 L 43 522.8 L 48 517" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="525" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">SciPy 2.0 Array API check</text>
 
-  <circle cx="44" cy="546" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 546 L 43 548.8 L 48 543" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="551" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">DataFrame import smoke tests</text>
+  <circle cx="44" cy="546" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 546 L 43 548.8 L 48 543" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="551" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">DataFrame import smoke tests</text>
 
-  <circle cx="44" cy="572" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 572 L 43 574.8 L 48 569" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="577" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">Science I/O &amp; Geo checks</text>
+  <circle cx="44" cy="572" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 572 L 43 574.8 L 48 569" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="577" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">Science I/O &amp; Geo checks</text>
 
   <!-- P2 Section (2/2 done) -->
-  <rect x="22" y="598" width="436" height="100" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
-  <rect x="34" y="610" width="36" height="22" rx="5" fill="#052e16" stroke="#4ade80" stroke-width="1.2"/>
-  <text x="52" y="626" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#86efac">P2</text>
-  <text x="80" y="626" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#f1f5f9">Core &amp; Reference Apps</text>
+  <rect x="22" y="598" width="436" height="100" rx="10" fill="#141418" stroke="#27272a" stroke-width="1.2"/>
+  <rect x="34" y="610" width="36" height="22" rx="5" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
+  <text x="52" y="626" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">P2</text>
+  <text x="80" y="626" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#fafafa">Core &amp; Reference Apps</text>
 
-  <circle cx="44" cy="652" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 652 L 43 654.8 L 48 649" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="657" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">Native extensions 2025.12 synced</text>
+  <circle cx="44" cy="652" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 652 L 43 654.8 L 48 649" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="657" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">Native extensions 2025.12 synced</text>
 
-  <circle cx="44" cy="678" r="7.5" fill="#22c55e"/>
-  <path d="M 40.5 678 L 43 680.8 L 48 675" fill="none" stroke="#052e16" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="60" y="683" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#86efac">Reference apps &amp; I/O lean</text>
+  <circle cx="44" cy="678" r="7.5" fill="#10b981"/>
+  <path d="M 40.5 678 L 43 680.8 L 48 675" fill="none" stroke="#0b221a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="683" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="14" text-decoration="line-through" fill="#6ee7b7">Reference apps &amp; I/O lean</text>
 
   <!-- Footer -->
-  <text x="240" y="721" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="middle" fill="#94a3b8">Tap to open the full checklist</text>
+  <text x="240" y="721" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="12.5" text-anchor="middle" fill="#a1a1aa">Tap to open the full checklist</text>
 </svg>
