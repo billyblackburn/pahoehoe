@@ -46,8 +46,16 @@ struct Trunc : IUnaryOp   { static float apply(float x, uint i, float p0, float 
 struct Round : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return round(x); } }
 struct Sign : IUnaryOp {
     // Explicit NaN propagation: Slang's built-in sign(NaN) returns -1.0f.
+    // Integer bit construction guarantees +0.0 for +-0; the float ternary folds to
+    // FSign on Intel ANV, which preserves -0.0 for zero inputs (Array API expects +0).
     static float apply(float x, uint i, float p0, float p1) {
-        return isnan(x) ? x : ((x > 0.0f) ? 1.0f : ((x < 0.0f) ? -1.0f : 0.0f));
+        uint bits = asuint(x);
+        uint mag = bits & 0x7FFFFFFFu;
+        uint sign = bits & 0x80000000u;
+        bool is_zero = (mag == 0u);
+        bool is_nan = (mag > 0x7F800000u);
+        uint out_bits = is_nan ? bits : (is_zero ? 0u : (sign | 0x3F800000u));
+        return asfloat(out_bits);
     }
 }
 struct Exp2 : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return exp2(x); } }

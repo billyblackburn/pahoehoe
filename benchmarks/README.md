@@ -45,8 +45,8 @@ Reports use `schema_version: 2` and include:
   GFLOP/s counters, and full `timing` blocks (`warmup`, `repeats`, `ms` stats).
 
 Checked-in reference results live in [`results/`](results/):
-`amd_custom_gpu_0405_radv_vangogh.json`, `nvidia_gb10.json`, and
-`nvidia_geforce_rtx_5090.json`. Timings are hardware/driver/build dependent — re-run on the same
+`amd_custom_gpu_0405_radv_vangogh.json`, `nvidia_gb10.json`,
+`nvidia_geforce_rtx_5090.json`, and `intel_r_graphics_bmg_g31.json`. Timings are hardware/driver/build dependent — re-run on the same
 machine and note `git_dirty` when comparing commits. The file name comes from
 `pahoe.gpu_slug(results["device"])`, so running on a new GPU adds a new report rather than
 overwriting another adapter's results.

@@ -490,10 +490,13 @@ void unary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 5u) r = trunc(x);
     else if (op == 6u) r = _rint_even(x);
     else if (op == 7u) {
-        if (isnan(x)) r = x;
-        else if (x > 0.0lf) r = 1.0lf;
-        else if (x < 0.0lf) r = -1.0lf;
-        else r = 0.0lf;
+        // Integer bit construction guarantees +0.0 for +-0 (float branch folds to FSign on Intel ANV).
+        uint64_t bits = bit_cast<uint64_t>(x);
+        uint64_t mag = bits & 0x7FFFFFFFFFFFFFFFULL;
+        uint64_t sign = bits & 0x8000000000000000ULL;
+        if (mag > 0x7FF0000000000000ULL) r = x;
+        else if (mag == 0ULL) r = bit_cast<double>(uint64_t(0));
+        else r = bit_cast<double>(sign | 0x3FF0000000000000ULL);
     }
     else if (op == 8u) r = x * x;
     else if (op == 9u) r = 1.0lf / x;

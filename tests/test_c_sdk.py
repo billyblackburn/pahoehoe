@@ -132,9 +132,11 @@ target_link_libraries(pahoe_c_consumer PRIVATE pahoe::pahoe pahoe::pahoe_slang)
             _run(
                 [
                     compiler,
-                    *flags,
                     "-Wl,--allow-shlib-undefined",
+                    # Object before libraries: GNU ld --as-needed (Ubuntu default)
+                    # drops -lpahoe if it appears before the source file.
                     str(SMOKE_SOURCE),
+                    *flags,
                     "-o",
                     str(pc_exe),
                 ],
