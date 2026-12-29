@@ -35,7 +35,7 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 | **Daft**, **Ray Data**, **chdb**, **Vortex** | Arrow C Data / Stream | **Recipe** — same protocol boundary; multi-chunk streams supported for primitive/bool/string/list/struct/dictionary |
 | **ADBC drivers** (`postgresql`, `sqlite`, `flightsql`, …) | Arrow C Data | **Recipe** — fetch Arrow records/batches, hand the Arrow payloads to `pahoe.arrow` |
 | **napari / vispy / pygfx / moderngl / rerun** | `vkinterop` `OPAQUE_FD`/`DMA_BUF` + `SYNC_FD` | **C layer / existing Python EGL recipes** — [`all_in_one_interop_showcase.py`](all_in_one_interop_showcase.py), [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) |
-| **PyAV / OpenCV / GStreamer / FFmpeg / PipeWire / libplacebo** | `vkinterop` multi-plane **NV12** DMA-BUF + `SYNC_FD` | **C layer** — `vkinterop_export_image`/`vkinterop_import_image` + `vkinterop_sync_fd`; existing [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) plugin uses the same path |
+| **PyAV / OpenCV / GStreamer / FFmpeg / PipeWire / libplacebo** | `vkinterop` multi-plane **NV12** DMA-BUF + `SYNC_FD` | **Sister repos & C layer** — [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe) (in-process GStreamer 1.24+ plugin on `<pahoe/pahoe.hpp>`) and [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop); raw `vkinterop_export_image`/`vkinterop_import_image` + `vkinterop_sync_fd` |
 | **PyTorch** (`autograd.Function` / Slang `bwd_diff()`) | DLPack + optional `pahoe.torch_slang_op` | **Runnable** — [`torch_slang_autograd_example.py`](torch_slang_autograd_example.py); CPU-staged DLPack milestone 1, zero-copy CUDA/ROCm via `vkinterop` next |
 | **JAX / ONNX Runtime / ExecuTorch** | DLPack (`__dlpack__`/`from_dlpack`) | **Recipe** — CPU-staged default `(1, 0)`; same-backend `kDLVulkan = 7` zero-copy; cross-API via `vkinterop` demos |
 | **ggml / llama.cpp / ncnn** | Vulkan external memory / DLPack | **Recipe / C layer** — share buffers via `vkinterop` when both sides use the same Vulkan device or via CPU DLPack otherwise |
@@ -268,7 +268,9 @@ Slang kernels read/write images directly (`Texture2D`/`RWTexture2D`/`SamplerStat
 M2 adds GPU NV12↔RGBA conversion, common format converts, and nearest/linear resize/blit; the
 underlying [`vkinterop.h`](https://github.com/billyblackburn/vkinterop/blob/main/include/vkinterop.h)
 C layer remains available for FFmpeg/GStreamer/PipeWire/libplacebo handoffs and is used
-end-to-end by [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop). PyAV (`av`)
+end-to-end by [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop), and
+[`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe) provides a standalone in-process
+GStreamer 1.24+ DMA-BUF/Slang video filter plugin built on `<pahoe/pahoe.hpp>`. PyAV (`av`)
 and OpenCV (`cv2`) can also hand decoded NumPy frames to `pahoe.asarray` when zero-copy
 DMA-BUF plumbing is not needed; GStreamer apps can use `GstAppSink`/`videoconvert` or DMA-BUF
 caps with the C/Python image surface. M3 adds verified FFmpeg/GStreamer NV12 GPU

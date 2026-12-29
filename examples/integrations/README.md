@@ -71,7 +71,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 - [`ffmpeg_nv12_example.py`](ffmpeg_nv12_example.py) — FFmpeg NV12 frames → pahoe GPU `NV12→RGBA8→resize→NV12` → FFV1 lossless roundtrip + optional `h264_vulkan` hardware encode/decode
 - [`gstreamer_nv12_example.py`](gstreamer_nv12_example.py) — GStreamer raw NV12 + `vulkanupload ! vulkanh264enc` / `vulkanh264dec ! vulkandownload` pipeline with pahoe GPU image stage and raw fallback
 - [`wayland_nv12_presenter_example.py`](wayland_nv12_presenter_example.py) — GPU NV12 frames presented via GStreamer `waylandsink` (skips honestly on headless shells)
-- [`m3_video_display.md`](m3_video_display.md) — FFmpeg/GStreamer DMA-BUF in-process recipes, EGL/OpenGL zero-copy display path, PyAV/OpenCV/PipeWire/ROS 2 recipes, and `obs-vkinterop` handoff
+- [`m3_video_display.md`](m3_video_display.md) — FFmpeg/GStreamer DMA-BUF in-process recipes, [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe) GStreamer plugin, EGL/OpenGL zero-copy display path, PyAV/OpenCV/PipeWire/ROS 2 recipes, and `obs-vkinterop` handoff
 
 ### Domain plugin protocols (NetworkX backend, Zarr v3 codecs & Awkward Array)
 - [`networkx_backend_example.py`](networkx_backend_example.py) — `backend="pahoe"` for `nx.pagerank`, `bfs_edges`/`bfs_layers`, unweighted/weighted shortest paths, and connected/weak/strong components on Vulkan via `pahoe.sparse` + cached Slang kernels (lazy entry point; `networkx` optional)

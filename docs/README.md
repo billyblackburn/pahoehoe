@@ -10,6 +10,7 @@
 - **Plain-Python interactive apps:** [`showcase.md`](showcase.md) · [`../apps/README.md`](../apps/README.md) (6 surface apps + `showcase/`, headless `--out` or live `--serve`, no notebook runtime)
 - **Slang ecosystem watchlist:** [`slang-ecosystem.md`](slang-ecosystem.md) (SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`, NVIDIA neural SDKs)
 - **Benchmarks & verified hardware:** [`../benchmarks/README.md`](../benchmarks/README.md) (hardware matrix, cross-API interop evidence, JSON results)
+- **Sister repos:** [`vkinterop`](https://github.com/billyblackburn/vkinterop) (pure-C Vulkan external memory/semaphore layer) · [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) (OBS Studio plugin) · [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe) (GStreamer 1.24+ Vulkan + Slang DMA-BUF filter plugin)
 
 ## Repository layout
 

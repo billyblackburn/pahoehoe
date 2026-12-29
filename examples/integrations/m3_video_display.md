@@ -77,9 +77,18 @@ For **zero-copy** video frames, use the in-process APIs in the ecosystem app
   mappings depending on the build/driver; if the map exposes an fd/layout,
   feed it to `import_image`. Synchronization is explicit via
   `ExternalSemaphore`/`Device.flush_sync(wait_sem=..., signal_sem=...)`.
+- **GStreamer in-process plugin ([`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe)):**
+  standalone C++20 GStreamer 1.24+ sister repo shipping `pahoefilter`
+  (`GstBaseTransform`) built on `<pahoe/pahoe.hpp>`. Supports SystemMemory
+  `RGBA`/`BGRA`/`NV12`, **zero-copy Linux `memory:DMABuf` (`DMA_DRM` + DRM
+  format modifiers)** chaining, built-in GPU effects (`passthrough`, `invert`,
+  `grayscale`, `sobel`, `grade`), and live custom `.slang` shaders (`shader=` /
+  `shader-file=`). Verified on Steam Deck RADV + VVL (including bit-exact RGBA
+  and multi-plane NV12 DMA-BUF chains) and GitHub Actions Ubuntu 24.04 Lavapipe
+  CI.
 - **GStreamer C/Python (`GstVulkanImageMemory`):** `vulkanupload` /
   `vulkanh264dec` / `vulkanh264enc` / `vulkandownload` are verified in the
-  GStreamer demo. For zero-copy in a GStreamer plugin/app, access the
+  GStreamer demo. For custom plugins/apps beyond `gst-pahoe`, access the
   `VkImage`/DRM fd from `GstVulkanImageMemory` (or use `vulkandownload` when a
   host copy is acceptable) and hand the fd/layout to `pahoe_image_import` /
   `Device.import_image`. Attach timeline/`SYNC_FD` semaphores at the pipeline
