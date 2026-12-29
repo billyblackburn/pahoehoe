@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -109,12 +110,51 @@ def check_relative_links(errors: list[str]) -> None:
                 errors.append(f"Broken relative link in {md.relative_to(ROOT)}: {raw_target}")
 
 
+_FENCED_PY_RE = re.compile(r"```python\s*\n(.*?)```", re.DOTALL)
+
+
+def check_qualified_imports(errors: list[str]) -> int:
+    """Enforce module-qualified `pahoe` imports in examples/, apps/, and fenced docs snippets."""
+    py_files = [
+        *sorted((ROOT / "examples").rglob("*.py")),
+        *sorted((ROOT / "apps").rglob("*.py")),
+    ]
+    for path in py_files:
+        rel = path.relative_to(ROOT)
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as exc:
+            errors.append(f"Syntax error while checking imports in {rel}: {exc}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("pahoe."):
+                errors.append(
+                    f"Bare submodule import in {rel}:{node.lineno}: 'from {node.module} import ...' "
+                    "(use 'from pahoe import <submodule> [as <alias>]' for namespace clarity)"
+                )
+
+    for md in MD_FILES:
+        rel = md.relative_to(ROOT)
+        text = md.read_text(encoding="utf-8")
+        for match in _FENCED_PY_RE.finditer(text):
+            block_start = text[: match.start()].count("\n") + 1
+            for offset, raw_line in enumerate(match.group(1).splitlines(), 1):
+                stripped = raw_line.strip()
+                if stripped.startswith("from pahoe."):
+                    errors.append(
+                        f"Bare submodule import in {rel}:{block_start + offset}: '{stripped}' "
+                        "(use 'from pahoe import <submodule> [as <alias>]' for namespace clarity)"
+                    )
+    return len(py_files)
+
+
 def main() -> int:
     errors: list[str] = []
     svg_texts = check_svg_xml(errors)
     check_roadmap_counts(svg_texts, errors)
     check_array_api_baseline(svg_texts, errors)
     check_relative_links(errors)
+    py_count = check_qualified_imports(errors)
 
     if errors:
         print("check_docs_sync.py FAILED:", file=sys.stderr)
@@ -123,7 +163,8 @@ def main() -> int:
         return 1
 
     print(
-        f"check_docs_sync.py OK ({len(SVGS)} SVGs valid, {len(MD_FILES)} markdown files checked, counts synced)"
+        f"check_docs_sync.py OK ({len(SVGS)} SVGs valid, {len(MD_FILES)} markdown files checked, "
+        f"{py_count} example/app Python files checked, counts synced)"
     )
     return 0
 

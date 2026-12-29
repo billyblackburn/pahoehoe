@@ -50,6 +50,7 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
 3. **Wave-Size Portability:** Subgroup reductions (`WaveActiveSum`, `WaveActiveMax`, `WaveActiveMin`) **must** loop `for (uint k = lane; k < num_waves; k += wave_size)` (and guard `WaveGetLaneCount()` when using 32/64-lane fast paths) so they pass on NVIDIA warp32 (Blackwell), AMD wave64/wave32 (RDNA2), and Mesa Lavapipe (wave8).
 4. **Fail Loudly:** Unknown kwargs, missing push-constant fields, closed buffers, cross-device buffers, missing geometry/input columns, and missing entry points must raise clear errors (never silently zero or drop).
 5. **Minimal Dependency Footprint:** Never add required dependencies beyond `numpy`. Never eagerly import `PIL`, `marimo`, `torch`, `arviz`, `lonboard`, `polars`, `duckdb`, or `pyarrow` at top-level `import pahoe`.
+6. **Namespace Clarity in Examples, Apps & Docs:** Never use bare `from pahoe.<submodule> import Symbol` in `examples/`, `apps/`, or documentation snippets. Always qualify calls through module imports/aliases so GPU (`pahoe`) vs upstream CPU calls are unmistakable at every call site (canonical aliases: `from pahoe import arrow as pa_gpu` vs `pa`, `from pahoe import awkward as pak` vs `ak`, `from pahoe import zarr_codecs as pahoe_codecs` vs `zarr_codecs`, `from pahoe import array_api as xp`, `from pahoe import dlpack`, `from pahoe import features`, `from pahoe import editor as pahoe_editor`, `nx.*(..., backend="pahoe")`). Enforced automatically by `scripts/check_docs_sync.py`.
 
 ## Recipe: Add a New Slang Kernel + Test
 

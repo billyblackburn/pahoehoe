@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pahoe
-from pahoe.editor import SHADER_PRESETS, parse_slider_hints
+from pahoe import editor as pahoe_editor
 
 _APPS_DIR = Path(__file__).resolve().parent.parent
 if str(_APPS_DIR) not in sys.path:
@@ -38,7 +38,7 @@ def build_engine(dev: pahoe.Device, code: str, size: int, *, playing: bool, over
     except Exception as exc:  # loud failure with compiler diagnostics
         raise SystemExit(f"FAIL: Slang compile error: {exc}") from exc
 
-    hints = parse_slider_hints(code)
+    hints = pahoe_editor.parse_slider_hints(code)
     studio = {
         "lock": threading.Lock(),
         "kernel": kernel,
@@ -100,7 +100,7 @@ def build_engine(dev: pahoe.Device, code: str, size: int, *, playing: bool, over
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="pahoehoe — Live Slang Shader Studio (plain-Python showcase app)")
     add_common_args(parser)
-    preset_names = list(SHADER_PRESETS.keys())
+    preset_names = list(pahoe_editor.SHADER_PRESETS.keys())
     parser.add_argument("--preset", choices=preset_names, default=preset_names[0], help="Built-in shader preset.")
     parser.add_argument("--code-file", type=Path, default=None, help="Load a custom Slang shader source file.")
     parser.add_argument("--size", type=int, default=384, help="Square output size (default: 384).")
@@ -116,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.size < 16:
         parser.error("--size must be >= 16")
 
-    code = args.code_file.read_text(encoding="utf-8") if args.code_file is not None else SHADER_PRESETS[args.preset]
+    code = args.code_file.read_text(encoding="utf-8") if args.code_file is not None else pahoe_editor.SHADER_PRESETS[args.preset]
     overrides: dict[str, float] = {}
     for item in args.set:
         if "=" not in item:
