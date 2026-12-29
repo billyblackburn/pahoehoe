@@ -116,5 +116,6 @@ Standalone examples are built in the build tree as `pahoe_c_smoke` and
 `pahoe_c_arrow_example` (`examples/c/arrow_c_data.c`, Arrow C Data Interface) when
 `PAHOE_BUILD_C_EXAMPLES=ON` (default for non-wheel builds). For C++20 consumers, see the
 header-only RAII wrapper `<pahoe/pahoe.hpp>` (`pahoe::pahoe_cpp`) and
-[`examples/cpp/README.md`](../cpp/README.md). The automated install/consumer check
-is [`tests/test_c_sdk.py`](../../tests/test_c_sdk.py).
+[`examples/cpp/README.md`](../cpp/README.md). For Rust consumers, see the zero-dependency
+`pahoe-rs` crate in [`examples/rust/README.md`](../rust/README.md). The automated install/consumer
+check is [`tests/test_c_sdk.py`](../../tests/test_c_sdk.py).

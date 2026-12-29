@@ -56,5 +56,6 @@ c++ -std=c++20 -Wall -Wextra -Wpedantic smoke.cpp $(pkg-config --cflags --libs p
 ```
 
 Conda toolchain note: pass `-Wl,--allow-shlib-undefined` when linking with conda's cross-linker
-if it does not search system Vulkan/glibc directories. The automated C + C++20 install/consumer
+if it does not search system Vulkan/glibc directories. For Rust consumers, see
+[`examples/rust/README.md`](../rust/README.md). The automated C + C++20 + Rust install/consumer
 suite is [`tests/test_c_sdk.py`](../../tests/test_c_sdk.py).

@@ -382,3 +382,88 @@ target_compile_options(pahoe_cpp_runtime_only PRIVATE -Wall -Wextra -Wpedantic -
             )
             pc_cpp_out = _run([str(pc_cpp_exe)], env=env)
             assert "pahoe_cpp_smoke OK" in pc_cpp_out.stdout
+
+
+def test_rust_sdk_build_and_smoke(tmp_path: Path) -> None:
+    """Build and run the zero-dependency Rust FFI crate (default + runtime-only) under -D warnings."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.skip("cargo not available")
+
+    manifest = REPO_ROOT / "examples" / "rust" / "Cargo.toml"
+    if not manifest.is_file():
+        pytest.skip("examples/rust/Cargo.toml not present")
+
+    lib_dir = REPO_ROOT / "build"
+    if not ((lib_dir / "libpahoe.so").is_file() and (lib_dir / "libpahoe_slang.so").is_file()):
+        cmake = shutil.which("cmake")
+        ninja = shutil.which("ninja")
+        if cmake is None or ninja is None:
+            pytest.skip("libpahoe.so not prebuilt and cmake/ninja unavailable")
+        lib_dir = tmp_path / "native-build"
+        _run(
+            [
+                cmake,
+                "-S",
+                str(REPO_ROOT / "csrc"),
+                "-B",
+                str(lib_dir),
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DPAHOE_BUILD_C_SDK=OFF",
+                "-DPAHOE_BUILD_C_EXAMPLES=OFF",
+            ]
+        )
+        _run([cmake, "--build", str(lib_dir), "--parallel", "2"])
+
+    target_dir = tmp_path / "rust-target"
+    env = os.environ.copy()
+    env["PAHOE_LIB_DIR"] = str(lib_dir)
+    env["RUSTFLAGS"] = "-D warnings"
+    env["CARGO_TARGET_DIR"] = str(target_dir)
+    for vk_var in ("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_LAYER_PATH"):
+        if env.get(vk_var):
+            parts = []
+            for p in env[vk_var].split(os.pathsep):
+                path = Path(p)
+                parts.append(str(path if path.is_absolute() else (REPO_ROOT / path).resolve()))
+            env[vk_var] = os.pathsep.join(parts)
+    ld_parts = [str(lib_dir), _conda_lib_dir()]
+    if env.get("LD_LIBRARY_PATH"):
+        ld_parts.append(env["LD_LIBRARY_PATH"])
+    env["LD_LIBRARY_PATH"] = os.pathsep.join(ld_parts)
+
+    _run([cargo, "test", "--manifest-path", str(manifest), "--", "--test-threads=1"], env=env)
+    smoke_out = _run(
+        [cargo, "run", "--manifest-path", str(manifest), "--example", "smoke"],
+        env=env,
+    )
+    assert "pahoe_rs_image_kernel OK" in smoke_out.stdout
+    assert "pahoe_rs_smoke OK" in smoke_out.stdout
+
+    _run(
+        [
+            cargo,
+            "test",
+            "--manifest-path",
+            str(manifest),
+            "--no-default-features",
+            "--",
+            "--test-threads=1",
+        ],
+        env=env,
+    )
+    rt_out = _run(
+        [
+            cargo,
+            "run",
+            "--manifest-path",
+            str(manifest),
+            "--no-default-features",
+            "--example",
+            "runtime_only",
+        ],
+        env=env,
+    )
+    assert "pahoe_rs_runtime_only OK" in rt_out.stdout

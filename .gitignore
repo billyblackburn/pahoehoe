@@ -11,3 +11,5 @@ wheelhouse/
 python/pahoe/libpahoe.so
 python/pahoe/libpahoe_slang.so
 python/pahoe/_shaders/
+examples/rust/target/
+examples/rust/Cargo.lock

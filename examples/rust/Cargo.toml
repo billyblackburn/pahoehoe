@@ -1,0 +1,25 @@
+[package]
+name = "pahoe-rs"
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal zero-dependency Rust FFI crate over libpahoe.so (and optional libpahoe_slang.so)"
+
+[lib]
+name = "pahoe"
+path = "src/lib.rs"
+
+[features]
+default = ["slang"]
+slang = []
+
+[dependencies]
+
+[[example]]
+name = "smoke"
+path = "examples/smoke.rs"
+required-features = ["slang"]
+
+[[example]]
+name = "runtime_only"
+path = "examples/runtime_only.rs"

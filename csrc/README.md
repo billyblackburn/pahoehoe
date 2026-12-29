@@ -59,8 +59,9 @@ from [`examples/c/arrow_c_data.c`](../examples/c/arrow_c_data.c) demonstrating z
 C Data Interface `ArrowSchema`/`ArrowArray` handoff through a Slang kernel (offset + validity
 bitmap + metadata preservation, verified by optional PyArrow import), and `pahoe_cpp_smoke`
 from [`examples/cpp/smoke.cpp`](../examples/cpp/smoke.cpp) exercising `<pahoe/pahoe.hpp>`. The
-install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md)
-and [`examples/cpp/README.md`](../examples/cpp/README.md) for build instructions and conda-linker notes.
+install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md),
+[`examples/cpp/README.md`](../examples/cpp/README.md), and
+[`examples/rust/README.md`](../examples/rust/README.md) for build instructions and conda-linker notes.
 
 ## Build and install
 
