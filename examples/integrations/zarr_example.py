@@ -38,11 +38,11 @@ def _iter_chunks(shape: tuple[int, ...], chunks: tuple[int, ...]):
 def main() -> None:
     try:
         import zarr
-        from zarr.codecs import BytesCodec, ZstdCodec
+        from zarr import codecs as zarr_codecs
     except ImportError as exc:
         raise SystemExit("zarr_example.py requires Zarr v3: pip install 'zarr>=3.0'") from exc
 
-    from pahoe.zarr_codecs import BitroundCodec, ByteShuffleCodec, DeltaCodec, FixedScaleOffsetCodec
+    from pahoe import zarr_codecs as pahoe_codecs
 
     dev = pahoe.default_device()
     rng = np.random.default_rng(0)
@@ -64,12 +64,12 @@ def main() -> None:
             dtype="float32",
             attributes={"units": "K"},
             filters=[
-                BitroundCodec(keepbits=14),
-                FixedScaleOffsetCodec(offset=273.15, scale=100.0, dtype="float32", astype="int16"),
-                DeltaCodec(dtype="int16", axis=-1),
+                pahoe_codecs.BitroundCodec(keepbits=14),
+                pahoe_codecs.FixedScaleOffsetCodec(offset=273.15, scale=100.0, dtype="float32", astype="int16"),
+                pahoe_codecs.DeltaCodec(dtype="int16", axis=-1),
             ],
-            serializer=BytesCodec(endian="little"),
-            compressors=[ByteShuffleCodec(elementsize=2), ZstdCodec(level=3)],
+            serializer=zarr_codecs.BytesCodec(endian="little"),
+            compressors=[pahoe_codecs.ByteShuffleCodec(elementsize=2), zarr_codecs.ZstdCodec(level=3)],
         )
         src[:] = raw
         assert dev.stats().dispatches > 0
@@ -83,8 +83,8 @@ def main() -> None:
             chunks=chunks,
             dtype="float32",
             attributes={"units": "1", "transform": "tanh((T[K] - 273.15) / 20)"},
-            filters=[BitroundCodec(keepbits=16)],
-            compressors=[ZstdCodec(level=3)],
+            filters=[pahoe_codecs.BitroundCodec(keepbits=16)],
+            compressors=[zarr_codecs.ZstdCodec(level=3)],
         )
         n_chunks = 0
         for sl in _iter_chunks(shape, chunks):

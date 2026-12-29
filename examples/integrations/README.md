@@ -288,24 +288,37 @@ verification.
 
 ## Zarr
 
-**Stepping in for:** CPU NumPy per-chunk transforms between `zarr` reads and writes — decode
-one chunk, run elementwise or FFT math on `pahoe.Array`, write that chunk back. Zarr keeps
-chunked storage, compression, attributes, and directory/object-store layout; GPU working
-memory stays bounded by `chunks`, not the full N-D array.
+**Stepping in for:** CPU Zarr v3 array/bytes codecs (`pahoe.bitround`, `pahoe.fixed_scale_offset`,
+`pahoe.delta`, `pahoe.byte_shuffle`) and per-chunk transforms between `zarr` reads and writes —
+decode one chunk, run elementwise or FFT math on `pahoe.Array`, write that chunk back. Zarr keeps
+chunked storage, compression, attributes, and directory/object-store layout; GPU working memory
+stays bounded by `chunks`, not the full N-D array.
 
-Requires `pip install zarr`.
+Requires `pip install 'zarr>=3.0'`.
 
 ```python
 import itertools
-import numpy as np
 import pahoe
 import zarr
+from zarr import codecs as zarr_codecs
+from pahoe import zarr_codecs as pahoe_codecs
 
-src = zarr.open("temperature.zarr", mode="r")
-chunks = src.chunks
-dst = zarr.open("warmth.zarr", mode="w", shape=src.shape, chunks=chunks, dtype="float32")
-for start in itertools.product(*(range(0, n, c) for n, c in zip(src.shape, chunks))):
-    sl = tuple(slice(s, min(s + c, n)) for s, c, n in zip(start, chunks, src.shape))
+src = zarr.create_array(
+    "temperature.zarr",
+    shape=(8, 96, 128),
+    chunks=(2, 48, 64),
+    dtype="float32",
+    filters=[
+        pahoe_codecs.BitroundCodec(keepbits=14),
+        pahoe_codecs.FixedScaleOffsetCodec(offset=273.15, scale=100.0, dtype="float32", astype="int16"),
+        pahoe_codecs.DeltaCodec(dtype="int16", axis=-1),
+    ],
+    serializer=zarr_codecs.BytesCodec(endian="little"),
+    compressors=[pahoe_codecs.ByteShuffleCodec(elementsize=2), zarr_codecs.ZstdCodec(level=3)],
+)
+dst = zarr.open_array("warmth.zarr", mode="w", shape=src.shape, chunks=src.chunks, dtype="float32")
+for start in itertools.product(*(range(0, n, c) for n, c in zip(src.shape, src.chunks))):
+    sl = tuple(slice(s, min(s + c, n)) for s, c, n in zip(start, src.chunks, src.shape))
     block = src[sl]                                   # Zarr decodes only this chunk
     out_gpu = pahoe.tanh((pahoe.asarray(block, device=dev) - 273.15) / 20.0)
     dst[sl] = out_gpu.to_numpy()                      # write one chunk back
