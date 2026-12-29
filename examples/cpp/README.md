@@ -9,6 +9,13 @@ bounds checks), `Kernel` (legacy SSBO + M1 image/sampler manifest), `Image` (`Un
 external export/import roundtrip), `Sampler`, capability-gated external buffers and `SYNC_FD`
 semaphores, and exception-based error handling (`pahoe::Error`).
 
+[`nv12_dmabuf_pipeline.cpp`](nv12_dmabuf_pipeline.cpp) demonstrates a two-context native C++20
+media pipeline: a producer Vulkan context uploads BT.709 color-bar NV12 planes and exports a
+multi-plane `DMA_BUF` + DRM format modifier handle (falling back to `OPAQUE_FD` when needed)
+with a non-blocking `SYNC_FD` fence; a consumer context imports the frame zero-copy, runs
+BT.709 `NV12 -> RGBA32F -> NV12` Slang compute kernels, and verifies both stages against a CPU
+reference.
+
 ## Build and install the SDK
 
 ```bash
@@ -53,6 +60,8 @@ target_link_libraries(my_app PRIVATE pahoe::pahoe_cpp)
 export PKG_CONFIG_PATH="$PWD/.sdk/lib/pkgconfig:$PWD/.sdk/lib64/pkgconfig"
 c++ -std=c++20 -Wall -Wextra -Wpedantic smoke.cpp $(pkg-config --cflags --libs pahoe) -o pahoe_cpp_smoke
 ./pahoe_cpp_smoke
+c++ -std=c++20 -Wall -Wextra -Wpedantic nv12_dmabuf_pipeline.cpp $(pkg-config --cflags --libs pahoe) -o pahoe_cpp_nv12_dmabuf_pipeline
+./pahoe_cpp_nv12_dmabuf_pipeline
 ```
 
 Conda toolchain note: pass `-Wl,--allow-shlib-undefined` when linking with conda's cross-linker

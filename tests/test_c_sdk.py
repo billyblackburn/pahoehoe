@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SMOKE_SOURCE = REPO_ROOT / "examples" / "c" / "smoke.c"
 ARROW_SOURCE = REPO_ROOT / "examples" / "c" / "arrow_c_data.c"
 CPP_SMOKE_SOURCE = REPO_ROOT / "examples" / "cpp" / "smoke.cpp"
+CPP_NV12_SOURCE = REPO_ROOT / "examples" / "cpp" / "nv12_dmabuf_pipeline.cpp"
 
 
 def _conda_lib_dir() -> str:
@@ -70,6 +71,7 @@ def test_c_sdk_install_cmake_consumer_and_smoke(tmp_path: Path) -> None:
         assert (prefix / "include" / "pahoe" / header).is_file()
     assert (build / "pahoe_c_arrow_example").is_file()
     assert (build / "pahoe_cpp_smoke").is_file()
+    assert (build / "pahoe_cpp_nv12_dmabuf_pipeline").is_file()
     lib_dirs = [p for p in prefix.glob("lib*") if p.is_dir()]
     assert lib_dirs, f"no lib directory under {prefix}"
     lib_dir = next((p for p in lib_dirs if (p / "libpahoe.so").is_file()), lib_dirs[0])
@@ -221,15 +223,18 @@ target_link_libraries(pahoe_c_consumer PRIVATE pahoe::pahoe pahoe::pahoe_slang)
         ]
         del pa_array
 
-    # Build-tree C++20 smoke binary.
+    # Build-tree C++20 smoke & NV12 DMA-BUF media pipeline binaries.
     cpp_build_out = _run([str(build / "pahoe_cpp_smoke")], env=env)
     assert "pahoe_cpp_image_kernel OK" in cpp_build_out.stdout
     assert "pahoe_cpp_smoke OK" in cpp_build_out.stdout
+    nv12_build_out = _run([str(build / "pahoe_cpp_nv12_dmabuf_pipeline")], env=env)
+    assert "pahoe_cpp_nv12_dmabuf_pipeline OK" in nv12_build_out.stdout
 
     # C++20 CMake package consumer using pahoe::pahoe_cpp + pahoe::pahoe_slang.
     cpp_consumer = tmp_path / "cpp-consumer"
     cpp_consumer.mkdir()
     shutil.copy2(CPP_SMOKE_SOURCE, cpp_consumer / "smoke.cpp")
+    shutil.copy2(CPP_NV12_SOURCE, cpp_consumer / "nv12_dmabuf_pipeline.cpp")
     (cpp_consumer / "CMakeLists.txt").write_text(
         """
 cmake_minimum_required(VERSION 3.20)
@@ -238,6 +243,9 @@ find_package(pahoe CONFIG REQUIRED)
 add_executable(pahoe_cpp_consumer smoke.cpp)
 target_link_libraries(pahoe_cpp_consumer PRIVATE pahoe::pahoe_cpp pahoe::pahoe_slang)
 target_compile_options(pahoe_cpp_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_executable(pahoe_cpp_nv12_consumer nv12_dmabuf_pipeline.cpp)
+target_link_libraries(pahoe_cpp_nv12_consumer PRIVATE pahoe::pahoe_cpp pahoe::pahoe_slang)
+target_compile_options(pahoe_cpp_nv12_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
 """.lstrip(),
         encoding="utf-8",
     )
@@ -262,6 +270,10 @@ target_compile_options(pahoe_cpp_consumer PRIVATE -Wall -Wextra -Wpedantic -Werr
     cpp_out = _run([str(cpp_exe)], env=env)
     assert "pahoe_cpp_image_kernel OK" in cpp_out.stdout
     assert "pahoe_cpp_smoke OK" in cpp_out.stdout
+    nv12_exe = cpp_consumer_build / "pahoe_cpp_nv12_consumer"
+    assert nv12_exe.is_file()
+    nv12_out = _run([str(nv12_exe)], env=env)
+    assert "pahoe_cpp_nv12_dmabuf_pipeline OK" in nv12_out.stdout
 
     # Runtime-only C++20 CMake consumer (links ONLY pahoe::pahoe_cpp, no pahoe::pahoe_slang).
     rt_consumer = tmp_path / "cpp-runtime-only"

@@ -314,7 +314,9 @@ ROS 2/`obs-vkinterop` recipes in [`m3_video_display.md`](m3_video_display.md) (s
   Provides move-only `Device`, `Buffer` (`std::span` / `std::vector`), `Image`, `Sampler`,
   `Semaphore`, `UniqueFd`, `Kernel`, `CompiledSlang`, scoped enums, and `pahoe::Error`
   exceptions; links cleanly with or without `pahoe::pahoe_slang`. Runnable:
-  [`examples/cpp/smoke.cpp`](../cpp/smoke.cpp) ([guide](../cpp/README.md)).
+  [`examples/cpp/smoke.cpp`](../cpp/smoke.cpp) and
+  [`examples/cpp/nv12_dmabuf_pipeline.cpp`](../cpp/nv12_dmabuf_pipeline.cpp) (two-context
+  multi-plane NV12 `DMA_BUF` + `SYNC_FD` media pipeline) ([guide](../cpp/README.md)).
 - **Rust FFI crate (`pahoe-rs`)** — minimal zero-dependency crate over `libpahoe.so` (and
   optional `libpahoe_slang.so` under default feature `slang`) with `Arc`-backed RAII handles
   and `OwnedFd` external descriptors. Runnable: [`examples/rust/examples/smoke.rs`](../rust/examples/smoke.rs),

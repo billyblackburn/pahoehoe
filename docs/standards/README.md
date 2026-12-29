@@ -74,7 +74,9 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   header-only C++20 RAII wrapper `<pahoe/pahoe.hpp>`, shared libraries, a CMake package
   (`pahoe::pahoe`, `pahoe::pahoe_cpp`, `pahoe::pahoe_slang`), and a pkg-config file; native
   examples include `examples/c/arrow_c_data.c` (pure-C zero-copy Arrow C Data Interface handoff
-  verified with PyArrow import), [`examples/cpp/smoke.cpp`](../../examples/cpp/smoke.cpp), and
+  verified with PyArrow import), [`examples/cpp/smoke.cpp`](../../examples/cpp/smoke.cpp),
+  [`examples/cpp/nv12_dmabuf_pipeline.cpp`](../../examples/cpp/nv12_dmabuf_pipeline.cpp)
+  (two-context multi-plane NV12 `DMA_BUF` + `SYNC_FD` pipeline), and
   the zero-dependency Rust FFI crate [`examples/rust/`](../../examples/rust/README.md); see
   [`csrc/README.md`](../../csrc/README.md), [`examples/c/README.md`](../../examples/c/README.md),
   [`examples/cpp/README.md`](../../examples/cpp/README.md), and

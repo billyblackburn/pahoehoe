@@ -58,7 +58,10 @@ which dispatches a Slang SSBO kernel, roundtrips a 2D external image through `Pa
 from [`examples/c/arrow_c_data.c`](../examples/c/arrow_c_data.c) demonstrating zero-copy Arrow
 C Data Interface `ArrowSchema`/`ArrowArray` handoff through a Slang kernel (offset + validity
 bitmap + metadata preservation, verified by optional PyArrow import), and `pahoe_cpp_smoke`
-from [`examples/cpp/smoke.cpp`](../examples/cpp/smoke.cpp) exercising `<pahoe/pahoe.hpp>`. The
+from [`examples/cpp/smoke.cpp`](../examples/cpp/smoke.cpp) exercising `<pahoe/pahoe.hpp>`, and
+`pahoe_cpp_nv12_dmabuf_pipeline` from
+[`examples/cpp/nv12_dmabuf_pipeline.cpp`](../examples/cpp/nv12_dmabuf_pipeline.cpp) (two-context
+multi-plane NV12 `DMA_BUF` + `SYNC_FD` BT.709 `NV12 -> RGBA32F -> NV12` media pipeline). The
 install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md),
 [`examples/cpp/README.md`](../examples/cpp/README.md), and
 [`examples/rust/README.md`](../examples/rust/README.md) for build instructions and conda-linker notes.
