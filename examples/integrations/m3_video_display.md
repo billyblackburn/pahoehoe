@@ -180,7 +180,11 @@ OpenCV window/codec boundary is deliberately left to OpenCV.
   `obs-vkinterop` sender (matched by device UUID); OBS then imports the frame
   through `vkinterop` with its own explicit DRM syncobj synchronization. The
   pinned `vkinterop 0.3.0` (`view_formats` support included) is the same C
-  layer used by `pahoe.Image` M1/M2.
+  layer used by `pahoe.Image` M1/M2. A runnable zero-copy demo
+  (`obs-vkinterop/examples/pahoe_vulkan_gyro_obs.py`) exports two
+  `pahoe.Image` DMA-BUF slots directly through `ExternalSender` (no host
+  downloads; 60 FPS 1080p stage + transparent raymarched gyroscope channels on
+  Steam Deck RADV, `uploads=0 downloads=0`, explicit DRM timeline sync).
 
 ## ROS 2 recipe
 
