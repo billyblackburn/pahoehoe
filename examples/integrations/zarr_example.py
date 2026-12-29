@@ -1,13 +1,19 @@
-"""Zarr plugin: stream a chunked N-D store through Vulkan compute chunk by chunk.
+"""Zarr v3 plugin: GPU codecs (``pahoe.zarr_codecs``) + chunk-streaming Vulkan compute.
 
-Stepping in for: the CPU NumPy per-chunk transform that normally runs between ``zarr``
-reads and writes (here ``tanh((kelvin - 273.15) / 20.0)``). Zarr keeps ownership of
-chunked storage, compression, attributes, and the directory-store layout; ``pahoe.Array``
-receives one decoded chunk at a time, runs the elementwise Vulkan kernels, and copies
-that chunk back. Working VRAM stays bounded by the chunk shape, not the full array.
+Stepping in for:
+1. CPU Zarr v3 array/bytes codecs (bitround, fixed-scale-offset quantization,
+   modular integer delta coding, and byte-plane shuffling) via the official
+   ``zarr.codecs`` entry-point group (``pahoe.bitround``,
+   ``pahoe.fixed_scale_offset``, ``pahoe.delta``, ``pahoe.byte_shuffle``).
+2. The CPU NumPy per-chunk transform that normally runs between ``zarr`` reads
+   and writes (here ``tanh((kelvin - 273.15) / 20.0)``).
 
-Requires optional Zarr:
-    pip install zarr
+Zarr keeps ownership of chunked storage, metadata (``zarr.json``), Zstd
+compression, and directory-store layout; ``pahoehoe`` executes the codecs and
+per-chunk math on Vulkan.
+
+Requires optional Zarr v3:
+    pip install 'zarr>=3.0'
 
 Run:
     python examples/integrations/zarr_example.py
@@ -30,16 +36,17 @@ def _iter_chunks(shape: tuple[int, ...], chunks: tuple[int, ...]):
 
 
 def main() -> None:
-    # Check the optional dependency before allocating any Vulkan resources.
     try:
         import zarr
+        from zarr.codecs import BytesCodec, ZstdCodec
     except ImportError as exc:
-        raise SystemExit("zarr_example.py requires Zarr: pip install zarr") from exc
+        raise SystemExit("zarr_example.py requires Zarr v3: pip install 'zarr>=3.0'") from exc
+
+    from pahoe.zarr_codecs import BitroundCodec, ByteShuffleCodec, DeltaCodec, FixedScaleOffsetCodec
 
     dev = pahoe.default_device()
     rng = np.random.default_rng(0)
 
-    # Synthetic temperature field in Kelvin (chunk grid == array chunks: 4 x 2 x 2 = 16).
     shape = (8, 96, 128)
     chunks = (2, 48, 64)
     raw = rng.normal(285.0, 12.0, size=shape).astype(np.float32)
@@ -48,26 +55,46 @@ def main() -> None:
         src_path = Path(td) / "temperature.zarr"
         dst_path = Path(td) / "warmth.zarr"
 
-        # Create a chunked source store with compression preserved by Zarr's defaults.
-        src = zarr.open(str(src_path), mode="w", shape=shape, chunks=chunks, dtype="float32")
-        src.attrs["units"] = "K"
+        # 1. Official Zarr v3 GPU codec pipeline persisted to zarr.json.
+        dev.reset_stats()
+        src = zarr.create_array(
+            src_path,
+            shape=shape,
+            chunks=chunks,
+            dtype="float32",
+            attributes={"units": "K"},
+            filters=[
+                BitroundCodec(keepbits=14),
+                FixedScaleOffsetCodec(offset=273.15, scale=100.0, dtype="float32", astype="int16"),
+                DeltaCodec(dtype="int16", axis=-1),
+            ],
+            serializer=BytesCodec(endian="little"),
+            compressors=[ByteShuffleCodec(elementsize=2), ZstdCodec(level=3)],
+        )
         src[:] = raw
+        assert dev.stats().dispatches > 0
 
-        # Mirror chunk shape/dtype, copy metadata, and process one chunk at a time:
-        # decode chunk -> upload to Vulkan -> elementwise Slang kernels -> write chunk back.
-        dst = zarr.open(str(dst_path), mode="w", shape=shape, chunks=chunks, dtype="float32")
-        dst.attrs["units"] = "1"
-        dst.attrs["transform"] = "tanh((T[K] - 273.15) / 20)"
+        # Reopen purely through zarr.json + zarr.codecs entry points and stream
+        # one decoded chunk at a time through Vulkan compute.
+        reopened_src = zarr.open_array(src_path, mode="r")
+        dst = zarr.create_array(
+            dst_path,
+            shape=shape,
+            chunks=chunks,
+            dtype="float32",
+            attributes={"units": "1", "transform": "tanh((T[K] - 273.15) / 20)"},
+            filters=[BitroundCodec(keepbits=16)],
+            compressors=[ZstdCodec(level=3)],
+        )
         n_chunks = 0
         for sl in _iter_chunks(shape, chunks):
-            block = src[sl]
+            block = reopened_src[sl]
             block_gpu = pahoe.asarray(block, device=dev)
             warm_gpu = pahoe.tanh((block_gpu - 273.15) / 20.0)
             dst[sl] = warm_gpu.to_numpy()
             n_chunks += 1
 
-        # Reopen the output store: chunking, dtype, attributes, and GPU math all persisted.
-        reopened = zarr.open(str(dst_path), mode="r")
+        reopened = zarr.open_array(dst_path, mode="r")
         assert reopened.shape == shape
         assert reopened.chunks == chunks
         assert reopened.dtype == np.float32
@@ -75,7 +102,7 @@ def main() -> None:
         assert reopened.attrs["transform"] == "tanh((T[K] - 273.15) / 20)"
 
         expected = np.tanh((raw - np.float32(273.15)) / np.float32(20.0)).astype(np.float32)
-        np.testing.assert_allclose(reopened[:], expected, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(reopened[:], expected, rtol=1e-2, atol=1e-2)
         assert n_chunks == 16
 
     print("zarr_example.py OK")

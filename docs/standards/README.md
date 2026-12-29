@@ -2,7 +2,7 @@
 
 `pahoehoe` has **one horizontal core, four conformance surfaces, and lazy vertical adapters** — not separate repos. Every bridge shares one `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime with `numpy` as the only required dependency. **Each adapter uses only the surface(s) it needs — none requires all four.**
 
-![Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), two new surfaces (pahoe.Image M0-M3, NetworkX backend plugin), and one shared Vulkan + Slang core](../assets/architecture.svg)
+![Three-layer pahoehoe architecture: optional integrations, four open interfaces (Array API, NumPy, Apache Arrow, DLPack), three new surfaces (pahoe.Image M0-M3, NetworkX backend plugin, Zarr v3 GPU codecs), and one shared Vulkan + Slang core](../assets/architecture.svg)
 
 ## Core contract & per-surface docs
 
@@ -99,6 +99,15 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   on Vulkan via cached Slang kernels; import stays lazy (importing NetworkX does not import
   ``pahoe``) and ``networkx`` stays an optional extra. Runnable:
   [`examples/integrations/networkx_backend_example.py`](../../examples/integrations/networkx_backend_example.py).
+- **Zarr v3 GPU codec plugin (`pahoe.zarr_codecs`)** — official ``zarr.codecs`` entry points
+  (``pahoe.bitround``, ``pahoe.fixed_scale_offset``, ``pahoe.delta``, ``pahoe.byte_shuffle``)
+  implementing ``ArrayArrayCodec`` / ``BytesBytesCodec`` + ``SupportsSyncCodec`` on Vulkan via
+  cached Slang kernels (pure integer packing for 8/16/32-bit widths, IEEE-754 ``uint2``
+  bitrounding for ``float64``, GPU-native ``np.cumsum`` delta decode, aligned byte shuffle).
+  Bidirectionally lazy (importing ``pahoe`` / ``pahoe.zarr_codecs`` never imports ``zarr``;
+  importing ``zarr`` never imports ``pahoe`` until a ``pahoe.*`` codec resolves); ``zarr>=3.0``
+  stays an optional extra. Runnable:
+  [`examples/integrations/zarr_example.py`](../../examples/integrations/zarr_example.py).
 
 ## Roadmap TODOs
 

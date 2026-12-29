@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="pahoehoe: Vulkan + Slang GPU runtime for Python with one core, four open interfaces (Array API, NumPy, Apache Arrow, DLPack), and new surfaces pahoe.Image M0-M3 and NetworkX backend plugin">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="pahoehoe: Vulkan + Slang GPU runtime for Python with one core, four open interfaces (Array API, NumPy, Apache Arrow, DLPack), and new surfaces pahoe.Image M0-M3, NetworkX backend plugin, and Zarr v3 GPU codecs">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1120"/>
@@ -88,19 +88,23 @@
   <!-- New surfaces band -->
   <text x="616" y="444" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="13" font-weight="700" letter-spacing="1.5" fill="#fdba74">NEW SURFACES · SHIPPED</text>
 
-  <rect x="616" y="454" width="286" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
-  <text x="636" y="477" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#fff7ed">pahoe.Image · M0–M3</text>
-  <text x="636" y="496" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="11.5" fill="#fdba74">DMA-BUF · NV12 · kernels · demos</text>
+  <rect x="616" y="454" width="189" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
+  <text x="630" y="476" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14" font-weight="700" fill="#fff7ed">pahoe.Image · M0–M3</text>
+  <text x="630" y="495" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="10.2" fill="#fdba74">DMA-BUF · NV12 · kernels</text>
 
-  <rect x="926" y="454" width="286" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
-  <text x="946" y="477" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#fff7ed">NetworkX backend plugin</text>
-  <text x="946" y="496" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="11.5" fill="#fdba74">PageRank · BFS · paths · components</text>
+  <rect x="819" y="454" width="189" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
+  <text x="833" y="476" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14" font-weight="700" fill="#fff7ed">NetworkX backend</text>
+  <text x="833" y="495" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="10.2" fill="#fdba74">PageRank · BFS · paths</text>
+
+  <rect x="1022" y="454" width="190" height="52" rx="12" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
+  <text x="1036" y="476" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14" font-weight="700" fill="#fff7ed">Zarr v3 codecs</text>
+  <text x="1036" y="495" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="10.2" fill="#fdba74">Bitround · FSO · Delta</text>
 
   <!-- Footer divider -->
   <line x1="68" y1="524" x2="1212" y2="524" stroke="#334155" stroke-width="1"/>
 
   <!-- Footer text -->
-  <text x="68" y="564" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" fill="#94a3b8">Verified: AMD RADV · NVIDIA · Intel Arc · CPU Lavapipe</text>
+  <text x="68" y="564" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14.5" fill="#94a3b8">Verified: AMD RADV (RDNA 2/4) · NVIDIA · Intel Arc · CPU Lavapipe</text>
   <text x="944" y="564" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="15" font-weight="700" text-anchor="end" fill="#4ade80">runs on GPU or CPU</text>
   <text x="1212" y="564" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="15" text-anchor="end" fill="#cbd5e1">billyblackburn/pahoehoe</text>
 </svg>

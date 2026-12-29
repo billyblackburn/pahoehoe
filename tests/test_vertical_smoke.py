@@ -118,6 +118,7 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "array_api_extra_example.py": ("array_api_extra",),
     "torch_slang_autograd_example.py": ("torch",),
     "networkx_backend_example.py": ("networkx",),
+    "zarr_example.py": ("zarr",),
 }
 
 
@@ -146,6 +147,7 @@ import pahoe.safetensors
 import pahoe.torch
 import pahoe.torch_bridge
 import pahoe.networkx_backend
+import pahoe.zarr_codecs
 opts = {list(OPTIONAL_PACKAGES)!r}
 loaded = sorted(p for p in opts if p in sys.modules or any(m.startswith(p + ".") for m in sys.modules))
 assert not loaded, f"Eagerly imported optional packages: {{loaded}}"

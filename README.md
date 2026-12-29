@@ -11,7 +11,7 @@
 Portable across Vulkan 1.2+ GPUs on Linux `x86_64` and `aarch64`; verified on AMD RADV (RDNA 2 &amp; RDNA 4), NVIDIA, Intel Arc, and CPU Lavapipe (see [Verified hardware](#verified-hardware)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=12" alt="One pahoe.Array GPU buffer shared through four open interfaces and two new surfaces" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=13" alt="One pahoe.Array GPU buffer shared through four open interfaces and three new surfaces (pahoe.Image, NetworkX backend plugin, Zarr v3 GPU codecs)" width="480" />
 </p>
 
 ## See it in action
@@ -122,7 +122,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability interfaces so downstream libraries plug in lazily without extra dependencies. **Each integration uses only the surface(s) it needs.**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=12" alt="Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), two new surfaces (pahoe.Image M0-M3, NetworkX backend plugin), and one shared Vulkan + Slang core" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=13" alt="Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), three new surfaces (pahoe.Image M0-M3, NetworkX backend plugin, Zarr v3 GPU codecs), and one shared Vulkan + Slang core" width="480" />
 </p>
 
 | Standard | Entry point & status |
@@ -132,14 +132,14 @@ One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — expo
 | [**Arrow C Data**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — Arrow capsules, Kleene nulls (`tests/conformance/arrow/`) |
 | [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — GPU hot paths (`tests/conformance/numpy_protocol/`) |
 
-**New surfaces beyond the four standards:** [`pahoe.Image`](docs/design/pahoe-image.md) — 2D external DMA-BUF / NV12 images, image/sampler kernels, GPU conversions, and FFmpeg/GStreamer/Wayland/EGL demos (M0–M3); **NetworkX backend plugin** — `backend="pahoe"` GPU PageRank, BFS, shortest paths, and connected components ([`networkx_backend_example.py`](examples/integrations/networkx_backend_example.py)).
+**New surfaces beyond the four standards:** [`pahoe.Image`](docs/design/pahoe-image.md) — 2D external DMA-BUF / NV12 images, image/sampler kernels, GPU conversions, and FFmpeg/GStreamer/Wayland/EGL demos (M0–M3); **NetworkX backend plugin** — `backend="pahoe"` GPU PageRank, BFS, shortest paths, and connected components ([`networkx_backend_example.py`](examples/integrations/networkx_backend_example.py)); **Zarr v3 GPU codecs** — official `zarr.codecs` entry points (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) with bidirectional lazy loading ([`zarr_example.py`](examples/integrations/zarr_example.py)).
 
 Full surface matrix: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
 
 <details>
 <summary>Roadmap &amp; conformance snapshot (11 / 11 done — expand visual)</summary>
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=11" alt="pahoehoe roadmap checklist: 11 of 11 done, plus pahoe.Image M0-M3 and NetworkX backend plugin shipped" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=12" alt="pahoehoe roadmap checklist: 11 of 11 done, plus pahoe.Image M0-M3, NetworkX backend plugin, and Zarr v3 GPU codecs shipped" width="480" /></a>
 </p>
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>

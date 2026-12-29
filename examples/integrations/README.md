@@ -49,7 +49,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
-- [`zarr_example.py`](zarr_example.py) — chunked Zarr read, Vulkan transform per chunk, write-back
+- [`zarr_example.py`](zarr_example.py) — Zarr v3 GPU codecs (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) + chunked Vulkan compute
 - [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
 - [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
 - [`pillow_example.py`](pillow_example.py) — PNG load/save with GPU luminance, FFT blur, and Sobel edges
@@ -69,8 +69,9 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 - [`wayland_nv12_presenter_example.py`](wayland_nv12_presenter_example.py) — GPU NV12 frames presented via GStreamer `waylandsink` (skips honestly on headless shells)
 - [`m3_video_display.md`](m3_video_display.md) — FFmpeg/GStreamer DMA-BUF in-process recipes, EGL/OpenGL zero-copy display path, PyAV/OpenCV/PipeWire/ROS 2 recipes, and `obs-vkinterop` handoff
 
-### Domain plugin protocols (NetworkX backend)
+### Domain plugin protocols (NetworkX backend & Zarr v3 codecs)
 - [`networkx_backend_example.py`](networkx_backend_example.py) — `backend="pahoe"` for `nx.pagerank`, `bfs_edges`/`bfs_layers`, unweighted/weighted shortest paths, and connected/weak/strong components on Vulkan via `pahoe.sparse` + cached Slang kernels (lazy entry point; `networkx` optional)
+- [`zarr_example.py`](zarr_example.py) — official `zarr.codecs` entry points (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) for Vulkan bitrounding, fixed-scale-offset quantization, lossless modular delta coding, and byte shuffling (bidirectionally lazy; `zarr>=3.0` optional)
 
 ### Notebooks & Live Slang
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython

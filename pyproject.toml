@@ -35,6 +35,12 @@ pahoe = "pahoe.__main__:main"
 [project.entry-points."networkx.backends"]
 pahoe = "pahoe.networkx_backend"
 
+[project.entry-points."zarr.codecs"]
+"pahoe.bitround" = "pahoe.zarr_codecs:BitroundCodec"
+"pahoe.fixed_scale_offset" = "pahoe.zarr_codecs:FixedScaleOffsetCodec"
+"pahoe.delta" = "pahoe.zarr_codecs:DeltaCodec"
+"pahoe.byte_shuffle" = "pahoe.zarr_codecs:ByteShuffleCodec"
+
 [project.optional-dependencies]
 apps = [
     "pillow>=10.0",
@@ -50,6 +56,9 @@ arrow = [
 ]
 networkx = [
     "networkx>=3.0",
+]
+zarr = [
+    "zarr>=3.0",
 ]
 
 [tool.scikit-build]
