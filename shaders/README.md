@@ -69,6 +69,8 @@ kern(a_buf=a, b_buf=b, out_buf=out, alpha=1.25, beta=-0.75)
   bindings, a `pc` struct, and an optional `pc.n` guard; `"byte"` / `"rw byte"` emit byte-address
   buffers.
 - **Expression shorthand:** `pahoe.elementwise("a * x + sin(y)", inputs=("x", "y"), params={"a": "float"})`.
+- **Inspecting runtime objects:** `pahoe.show(obj)` prints structured summaries for any `Array`,
+  `Buffer`, `Kernel`, `Device`, or `AdvisedReport`.
 - **Caching:** in-process Slang compilation with `slangc` reflection fallback; compiled `.spv` +
   reflection `.json` entries live in `~/.cache/pahoehoe/spv` (override with `PAHOE_CACHE_DIR`).
   Imported `.slang` module bytes are part of the cache key.

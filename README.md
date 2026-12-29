@@ -16,7 +16,7 @@ Portable across Vulkan 1.2+ GPUs on Linux `x86_64` and `aarch64`; verified on AM
 
 ## See it in action
 
-Upload once with `pahoe.asarray()`. Every standard `np.*` call in between runs on Vulkan and keeps its result on the GPU until you explicitly call `.to_numpy()`.
+Upload once with `pahoe.asarray()`. Standard `np.*` calls run on Vulkan and stay on the GPU until `.to_numpy()`.
 
 ```python
 import numpy as np
@@ -34,7 +34,7 @@ X   = np.fft.rfft2(x)                 # complex64 GPU FFT
 np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
 
-Under the hood, each NumPy call runs a pure Slang kernel — for example, `np.exp(x)` compiles to a Vulkan compute shader like this (`pahoe.show(k_exp)`):
+Each call compiles to a pure Slang compute shader — e.g. `np.exp(x)` (`pahoe.show(k_exp)`):
 
 ```slang
 [[vk::binding(0, 0)]] StructuredBuffer<float> x;
@@ -72,8 +72,6 @@ pip install pahoehoe           # prebuilt Linux x86_64 + aarch64 wheels (bundles
 pahoe doctor --json            # end-to-end compile -> dispatch -> download health check
 ```
 
-**Verified hardware:** AMD RADV (Steam Deck RDNA 2 &amp; Radeon AI PRO R9700 RDNA 4), Intel Arc Pro B70, NVIDIA (RTX 5090 / GB10 on earlier milestones), and CPU Mesa Lavapipe — see the full matrix and cross-API interop evidence in [`benchmarks/README.md#verified-hardware`](benchmarks/README.md#verified-hardware).
-
 <details>
 <summary>Wheel compatibility &amp; building from source (<code>pixi</code>)</summary>
 
@@ -96,17 +94,17 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 ## Why `pahoehoe`?
 
-- **Familiar syntax, real GPU dispatch.** Ordinary `np.*` and Array API calls route to Slang compute kernels through NumPy's official protocols.
-- **GPU residency by default.** Intermediate results stay on the GPU as `pahoe.Array` until you call `.to_numpy()` or `.to_device()`.
-- **Explicit device ownership.** Every array belongs to one `pahoe.Device`; mismatched devices fail loudly instead of silently copying.
-- **Honest fallbacks.** Operations without a native shader stage cleanly through host NumPy, return a GPU array on the same device, and show up in `device.stats()`.
-- **Self-describing Slang kernels.** Custom kernels use a strict, predictable Vulkan ABI with runtime reflection (`kernel.describe()` / `pahoe.show()`), SHA-256 SPIR-V caching, and actionable error messages.
+- **Familiar syntax.** Standard `np.*` and Array API calls dispatch to Slang kernels via NumPy protocols.
+- **GPU-resident by default.** Intermediates stay on device until `.to_numpy()` or `.to_device()`.
+- **Explicit ownership.** One `pahoe.Device` per array; mismatched devices fail loudly.
+- **Honest fallbacks.** Unported ops stage via NumPy, return on the same device, and log in `device.stats()`.
+- **Self-describing kernels.** Strict Vulkan ABI, runtime reflection (`pahoe.show()`), and SHA-256 SPIR-V cache.
 
-> *Built for humans and coding agents alike — self-describing kernels (`kernel.describe()`), loud errors that tell you how to fix them, CPU Lavapipe CI, and `pahoe doctor --json`. See [AGENTS.md](AGENTS.md), [llms.txt](llms.txt), and the normative [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
+> *Built for humans and coding agents — [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
 ## Core primitives, four open standards
 
-One C11 Vulkan + Slang runtime — with vendored `vkinterop` kept as internal interop plumbing beneath the core and `pahoe.dlpack` — exposes **two sibling core primitives**: `pahoe.Array` (`VkBuffer` linear tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers, `DMA_BUF`/`OPAQUE_FD`). Above that core sit **four open-standard conformance interfaces**, optional lazy plugins, and 2D/media consumers so downstream libraries plug in lazily without extra dependencies. **Each integration uses only the surface(s) it needs.**
+One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbing — exposes two sibling core primitives: `pahoe.Array` (`VkBuffer` tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers).
 
 | Standard | Entry point & status |
 | --- | --- |
@@ -115,11 +113,10 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` kept as internal in
 | [**Arrow C Data**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — Arrow capsules, Kleene nulls (`tests/conformance/arrow/`) |
 | [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — GPU hot paths (`tests/conformance/numpy_protocol/`) |
 
-**Core 2D primitive (`pahoe.Image`, sibling to `pahoe.Array`):** [`pahoe.Image`](docs/design/pahoe-image.md) is an internal runtime primitive backed by `VkImage`, samplers, and internal `vkinterop` `DMA_BUF`/`OPAQUE_FD` plumbing — not an external conformance standard — supporting 2D/NV12 images, image/sampler kernels, GPU conversions, and 2D/media consumers (**FFmpeg · GStreamer · Wayland · EGL**, M0–M3).
+- **Core 2D primitive:** [`pahoe.Image`](docs/design/pahoe-image.md) — `DMA_BUF`/`OPAQUE_FD` 2D & NV12 images, Slang image/sampler kernels, GPU color/resize conversions, and [FFmpeg · GStreamer · Wayland · EGL](examples/integrations/m3_video_display.md).
+- **Optional lazy plugins:** [NetworkX](examples/integrations/networkx_backend_example.py) (`backend="pahoe"`), [Zarr v3 codecs](examples/integrations/zarr_example.py), and [Awkward Array 2.x](examples/integrations/awkward_example.py).
 
-**Optional lazy plugins:** **NetworkX backend plugin** — `backend="pahoe"` GPU PageRank, BFS, shortest paths, and connected components ([`networkx_backend_example.py`](examples/integrations/networkx_backend_example.py)); **Zarr v3 GPU codecs** — official `zarr.codecs` entry points (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) with bidirectional lazy loading ([`zarr_example.py`](examples/integrations/zarr_example.py)); **Awkward Array 2.x ragged GPU bridge** — `pahoe.awkward` segmented reductions, Welford var/std, `list_broadcast`, `list_softmax`, `list_cumsum`, `map_leaves`, and custom behaviors over Arrow C Data ([`awkward_example.py`](examples/integrations/awkward_example.py)).
-
-Full surface matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
+Full matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
 
 <details>
 <summary>Roadmap &amp; conformance snapshot (11 / 11 done — expand visual)</summary>
@@ -131,7 +128,7 @@ Full surface matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standar
 
 ## Write a custom Slang kernel
 
-Every inline kernel goes through one API — `pahoe.slang_kernel(...)` compiles pure Slang and returns a reflected `pahoe.Kernel` with `.slang_source`, `.describe()`, `.summary()`, keyword dispatch, and content-addressed SPIR-V disk caching (in-process Slang with `slangc` fallback). Write arbitrary Slang directly — omit `buffers=` and the positional/`source=` string is full Slang source:
+`pahoe.slang_kernel(...)` compiles pure Slang to a reflected, disk-cached `pahoe.Kernel` (in-process Slang with `slangc` fallback):
 
 ```python
 kern = pahoe.slang_kernel(
@@ -153,11 +150,7 @@ kern(x=x, out_buf=out, scale=1.75)   # grid and n inferred from out's shape
 pahoe.show(kern)
 ```
 
-The same function covers the other authoring styles:
-
-- **Built-in or file module:** `pahoe.slang_kernel(module="ops/axpby_act.slang", entry="axpby_silu")` compiles through the same reflected/cached path; inspect built-ins with `pahoe.shader_source(path)` and list them with `pahoe.shader_names()`.
-- **Body template:** pass `buffers={...}` to generate contiguous set-0 bindings, a `pc` push-constant struct, and an optional `pc.n` guard — `pahoe.slang_kernel("out[i] = pc.a * x[i];", buffers={"x": "float", "out": "rw float"}, params={"a": "float"})`. Typed buffers, `ByteAddressBuffer`s (`"byte"` / `"rw byte"`), custom `entry_args=`, and `helpers=` are supported; use `source=` for arbitrary declarations and signatures.
-- **Expression shorthand:** `pahoe.elementwise(...)` is a thin wrapper over `slang_kernel` — same `Kernel`, same ABI, same cache:
+`pahoe.elementwise(...)` is a shorthand over the same API — see [`shaders/README.md`](shaders/README.md) for `module=`, `buffers=`, and raw `push=<bytes>`:
 
 ```python
 import pahoe
@@ -173,7 +166,8 @@ with pahoe.use_device(0):
     kern(x=x, y=y, out=out, a=1.75)
 ```
 
-Generated pure Slang (`print(kern.slang_source)`):
+<details>
+<summary>Generated pure Slang (<code>print(kern.slang_source)</code>)</summary>
 
 ```slang
 [[vk::binding(0, 0)]] StructuredBuffer<float> x;
@@ -198,6 +192,8 @@ void saxpy_sin(uint3 tid : SV_DispatchThreadID) {
 }
 ```
 
+</details>
+
 ```text
 ╭─ Kernel · saxpy_sin ─────────────────────────────╮
 ├─ Execution ──────────────────────────────────────┤
@@ -214,12 +210,6 @@ void saxpy_sin(uint3 tid : SV_DispatchThreadID) {
 │ total       : 8 B                                │
 ╰──────────────────────────────────────────────────╯
 ```
-
-For push-constant layouts with arrays or nested structs that reflection cannot pack as scalar/vector fields, pass raw `push=<bytes>` with explicit `grid=`/`threads=`. Inspect any `Array`, `Buffer`, `Kernel`, `Device`, or `AdvisedReport` with `pahoe.show(obj)`.
-
-**PyTorch training & non-Python consumers:** optional `pahoe.torch_slang_op(forward_fn, backward_fn)` wraps Slang `[Differentiable]`/`bwd_diff()` kernels as a `torch.autograd.Function` (see [`examples/integrations/torch_slang_autograd_example.py`](examples/integrations/torch_slang_autograd_example.py); CPU-staged DLPack milestone, zero-copy CUDA/ROCm path next). Standalone CMake builds install a public C11 SDK (`<pahoe/pahoe.h>`) plus a header-only C++20 RAII wrapper (`<pahoe/pahoe.hpp>`, `pahoe::pahoe_cpp`, CMake package, pkg-config, shared libraries) and a zero-dependency Rust FFI crate (`examples/rust/`). Native examples include a dependency-free pure-C zero-copy Arrow C Data Interface handoff ([`examples/c/arrow_c_data.c`](examples/c/arrow_c_data.c)) and a native C++20 multi-plane NV12 `DMA_BUF` + `SYNC_FD` media pipeline ([`examples/cpp/nv12_dmabuf_pipeline.cpp`](examples/cpp/nv12_dmabuf_pipeline.cpp)) — see [`csrc/README.md`](csrc/README.md), [`examples/c/README.md`](examples/c/README.md), [`examples/cpp/README.md`](examples/cpp/README.md), and [`examples/rust/README.md`](examples/rust/README.md).
-
-**2D external images, Slang image/sampler kernels & GPU conversions (`pahoe.Image`, M0–M2):** `Device.create_image` / `import_image` / `Image.export_image` wrap `vkinterop` DMA-BUF + DRM format modifier / `OPAQUE_FD` 2D images — `rgba8`, `rgba8_srgb`, `bgra8`, `r8`, `rg8`, `rgba16f`, `r32f`, `rgba32f`, and multi-plane `nv12` — with plane layouts, capability probing, UUID checks, and zero-host-transfer GPU copies (`to_array`/`from_array`/`to_buffers`/`from_buffers`). M1 adds a versioned Slang image/sampler kernel ABI (`Texture2D`, `RWTexture2D`, `SamplerState`, `pahoe.Sampler`, `Image.plane()` NV12 Y/UV views, `pahoe_kernel_create_ex`/`pahoe_dispatch_resources`) with automatic keyword dispatch and VVL-clean NV12 mutable-format plane views. M2 adds GPU conversion/format/resize kernels: `Image.convert()` / `Image.resize()` and `to_array(dtype=...)`/`to_numpy(...)` for NV12 ↔ RGBA8/RGBA32F (BT.601/BT.709, full/limited), `rgba8`/`rgba8_srgb`/`bgra8`/`r8`/`rg8`/`rgba16f`/`r32f`/`rgba32f` converts, and nearest/linear blits with zero host transfers. Sync uses existing `ExternalSemaphore`/`flush_sync`; M3 adds verified FFmpeg NV12 (FFV1 lossless + `h264_vulkan`) and GStreamer (`vulkanh264enc`/`vulkanh264dec` + raw NV12) demos, a Wayland/EGL presenter path, and DMA-BUF/PyAV/OpenCV/PipeWire/ROS 2/`obs-vkinterop` recipes in [`examples/integrations/m3_video_display.md`](examples/integrations/m3_video_display.md) (design: [`docs/design/pahoe-image.md`](docs/design/pahoe-image.md)).
 
 ## Drop into SciPy
 
@@ -287,11 +277,13 @@ void quadratic_bwd(uint3 tid : SV_DispatchThreadID) {
 
 See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy drop-in and [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for reverse-mode Slang `bwd_diff()` optimization.
 
-## Examples, zero-copy pipelines & interactive apps
+## Explore more
 
-- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes the 5-stage [All-in-One Interop Showcase](examples/integrations/all_in_one_interop_showcase.py) (`Array` → `SCM_RIGHTS` IPC → `kDLVulkan` → multi-plane `NV12` `DMA_BUF` → EGL/OpenGL), Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, PyTorch/Slang autograd (`bwd_diff()`), native scikit-learn `array_api_dispatch`, einops, array-api-extra, Pint unit-aware arrays, vectorized emcee/Optuna GPU objectives, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
-- **Plain-Python apps (no notebook runtime):** [`apps/`](apps/) & [`docs/showcase.md`](docs/showcase.md) — one app per conformance surface (`array_api_app.py`, `numpy_app.py`, `arrow_app.py`, `dlpack_app.py`, `image_app.py`, `networkx_app.py`) plus GPU-kernel/autodiff showcases in [`apps/showcase/`](apps/showcase/) (N-body, Gray-Scott, WRI power map, Bayesian HMC, Live Slang Studio). Run headless (`--frames`, `--out`) or live via `--serve` (stdlib HTML + MJPEG viewer; Pillow optional).
-- **Slang ecosystem watchlist:** [`docs/slang-ecosystem.md`](docs/slang-ecosystem.md) — project-by-project chart of SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`/`neural.slang`, Slang authoring tools, and NVIDIA neural SDKs: overlap with our bridge/runtime/kernels, verdict (keep/optional/future), and signals to revisit. Reviewed 2026-12-28.
+- **Integrations & zero-copy interop (51 tools):** [`examples/integrations/README.md`](examples/integrations/README.md) · [All-in-One 5-Stage Interop Showcase](examples/integrations/all_in_one_interop_showcase.py) · [Broader ecosystem guide](examples/integrations/ecosystem_guide.md)
+- **2D images, video & display (`pahoe.Image`):** [`docs/design/pahoe-image.md`](docs/design/pahoe-image.md) · [FFmpeg / GStreamer / Wayland / EGL guide](examples/integrations/m3_video_display.md)
+- **Native SDKs (C11, C++20, Rust) & PyTorch autograd:** [`csrc/README.md`](csrc/README.md) · [`examples/c/`](examples/c/README.md) · [`examples/cpp/`](examples/cpp/README.md) · [`examples/rust/`](examples/rust/README.md) · [`torch_slang_autograd_example.py`](examples/integrations/torch_slang_autograd_example.py)
+- **Plain-Python interactive apps:** [`apps/README.md`](apps/README.md) · [`docs/showcase.md`](docs/showcase.md) (headless `--out` or live `--serve`, no notebook runtime)
+- **Benchmarks, verified hardware & Slang watchlist:** [`benchmarks/README.md`](benchmarks/README.md) · [`docs/slang-ecosystem.md`](docs/slang-ecosystem.md)
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, training/inference frameworks, and dataframe engines stay upstream.*
 
