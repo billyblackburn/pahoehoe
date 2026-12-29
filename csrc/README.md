@@ -22,12 +22,16 @@ the only required Python dependency.
 
 Standalone CMake builds install a stable C11 SDK for non-Python consumers:
 
-- `<prefix>/include/pahoe/pahoe.h` — umbrella header (includes `pahoe_runtime.h`,
+- `<prefix>/include/pahoe/pahoe.h` — umbrella C11 header (includes `pahoe_runtime.h`,
   `pahoe_slang.h`, `pahoe_bindings.h`; defines `PAHOE_VERSION_MAJOR/MINOR/PATCH/STRING`)
+- `<prefix>/include/pahoe/pahoe.hpp` — header-only C++20 RAII wrapper (`pahoe::Device`,
+  `Buffer`, `Image`, `Sampler`, `Semaphore`, `Kernel`, `UniqueFd`, `CompiledSlang`, `std::span`
+  transfers, scoped enums, `pahoe::Error` exceptions)
 - `<prefix>/${CMAKE_INSTALL_LIBDIR}/libpahoe.so` — Vulkan runtime C API
 - `<prefix>/${CMAKE_INSTALL_LIBDIR}/libpahoe_slang.so` — optional in-process Slang bridge
 - `<prefix>/${CMAKE_INSTALL_LIBDIR}/cmake/pahoe/` — `pahoeConfig.cmake` +
-  `pahoeTargets.cmake` exporting `pahoe::pahoe` and `pahoe::pahoe_slang`
+  `pahoeTargets.cmake` exporting `pahoe::pahoe`, `pahoe::pahoe_cpp` (header-only C++20
+  `INTERFACE` target), and `pahoe::pahoe_slang`
 - `<prefix>/${CMAKE_INSTALL_LIBDIR}/pkgconfig/pahoe.pc` — pkg-config metadata
 
 ```bash
@@ -36,9 +40,13 @@ cmake -S csrc -B build-c-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-c-sdk --parallel
 cmake --install build-c-sdk
 
-# consumer
+# C consumer
 cc app.c $(pkg-config --cflags --libs pahoe) -o app
 # or: find_package(pahoe CONFIG REQUIRED); target_link_libraries(app PRIVATE pahoe::pahoe pahoe::pahoe_slang)
+
+# C++20 consumer (header-only RAII wrapper)
+c++ -std=c++20 app.cpp $(pkg-config --cflags --libs pahoe) -o app
+# or: find_package(pahoe CONFIG REQUIRED); target_link_libraries(app PRIVATE pahoe::pahoe_cpp pahoe::pahoe_slang)
 ```
 
 `PAHOE_BUILD_C_SDK` defaults to `ON` for standalone CMake builds and is bypassed for
@@ -46,9 +54,10 @@ cc app.c $(pkg-config --cflags --libs pahoe) -o app
 before). `PAHOE_BUILD_C_EXAMPLES` also builds `pahoe_c_smoke` from [`examples/c/smoke.c`](../examples/c/smoke.c),
 which dispatches a Slang SSBO kernel, roundtrips a 2D external image through `PahoeImage` /
 `pahoe_image_*`, and runs a `Texture2D` + `SamplerState` → `RWTexture2D` M1 image kernel via
-`pahoe_kernel_create_ex` / `pahoe_dispatch_resources` (`<pahoe/pahoe.h>`). The install/consumer
-smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md) for
-build instructions and conda-linker notes.
+`pahoe_kernel_create_ex` / `pahoe_dispatch_resources` (`<pahoe/pahoe.h>`), and `pahoe_cpp_smoke`
+from [`examples/cpp/smoke.cpp`](../examples/cpp/smoke.cpp) exercising `<pahoe/pahoe.hpp>`. The
+install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md)
+and [`examples/cpp/README.md`](../examples/cpp/README.md) for build instructions and conda-linker notes.
 
 ## Build and install
 

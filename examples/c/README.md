@@ -62,5 +62,7 @@ system Vulkan/glibc directories; the shared libraries resolve their own `DT_NEED
 at runtime.
 
 A standalone build example is also built in the build tree as `pahoe_c_smoke` when
-`PAHOE_BUILD_C_EXAMPLES=ON` (default for non-wheel builds). The automated install/consumer check
+`PAHOE_BUILD_C_EXAMPLES=ON` (default for non-wheel builds). For C++20 consumers, see the
+header-only RAII wrapper `<pahoe/pahoe.hpp>` (`pahoe::pahoe_cpp`) and
+[`examples/cpp/README.md`](../cpp/README.md). The automated install/consumer check
 is [`tests/test_c_sdk.py`](../../tests/test_c_sdk.py).

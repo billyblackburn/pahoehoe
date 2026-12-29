@@ -106,11 +106,17 @@ elseif(PAHOE_BUILD_C_SDK)
 
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/include/pahoe/pahoe.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/pahoe/pahoe.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/pahoe_bindings.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/pahoe_runtime.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/pahoe_slang.h"
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pahoe
     )
+
+    add_library(pahoe_cpp INTERFACE)
+    target_link_libraries(pahoe_cpp INTERFACE pahoe)
+    target_compile_features(pahoe_cpp INTERFACE cxx_std_20)
+    install(TARGETS pahoe_cpp EXPORT pahoeTargets)
 
     include(CMakePackageConfigHelpers)
     set(PAHOE_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/pahoe)
@@ -147,5 +153,12 @@ if(NOT SKBUILD AND PAHOE_BUILD_C_EXAMPLES AND TARGET pahoe_slang)
         # resolve their own DT_NEEDED dependencies at runtime, so allow unresolved
         # transitive symbols in shared dependencies when linking this example.
         target_link_options(pahoe_c_smoke PRIVATE "-Wl,--allow-shlib-undefined")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../examples/cpp/smoke.cpp")
+        add_executable(pahoe_cpp_smoke "${CMAKE_CURRENT_SOURCE_DIR}/../examples/cpp/smoke.cpp")
+        target_compile_features(pahoe_cpp_smoke PRIVATE cxx_std_20)
+        target_link_libraries(pahoe_cpp_smoke PRIVATE pahoe pahoe_slang)
+        target_compile_options(pahoe_cpp_smoke PRIVATE -Wall -Wextra -Wpedantic)
+        target_link_options(pahoe_cpp_smoke PRIVATE "-Wl,--allow-shlib-undefined")
     endif()
 endif()

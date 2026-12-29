@@ -13,6 +13,7 @@ pytestmark = pytest.mark.vulkan
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SMOKE_SOURCE = REPO_ROOT / "examples" / "c" / "smoke.c"
+CPP_SMOKE_SOURCE = REPO_ROOT / "examples" / "cpp" / "smoke.cpp"
 
 
 def _conda_lib_dir() -> str:
@@ -59,10 +60,12 @@ def test_c_sdk_install_cmake_consumer_and_smoke(tmp_path: Path) -> None:
     _run([cmake, "--build", str(build), "--parallel", "2"])
     _run([cmake, "--install", str(build)])
 
-    # Installed layout: umbrella + subheaders, shared libs, CMake package, pkg-config.
+    # Installed layout: umbrella + subheaders (C + C++20), shared libs, CMake package, pkg-config.
     assert (prefix / "include" / "pahoe" / "pahoe.h").is_file()
+    assert (prefix / "include" / "pahoe" / "pahoe.hpp").is_file()
     for header in ("pahoe_bindings.h", "pahoe_runtime.h", "pahoe_slang.h"):
         assert (prefix / "include" / "pahoe" / header).is_file()
+    assert (build / "pahoe_cpp_smoke").is_file()
     lib_dirs = [p for p in prefix.glob("lib*") if p.is_dir()]
     assert lib_dirs, f"no lib directory under {prefix}"
     lib_dir = next((p for p in lib_dirs if (p / "libpahoe.so").is_file()), lib_dirs[0])
@@ -120,6 +123,103 @@ target_link_libraries(pahoe_c_consumer PRIVATE pahoe::pahoe pahoe::pahoe_slang)
     assert "pahoe C SDK" in out.stdout
     assert "pahoe_c_smoke OK" in out.stdout
 
+    # Build-tree C++20 smoke binary.
+    cpp_build_out = _run([str(build / "pahoe_cpp_smoke")], env=env)
+    assert "pahoe_cpp_image_kernel OK" in cpp_build_out.stdout
+    assert "pahoe_cpp_smoke OK" in cpp_build_out.stdout
+
+    # C++20 CMake package consumer using pahoe::pahoe_cpp + pahoe::pahoe_slang.
+    cpp_consumer = tmp_path / "cpp-consumer"
+    cpp_consumer.mkdir()
+    shutil.copy2(CPP_SMOKE_SOURCE, cpp_consumer / "smoke.cpp")
+    (cpp_consumer / "CMakeLists.txt").write_text(
+        """
+cmake_minimum_required(VERSION 3.20)
+project(pahoe_cpp_sdk_consumer CXX)
+find_package(pahoe CONFIG REQUIRED)
+add_executable(pahoe_cpp_consumer smoke.cpp)
+target_link_libraries(pahoe_cpp_consumer PRIVATE pahoe::pahoe_cpp pahoe::pahoe_slang)
+target_compile_options(pahoe_cpp_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+""".lstrip(),
+        encoding="utf-8",
+    )
+    cpp_consumer_build = tmp_path / "cpp-consumer-build"
+    _run(
+        [
+            cmake,
+            "-S",
+            str(cpp_consumer),
+            "-B",
+            str(cpp_consumer_build),
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_PREFIX_PATH={prefix}",
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined",
+        ]
+    )
+    _run([cmake, "--build", str(cpp_consumer_build), "--parallel", "2"])
+    cpp_exe = cpp_consumer_build / "pahoe_cpp_consumer"
+    assert cpp_exe.is_file()
+    cpp_out = _run([str(cpp_exe)], env=env)
+    assert "pahoe_cpp_image_kernel OK" in cpp_out.stdout
+    assert "pahoe_cpp_smoke OK" in cpp_out.stdout
+
+    # Runtime-only C++20 CMake consumer (links ONLY pahoe::pahoe_cpp, no pahoe::pahoe_slang).
+    rt_consumer = tmp_path / "cpp-runtime-only"
+    rt_consumer.mkdir()
+    (rt_consumer / "main.cpp").write_text(
+        """
+#include <pahoe/pahoe.hpp>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+int main() {
+    pahoe::Device dev(0);
+    const std::vector<float> src{1.0f, 2.5f, -3.0f, 4.25f};
+    pahoe::Buffer buf = dev.upload(src);
+    const std::vector<float> dst = buf.to_vector<float>();
+    if (dst.size() != src.size()) return 1;
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        if (std::fabs(dst[i] - src[i]) > 1e-6f) return 1;
+    }
+    std::cout << "pahoe_cpp_runtime_only OK\\n";
+    return 0;
+}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (rt_consumer / "CMakeLists.txt").write_text(
+        """
+cmake_minimum_required(VERSION 3.20)
+project(pahoe_cpp_runtime_only CXX)
+find_package(pahoe CONFIG REQUIRED)
+add_executable(pahoe_cpp_runtime_only main.cpp)
+target_link_libraries(pahoe_cpp_runtime_only PRIVATE pahoe::pahoe_cpp)
+target_compile_options(pahoe_cpp_runtime_only PRIVATE -Wall -Wextra -Wpedantic -Werror)
+""".lstrip(),
+        encoding="utf-8",
+    )
+    rt_build = tmp_path / "cpp-runtime-only-build"
+    _run(
+        [
+            cmake,
+            "-S",
+            str(rt_consumer),
+            "-B",
+            str(rt_build),
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_PREFIX_PATH={prefix}",
+            "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined",
+        ]
+    )
+    _run([cmake, "--build", str(rt_build), "--parallel", "2"])
+    rt_out = _run([str(rt_build / "pahoe_cpp_runtime_only")], env=env)
+    assert "pahoe_cpp_runtime_only OK" in rt_out.stdout
+
     # pkg-config metadata: validate via binary when available, else check fields.
     pkg_config = shutil.which("pkg-config")
     if pkg_config is not None:
@@ -144,3 +244,24 @@ target_link_libraries(pahoe_c_consumer PRIVATE pahoe::pahoe pahoe::pahoe_slang)
             )
             pc_out = _run([str(pc_exe)], env=env)
             assert "pahoe_c_smoke OK" in pc_out.stdout
+        cxx_compiler = shutil.which("c++")
+        if cxx_compiler is not None:
+            pc_cpp_exe = tmp_path / "pahoe_pc_cpp_consumer"
+            _run(
+                [
+                    cxx_compiler,
+                    "-std=c++20",
+                    "-Wall",
+                    "-Wextra",
+                    "-Wpedantic",
+                    "-Werror",
+                    "-Wl,--allow-shlib-undefined",
+                    str(CPP_SMOKE_SOURCE),
+                    *flags,
+                    "-o",
+                    str(pc_cpp_exe),
+                ],
+                env=pc_env,
+            )
+            pc_cpp_out = _run([str(pc_cpp_exe)], env=env)
+            assert "pahoe_cpp_smoke OK" in pc_cpp_out.stdout

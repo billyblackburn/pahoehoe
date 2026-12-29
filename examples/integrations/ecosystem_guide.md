@@ -303,8 +303,14 @@ ROS 2/`obs-vkinterop` recipes in [`m3_video_display.md`](m3_video_display.md) (s
   Level Zero/PipeWire/DRM. `vkinterop/examples/` contains compile-verified C demos for
   CUDA, OpenGL/EGL, HIP, and Level Zero plus verified RADV/NVIDIA runtime demos.
 
-### C++ Python extensions & columnar C++
+### C / C++ SDK, Python extensions & columnar C++
 
+- **Header-only C++20 RAII wrapper (`<pahoe/pahoe.hpp>`)** — installed alongside the C11 SDK
+  (`<pahoe/pahoe.h>`) with CMake target `pahoe::pahoe_cpp` (`find_package(pahoe CONFIG REQUIRED)`).
+  Provides move-only `Device`, `Buffer` (`std::span` / `std::vector`), `Image`, `Sampler`,
+  `Semaphore`, `UniqueFd`, `Kernel`, `CompiledSlang`, scoped enums, and `pahoe::Error`
+  exceptions; links cleanly with or without `pahoe::pahoe_slang`. Runnable:
+  [`examples/cpp/smoke.cpp`](../cpp/smoke.cpp) ([guide](../cpp/README.md)).
 - **nanobind / pybind11** — exchange tensors with `pahoe` using DLPack capsules
   (`dlpack.h` / `DLManagedTensorVersioned`) or Arrow PyCapsules for columnar data. Keep
   bindings thin: `pahoe.from_dlpack(capsule)` imports GPU/CPU tensors; `arr.__dlpack__()`

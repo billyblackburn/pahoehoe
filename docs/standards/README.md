@@ -70,9 +70,11 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   `torch.autograd.Function` for custom `[Differentiable]` + `bwd_diff()` Vulkan kernels.
   Milestone 1 stages tensors through CPU DLPack; the zero-copy CUDA/ROCm `vkinterop` transfer
   path is next. Runnable: [`examples/integrations/torch_slang_autograd_example.py`](../../examples/integrations/torch_slang_autograd_example.py).
-- **Public C SDK** — standalone CMake builds install `<pahoe/pahoe.h>`, shared libraries,
-  a CMake package (`pahoe::pahoe`, `pahoe::pahoe_slang`), and a pkg-config file; see
-  [`csrc/README.md`](../../csrc/README.md) and [`examples/c/README.md`](../../examples/c/README.md).
+- **Public C/C++ SDK** — standalone CMake builds install `<pahoe/pahoe.h>`, the header-only
+  C++20 RAII wrapper `<pahoe/pahoe.hpp>`, shared libraries, a CMake package (`pahoe::pahoe`,
+  `pahoe::pahoe_cpp`, `pahoe::pahoe_slang`), and a pkg-config file; see
+  [`csrc/README.md`](../../csrc/README.md), [`examples/c/README.md`](../../examples/c/README.md),
+  and [`examples/cpp/README.md`](../../examples/cpp/README.md).
 - **Core 2D primitive — `pahoe.Image` (M0–M3 shipped, sibling to `pahoe.Array`; not an external conformance standard)** — `python/pahoe/image.py`, `python/pahoe/sampler.py`,
   `python/pahoe/image_convert.py`, `csrc/pahoe_runtime.{c,h}`: create/import/export
   DMA-BUF/OPAQUE_FD 2D images (`rgba8`, `rgba8_srgb`, `bgra8`, `r8`, `rg8`, `rgba16f`,
