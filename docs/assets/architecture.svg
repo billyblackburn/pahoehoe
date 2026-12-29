@@ -88,7 +88,7 @@
   <text x="295.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#c7d2fe">pahoe.awkward</text>
   <text x="295.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#a5b4fc">Ragged GPU</text>
 
-  <rect x="355" y="368" width="103" height="54" rx="9" fill="#082f49" stroke="#22d3ee" stroke-width="1.4"/>
+  <rect x="355" y="368" width="103" height="54" rx="9" fill="#0b1b22" stroke="#22d3ee" stroke-width="1.5"/>
   <text x="406.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#ecfeff">2D / Media</text>
   <text x="406.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.2" text-anchor="middle" fill="#bae6fd">FFmpeg · Gst</text>
   <text x="406.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#7dd3fc">Wayland · EGL</text>
@@ -102,10 +102,10 @@
   <text x="128" y="530" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoe.Array</text>
   <text x="128" y="548" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="9.5" text-anchor="middle" fill="#fed7aa">VkBuffer · linear tensors</text>
 
-  <rect x="246" y="508" width="212" height="58" rx="9" fill="#1c100a" stroke="#fb923c" stroke-width="1.5"/>
-  <text x="352" y="527" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoe.Image</text>
-  <text x="352" y="543" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.9" text-anchor="middle" fill="#fed7aa">VkImage · 2D / NV12 · Samplers</text>
-  <text x="352" y="557" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.9" text-anchor="middle" fill="#fdba74">DMA_BUF · OPAQUE_FD</text>
+  <rect x="246" y="508" width="212" height="58" rx="9" fill="#0b1b22" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="352" y="527" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#ecfeff">pahoe.Image</text>
+  <text x="352" y="543" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.9" text-anchor="middle" fill="#a5f3fc">VkImage · 2D / NV12 · Samplers</text>
+  <text x="352" y="557" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.9" text-anchor="middle" fill="#67e8f9">DMA_BUF · OPAQUE_FD</text>
 
   <text x="240" y="582" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="9.6" text-anchor="middle" fill="#fed7aa">Vulkan 1.2+ · Slang · vkinterop (internal plumbing)</text>
 
