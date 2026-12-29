@@ -56,6 +56,9 @@ OPTIONAL_PACKAGES = (
     "torch",
     "networkx",
     "awkward",
+    "pint",
+    "emcee",
+    "optuna",
 )
 
 ARRAY_API_2025_12_LINALG = (
@@ -121,6 +124,9 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "networkx_backend_example.py": ("networkx",),
     "zarr_example.py": ("zarr",),
     "awkward_example.py": ("awkward",),
+    "pint_example.py": ("pint",),
+    "emcee_example.py": ("emcee",),
+    "optuna_example.py": ("optuna",),
 }
 
 

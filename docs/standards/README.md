@@ -2,7 +2,7 @@
 
 `pahoehoe` has **one core runtime (two sibling primitives: `pahoe.Array` + `pahoe.Image`), four external conformance standards, and lazy plugins/integrations** — not separate repos. Both `pahoe.Array` (`VkBuffer` linear tensors) and [`pahoe.Image`](../design/pahoe-image.md) (`VkImage` 2D / NV12 / samplers) share one C11 Vulkan + Slang runtime with vendored `vkinterop` as internal interop plumbing and `numpy` as the only required dependency. **Each integration uses only the surface(s) it needs — none requires all four standards.**
 
-![Three-layer pahoehoe architecture: optional integrations, four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 GPU codecs), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL), above one core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop](../assets/architecture.svg)
+![Three-layer pahoehoe architecture: optional integrations, four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL), above one core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop](../assets/architecture.svg)
 
 ## Core contract & per-surface docs
 

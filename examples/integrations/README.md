@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 47 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 50 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -49,6 +49,9 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
+- [`pint_example.py`](pint_example.py) — Pint unit-aware physics arrays (`pahoe.Array` magnitudes, conversions, ufuncs/reductions, zero host transfers)
+- [`emcee_example.py`](emcee_example.py) — vectorized `emcee.EnsembleSampler(..., vectorize=True)` evaluating all walkers' log-posterior in one GPU broadcast pass
+- [`optuna_example.py`](optuna_example.py) — Optuna TPE curve-fit/hyperparameter search over a GPU-resident dataset with zero dataset re-uploads
 - [`zarr_example.py`](zarr_example.py) — Zarr v3 GPU codecs (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) + chunked Vulkan compute
 - [`h5py_example.py`](h5py_example.py) — windowed HDF5 dataset read, GPU transform, windowed write
 - [`rasterio_example.py`](rasterio_example.py) — windowed GeoTIFF read, GPU NDVI, and COG output
@@ -69,7 +72,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 - [`wayland_nv12_presenter_example.py`](wayland_nv12_presenter_example.py) — GPU NV12 frames presented via GStreamer `waylandsink` (skips honestly on headless shells)
 - [`m3_video_display.md`](m3_video_display.md) — FFmpeg/GStreamer DMA-BUF in-process recipes, EGL/OpenGL zero-copy display path, PyAV/OpenCV/PipeWire/ROS 2 recipes, and `obs-vkinterop` handoff
 
-### Domain plugin protocols (NetworkX backend & Zarr v3 codecs)
+### Domain plugin protocols (NetworkX backend, Zarr v3 codecs & Awkward Array)
 - [`networkx_backend_example.py`](networkx_backend_example.py) — `backend="pahoe"` for `nx.pagerank`, `bfs_edges`/`bfs_layers`, unweighted/weighted shortest paths, and connected/weak/strong components on Vulkan via `pahoe.sparse` + cached Slang kernels (lazy entry point; `networkx` optional)
 - [`zarr_example.py`](zarr_example.py) — official `zarr.codecs` entry points (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) for Vulkan bitrounding, fixed-scale-offset quantization, lossless modular delta coding, and byte shuffling (bidirectionally lazy; `zarr>=3.0` optional)
 - [`awkward_example.py`](awkward_example.py) — lazy Awkward Array 2.x bridge (`pahoe.awkward`) with segmented ragged Vulkan reductions, Welford var/std, broadcasting, softmax, cumsum, `map_leaves`, and custom behaviors over Arrow C Data (`awkward>=2.6` optional)
@@ -78,7 +81,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
 
 ### Broader ecosystem guide
-- [`ecosystem_guide.md`](ecosystem_guide.md) — astropy/PyWavelets/emcee/Optuna, HF datasets/Daft/Ray/chdb/Vortex/ADBC, napari/pygfx/rerun, PyAV/OpenCV/GStreamer/FFmpeg/PipeWire/libplacebo with NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp/ncnn, TensorRT/CUDA/HIP/Level Zero, desktop/game engines, nanobind/pybind11, Arrow C++/nanoarrow
+- [`ecosystem_guide.md`](ecosystem_guide.md) — astropy/PyWavelets, HF datasets/Daft/Ray/chdb/Vortex/ADBC, napari/pygfx/rerun, PyAV/OpenCV/GStreamer/FFmpeg/PipeWire/libplacebo with NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp/ncnn, TensorRT/CUDA/HIP/Level Zero, desktop/game engines, nanobind/pybind11, Arrow C++/nanoarrow
 
 Each runnable script's module docstring includes a **Stepping in for:** note naming the
 upstream package function/API it replaces or accelerates and stating what still runs in the
@@ -104,6 +107,9 @@ pip install array-api-extra          # optional Array API utilities (one_hot/pad
 pip install xarray scipy             # optional labeled arrays + NetCDF I/O
 pip install zarr                     # optional chunked N-D array I/O + Zarr v3 GPU codecs
 pip install awkward                  # optional ragged/nested Awkward Array 2.x GPU bridge
+pip install pint                     # optional unit-aware Quantity arrays over pahoe.Array
+pip install emcee                    # optional ensemble MCMC with vectorized GPU log-posterior
+pip install optuna                   # optional hyperparameter search over GPU-resident datasets
 pip install h5py                     # optional HDF5 dataset window I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 pip install pillow                   # optional image codecs / PNG/JPEG I/O
@@ -1197,7 +1203,7 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
   Vulkan; `pahoehoe` plugs into Polars through inline expressions and Arrow columns instead.
 - **SciPy** GPU calls require `scipy` to be installed; without it the corresponding bridge
   functions raise an actionable `ImportError`.
-- **Broader ecosystem recipes** (astropy, PyWavelets, emcee, Optuna, Hugging Face
+- **Broader ecosystem recipes** (astropy, PyWavelets, Hugging Face
   `datasets`, Daft, Ray Data, chdb, Vortex, ADBC, napari/pygfx/rerun, PyAV/OpenCV/
   GStreamer/FFmpeg/PipeWire/libplacebo, JAX/ONNX/ExecuTorch, ggml/llama.cpp/ncnn,
   TensorRT/CUDA/HIP/Level Zero, desktop/game engines, nanobind/pybind11, Arrow C++/

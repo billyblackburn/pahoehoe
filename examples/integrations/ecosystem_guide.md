@@ -5,7 +5,7 @@
 [Arrow C Data contract](../../docs/standards/arrow-c-data.md) ·
 [Native runtime](../../csrc/README.md)
 
-The [main integration guide](README.md) maps 34+ tools onto the four conformance surfaces
+The [main integration guide](README.md) maps 50 tools & guides onto the four conformance surfaces
 (Array API, NumPy protocol, Arrow C Data, DLPack/`vkinterop`). This companion guide goes
 wider: it covers additional Python libraries and C/C++ ecosystems that fit naturally on
 `pahoe.Array`/`pahoe.arrow` and the standalone [`vkinterop`](https://github.com/billyblackburn/vkinterop)
@@ -27,7 +27,10 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 | **einops** (`rearrange`/`reduce`/`repeat`) | `pahoe.array_api` / Array methods | **Runnable** — [`einops_example.py`](einops_example.py) with a tiny backend shim for einops 0.8.x |
 | **array-api-extra** | `pahoe.array_api` | **Runnable** — [`array_api_extra_example.py`](array_api_extra_example.py) |
 | **Awkward Array 2.x** | `pahoe.awkward` (Arrow C Data + segmented ragged kernels) | **Runnable** — [`awkward_example.py`](awkward_example.py) |
-| **astropy**, **PyWavelets**, **emcee**, **Optuna** | Array API / NumPy protocol / GPU objectives | **Recipe** below — keep domain logic upstream; move arrays/objectives onto Vulkan |
+| **Pint** (unit-aware arrays) | NumPy NEP-13/18 (`pint.Quantity` over `pahoe.Array`) | **Runnable** — [`pint_example.py`](pint_example.py) |
+| **emcee** (ensemble MCMC) | Vectorized GPU log-posterior (`EnsembleSampler(..., vectorize=True)`) | **Runnable** — [`emcee_example.py`](emcee_example.py) |
+| **Optuna** (hyperparameter search) | GPU-resident dataset & trial objective | **Runnable** — [`optuna_example.py`](optuna_example.py) |
+| **astropy**, **PyWavelets** | Array API / NumPy protocol | **Recipe** below — keep domain logic upstream; move arrays onto Vulkan |
 | **Hugging Face `datasets`** | Arrow C Data (`__arrow_c_array__`/`__arrow_c_stream__`) | **Recipe** — convert Arrow batches with `pahoe.arrow.Column.from_arrow` (multi-chunk streams merged; runnable [`arrow_stream_example.py`](arrow_stream_example.py)) |
 | **Daft**, **Ray Data**, **chdb**, **Vortex** | Arrow C Data / Stream | **Recipe** — same protocol boundary; multi-chunk streams supported for primitive/bool/string/list/struct/dictionary |
 | **ADBC drivers** (`postgresql`, `sqlite`, `flightsql`, …) | Arrow C Data | **Recipe** — fetch Arrow records/batches, hand the Arrow payloads to `pahoe.arrow` |
@@ -89,10 +92,25 @@ pip install array-api-extra
 python examples/integrations/array_api_extra_example.py
 ```
 
-### Scientific Python recipes (astropy, PyWavelets, emcee, Optuna)
+### Pint (unit-aware GPU arrays)
+
+`pint.Quantity` wraps `pahoe.Array` directly over NumPy's NEP-13/18 protocols with zero
+glue code. Pint enforces dimensionality checks and unit conversions; the underlying array
+arithmetic, ufuncs (`np.sqrt`, `np.sin`, `np.exp`, `np.clip`), and reductions (`np.sum`,
+`np.mean`, `np.max`) execute on Vulkan while keeping `float32` magnitudes GPU-resident.
+
+```bash
+pip install pint
+python examples/integrations/pint_example.py
+```
+
+### Scientific Python recipes & runnable objectives (astropy, PyWavelets, emcee, Optuna)
 
 These libraries keep ownership of FITS/WCS/coordinates, wavelet filter banks, MCMC
 ensembles, and hyperparameter search; use pahoehoe at the array/objective boundary.
+Runnable GPU-objective scripts: [`emcee_example.py`](emcee_example.py) (`vectorize=True`
+batched log-posterior evaluating all walkers in one GPU broadcast pass) and
+[`optuna_example.py`](optuna_example.py) (dataset uploaded once before `study.optimize()`).
 
 ```python
 # astropy: FITS/WCS stays upstream; numeric image processing runs on Vulkan
@@ -115,16 +133,13 @@ arr = pahoe.asarray(np.random.default_rng(0).normal(size=4096).astype(np.float32
 ```
 
 ```python
-# emcee / Optuna: outer loop stays upstream; the GPU objective uses pahoe arrays
-import optuna, numpy as np, pahoe
-from pahoe import mcmc
-
-def objective(trial):
-    lr = trial.suggest_float("lr", 1e-4, 1e-1, log=True)
-    x = pahoe.asarray(np.linspace(-2.0, 2.0, 256, dtype=np.float32))
-    loss = float(((x * lr - 1.0) ** 2).mean().to_numpy())
-    return loss
-
+# emcee / Optuna: runnable scripts in emcee_example.py and optuna_example.py.
+# Upload the dataset once before sampling/optimization; keep only scalar or per-walker
+# scores crossing the host boundary:
+#   pip install emcee optuna
+#   python examples/integrations/emcee_example.py
+#   python examples/integrations/optuna_example.py
+#
 # Or run GPU-native parallel-chain HMC:
 # res = mcmc.sample_hmc("linear_regression", x=x_np, y=y_np, device=pahoe.default_device())
 ```

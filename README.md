@@ -11,7 +11,7 @@
 Portable across Vulkan 1.2+ GPUs on Linux `x86_64` and `aarch64`; verified on AMD RADV (RDNA 2 &amp; RDNA 4), NVIDIA, Intel Arc, and CPU Lavapipe (see [Verified hardware](#verified-hardware)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=14" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=15" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="480" />
 </p>
 
 ## See it in action
@@ -122,7 +122,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 One C11 Vulkan + Slang runtime — with vendored `vkinterop` kept as internal interop plumbing beneath the core and `pahoe.dlpack` — exposes **two sibling core primitives**: `pahoe.Array` (`VkBuffer` linear tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers, `DMA_BUF`/`OPAQUE_FD`). Above that core sit **four open-standard conformance interfaces**, optional lazy plugins, and 2D/media consumers so downstream libraries plug in lazily without extra dependencies. **Each integration uses only the surface(s) it needs.**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=14" alt="Three-layer pahoehoe architecture: optional integrations above four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 GPU codecs), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL), feeding into one core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=15" alt="Three-layer pahoehoe architecture: optional integrations above four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL), feeding into one core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop" width="480" />
 </p>
 
 | Standard | Entry point & status |
@@ -141,7 +141,7 @@ Full surface matrix: [`docs/standards/README.md`](docs/standards/README.md) · R
 <details>
 <summary>Roadmap &amp; conformance snapshot (11 / 11 done — expand visual)</summary>
 <p align="center">
-  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=13" alt="pahoehoe roadmap checklist: 11 of 11 done, pahoe.Image core primitive M0-M3 plus lazy plugins (NetworkX, Zarr v3 GPU codecs) shipped" width="480" /></a>
+  <a href="docs/standards/README.md"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/roadmap.svg?v=14" alt="pahoehoe roadmap checklist: 11 of 11 done, pahoe.Image core primitive M0-M3 plus lazy plugins (NetworkX, Zarr v3 GPU codecs, Awkward 2.x) shipped" width="480" /></a>
 </p>
 <p align="center"><a href="docs/standards/README.md">Open full P0–P2 checklist in docs/standards/README.md</a></p>
 </details>
@@ -306,7 +306,7 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ## Examples, zero-copy pipelines & interactive apps
 
-- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, PyTorch/Slang autograd (`bwd_diff()`), native scikit-learn `array_api_dispatch`, einops, array-api-extra, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
+- **Zero-copy interop & ecosystem guides:** [`examples/integrations/README.md`](examples/integrations/README.md) and the [broader ecosystem guide](examples/integrations/ecosystem_guide.md) — includes Vulkan compute → OpenGL/EGL textures, Vulkan compute → CUDA/PyTorch (`__cuda_array_interface__`) → EGL, cross-process `SCM_RIGHTS` GPU workers, Arrow/Polars/DuckDB, SciPy, PyTorch/Slang autograd (`bwd_diff()`), native scikit-learn `array_api_dispatch`, einops, array-api-extra, Pint unit-aware arrays, vectorized emcee/Optuna GPU objectives, and recipes for wider Python/C/C++ ecosystems (astropy, PyWavelets, Hugging Face datasets/Daft/Ray/chdb/ADBC, napari/pygfx, FFmpeg/GStreamer NV12 DMA-BUF, JAX/ONNX/ExecuTorch, ggml/llama.cpp, TensorRT/CUDA/HIP/Level Zero, game engines, nanobind/pybind11, Arrow C++/nanoarrow).
 - **Plain-Python apps (no notebook runtime):** [`apps/`](apps/) & [`docs/showcase.md`](docs/showcase.md) — one app per conformance surface (`array_api_app.py`, `numpy_app.py`, `arrow_app.py`, `dlpack_app.py`, `image_app.py`, `networkx_app.py`) plus GPU-kernel/autodiff showcases in [`apps/showcase/`](apps/showcase/) (N-body, Gray-Scott, WRI power map, Bayesian HMC, Live Slang Studio). Run headless (`--frames`, `--out`) or live via `--serve` (stdlib HTML + MJPEG viewer; Pillow optional).
 - **Slang ecosystem watchlist:** [`docs/slang-ecosystem.md`](docs/slang-ecosystem.md) — project-by-project chart of SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`/`neural.slang`, Slang authoring tools, and NVIDIA neural SDKs: overlap with our bridge/runtime/kernels, verdict (keep/optional/future), and signals to revisit. Reviewed 2026-12-28.
 
