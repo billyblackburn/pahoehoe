@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 46 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 47 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -72,6 +72,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 ### Domain plugin protocols (NetworkX backend & Zarr v3 codecs)
 - [`networkx_backend_example.py`](networkx_backend_example.py) — `backend="pahoe"` for `nx.pagerank`, `bfs_edges`/`bfs_layers`, unweighted/weighted shortest paths, and connected/weak/strong components on Vulkan via `pahoe.sparse` + cached Slang kernels (lazy entry point; `networkx` optional)
 - [`zarr_example.py`](zarr_example.py) — official `zarr.codecs` entry points (`pahoe.bitround`, `pahoe.fixed_scale_offset`, `pahoe.delta`, `pahoe.byte_shuffle`) for Vulkan bitrounding, fixed-scale-offset quantization, lossless modular delta coding, and byte shuffling (bidirectionally lazy; `zarr>=3.0` optional)
+- [`awkward_example.py`](awkward_example.py) — lazy Awkward Array 2.x bridge (`pahoe.awkward`) with segmented ragged Vulkan reductions, Welford var/std, broadcasting, softmax, cumsum, `map_leaves`, and custom behaviors over Arrow C Data (`awkward>=2.6` optional)
 
 ### Notebooks & Live Slang
 - [`ipython_magic.md`](ipython_magic.md) — `%%slang` cell magic in Jupyter/IPython
@@ -101,7 +102,8 @@ pip install scikit-learn scipy       # optional CPU handoff OR native array_api_
 pip install einops                   # optional rearrange/reduce/repeat on pahoe.Array (backend shim in example)
 pip install array-api-extra          # optional Array API utilities (one_hot/pad/cov/isclose)
 pip install xarray scipy             # optional labeled arrays + NetCDF I/O
-pip install zarr                     # optional chunked N-D array I/O
+pip install zarr                     # optional chunked N-D array I/O + Zarr v3 GPU codecs
+pip install awkward                  # optional ragged/nested Awkward Array 2.x GPU bridge
 pip install h5py                     # optional HDF5 dataset window I/O
 pip install rasterio                 # optional raster / Cloud Optimized GeoTIFF I/O
 pip install pillow                   # optional image codecs / PNG/JPEG I/O

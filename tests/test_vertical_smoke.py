@@ -55,6 +55,7 @@ OPTIONAL_PACKAGES = (
     "lonboard",
     "torch",
     "networkx",
+    "awkward",
 )
 
 ARRAY_API_2025_12_LINALG = (
@@ -119,6 +120,7 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "torch_slang_autograd_example.py": ("torch",),
     "networkx_backend_example.py": ("networkx",),
     "zarr_example.py": ("zarr",),
+    "awkward_example.py": ("awkward",),
 }
 
 
@@ -148,6 +150,7 @@ import pahoe.torch
 import pahoe.torch_bridge
 import pahoe.networkx_backend
 import pahoe.zarr_codecs
+import pahoe.awkward
 opts = {list(OPTIONAL_PACKAGES)!r}
 loaded = sorted(p for p in opts if p in sys.modules or any(m.startswith(p + ".") for m in sys.modules))
 assert not loaded, f"Eagerly imported optional packages: {{loaded}}"

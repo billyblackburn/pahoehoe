@@ -107,6 +107,14 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   importing ``zarr`` never imports ``pahoe`` until a ``pahoe.*`` codec resolves); ``zarr>=3.0``
   stays an optional extra. Runnable:
   [`examples/integrations/zarr_example.py`](../../examples/integrations/zarr_example.py).
+- **Awkward Array 2.x ragged GPU bridge (`pahoe.awkward`)** — lazy bridge over Arrow C Data
+  (``from_awkward``/``to_awkward``) plus segmented Vulkan Slang kernels for ``list``,
+  ``large_list``, and ``fixed_size_list`` layouts (``list_counts``, ``list_sum``, ``list_mean``,
+  ``list_min``, ``list_max``, Welford ``list_var``/``list_std``, ``list_argmin``/``list_argmax``,
+  ``list_broadcast``, ``list_softmax``, ``list_cumsum``), ``map_leaves`` via ``ak.transform``,
+  and ``make_behavior()``; stays 100% GPU-resident on ``pahoe.arrow.Column`` with zero host
+  transfers and keeps ``awkward>=2.6`` optional. Runnable:
+  [`examples/integrations/awkward_example.py`](../../examples/integrations/awkward_example.py).
 
 ## Roadmap TODOs
 

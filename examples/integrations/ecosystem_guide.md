@@ -26,6 +26,7 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 | **scikit-learn** (`array_api_dispatch=True`) | `pahoe.array_api` | **Runnable** — [`sklearn_array_api_example.py`](sklearn_array_api_example.py); CPU handoff for all estimators in [`sklearn_example.py`](sklearn_example.py) |
 | **einops** (`rearrange`/`reduce`/`repeat`) | `pahoe.array_api` / Array methods | **Runnable** — [`einops_example.py`](einops_example.py) with a tiny backend shim for einops 0.8.x |
 | **array-api-extra** | `pahoe.array_api` | **Runnable** — [`array_api_extra_example.py`](array_api_extra_example.py) |
+| **Awkward Array 2.x** | `pahoe.awkward` (Arrow C Data + segmented ragged kernels) | **Runnable** — [`awkward_example.py`](awkward_example.py) |
 | **astropy**, **PyWavelets**, **emcee**, **Optuna** | Array API / NumPy protocol / GPU objectives | **Recipe** below — keep domain logic upstream; move arrays/objectives onto Vulkan |
 | **Hugging Face `datasets`** | Arrow C Data (`__arrow_c_array__`/`__arrow_c_stream__`) | **Recipe** — convert Arrow batches with `pahoe.arrow.Column.from_arrow` (multi-chunk streams merged; runnable [`arrow_stream_example.py`](arrow_stream_example.py)) |
 | **Daft**, **Ray Data**, **chdb**, **Vortex** | Arrow C Data / Stream | **Recipe** — same protocol boundary; multi-chunk streams supported for primitive/bool/string/list/struct/dictionary |

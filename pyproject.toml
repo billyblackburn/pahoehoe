@@ -60,6 +60,9 @@ networkx = [
 zarr = [
     "zarr>=3.0",
 ]
+awkward = [
+    "awkward>=2.6",
+]
 
 [tool.scikit-build]
 cmake.source-dir = "csrc"
