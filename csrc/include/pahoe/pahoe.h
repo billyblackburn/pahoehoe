@@ -24,9 +24,9 @@
 #define PAHOE_PAHOE_H
 
 #define PAHOE_VERSION_MAJOR 0
-#define PAHOE_VERSION_MINOR 4
+#define PAHOE_VERSION_MINOR 5
 #define PAHOE_VERSION_PATCH 0
-#define PAHOE_VERSION_STRING "0.4.0"
+#define PAHOE_VERSION_STRING "0.5.0"
 
 #include "pahoe_bindings.h"
 #include "pahoe_runtime.h"

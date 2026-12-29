@@ -6,9 +6,9 @@
 use std::ffi::{c_char, c_void};
 
 pub const PAHOE_VERSION_MAJOR: u32 = 0;
-pub const PAHOE_VERSION_MINOR: u32 = 4;
+pub const PAHOE_VERSION_MINOR: u32 = 5;
 pub const PAHOE_VERSION_PATCH: u32 = 0;
-pub const PAHOE_VERSION_STRING: &str = "0.4.0";
+pub const PAHOE_VERSION_STRING: &str = "0.5.0";
 
 pub const PAHOE_DESCRIPTOR_SET: u32 = 0;
 pub const PAHOE_MAX_BUFFERS: u32 = 8;

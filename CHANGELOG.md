@@ -4,6 +4,10 @@ All notable changes to `pahoehoe` are documented here.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+Core `pahoe.Image` primitive (M0–M3), lazy ecosystem plugins (**NetworkX**, **Zarr v3 GPU codecs**, **Awkward Array 2.x**), native **C11 / C++20 / Rust** SDKs, **Intel Arc Pro B70** & **AMD Radeon AI PRO R9700 (RDNA 4 / `gfx1201`)** verification, and vendored **`vkinterop 0.3.0`** — with `numpy` as the sole required Python dependency.
+
 ### Added
 - **Native C++20 multi-plane NV12 `DMA_BUF` + `SYNC_FD` media pipeline (`examples/cpp/nv12_dmabuf_pipeline.cpp`, `csrc/CMakeLists.txt`, `tests/test_c_sdk.py`):** added a two-context zero-copy external image example using `<pahoe/pahoe.hpp>`. A producer Vulkan context uploads BT.709 color-bar NV12 planes and exports a multi-plane `DMA_BUF` + DRM format modifier handle (falling back to `OPAQUE_FD` on software drivers) with a non-blocking `SYNC_FD` fence; a consumer context imports the frame zero-copy, synchronizes via `SYNC_FD`, runs a two-stage BT.709 `NV12 -> RGBA32F -> NV12` Slang compute pipeline (including 2×2 chroma box averaging), copies packed planes into an output NV12 image, and verifies both stages against a CPU reference. Built with `-Wall -Wextra -Wpedantic -Werror` and verified in `tests/test_c_sdk.py` on RADV+VVL and Lavapipe+VVL.
 - **Minimal zero-dependency Rust FFI crate (`examples/rust/`, `tests/test_c_sdk.py`):** added `pahoe-rs` (empty `[dependencies]`, `edition = 2021`) wrapping `libpahoe.so` and optional `libpahoe_slang.so` (default feature `slang`, runtime-only via `--no-default-features`). Provides exact `#[repr(C)]` bindings in `ffi.rs` and safe `Arc`-backed RAII wrappers in `src/lib.rs` (`Device`, `Buffer`, `Image`, `Sampler`, `Semaphore`, `Kernel`, `CompiledSlang`, `OwnedFd` external handles) so dropping `Device` before child handles is memory-safe. Includes `smoke` and `runtime_only` examples, unit tests, and automated `RUSTFLAGS="-D warnings"` verification in `tests/test_c_sdk.py` on RADV+VVL and Lavapipe+VVL.
