@@ -5,7 +5,7 @@
 [Arrow C Data contract](../../docs/standards/arrow-c-data.md) ·
 [Native runtime](../../csrc/README.md)
 
-The [main integration guide](README.md) maps 50 tools & guides onto the four conformance surfaces
+The [main integration guide](README.md) maps 51 tools & guides onto the four conformance surfaces
 (Array API, NumPy protocol, Arrow C Data, DLPack/`vkinterop`). This companion guide goes
 wider: it covers additional Python libraries and C/C++ ecosystems that fit naturally on
 `pahoe.Array`/`pahoe.arrow` and the standalone [`vkinterop`](https://github.com/billyblackburn/vkinterop)
@@ -34,7 +34,7 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 | **Hugging Face `datasets`** | Arrow C Data (`__arrow_c_array__`/`__arrow_c_stream__`) | **Recipe** — convert Arrow batches with `pahoe.arrow.Column.from_arrow` (multi-chunk streams merged; runnable [`arrow_stream_example.py`](arrow_stream_example.py)) |
 | **Daft**, **Ray Data**, **chdb**, **Vortex** | Arrow C Data / Stream | **Recipe** — same protocol boundary; multi-chunk streams supported for primitive/bool/string/list/struct/dictionary |
 | **ADBC drivers** (`postgresql`, `sqlite`, `flightsql`, …) | Arrow C Data | **Recipe** — fetch Arrow records/batches, hand the Arrow payloads to `pahoe.arrow` |
-| **napari / vispy / pygfx / moderngl / rerun** | `vkinterop` `OPAQUE_FD`/`DMA_BUF` + `SYNC_FD` | **C layer / existing Python EGL recipes** — [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) |
+| **napari / vispy / pygfx / moderngl / rerun** | `vkinterop` `OPAQUE_FD`/`DMA_BUF` + `SYNC_FD` | **C layer / existing Python EGL recipes** — [`all_in_one_interop_showcase.py`](all_in_one_interop_showcase.py), [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py), [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) |
 | **PyAV / OpenCV / GStreamer / FFmpeg / PipeWire / libplacebo** | `vkinterop` multi-plane **NV12** DMA-BUF + `SYNC_FD` | **C layer** — `vkinterop_export_image`/`vkinterop_import_image` + `vkinterop_sync_fd`; existing [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) plugin uses the same path |
 | **PyTorch** (`autograd.Function` / Slang `bwd_diff()`) | DLPack + optional `pahoe.torch_slang_op` | **Runnable** — [`torch_slang_autograd_example.py`](torch_slang_autograd_example.py); CPU-staged DLPack milestone 1, zero-copy CUDA/ROCm via `vkinterop` next |
 | **JAX / ONNX Runtime / ExecuTorch** | DLPack (`__dlpack__`/`from_dlpack`) | **Recipe** — CPU-staged default `(1, 0)`; same-backend `kDLVulkan = 7` zero-copy; cross-API via `vkinterop` demos |

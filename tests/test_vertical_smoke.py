@@ -109,6 +109,7 @@ ARRAY_API_2025_12_FFT = (
 RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "numpy_example.py": (),
     "dlpack_example.py": (),
+    "all_in_one_interop_showcase.py": (),
     "safetensors_example.py": (),
     "pyarrow_example.py": ("pyarrow",),
     "arrow_stream_example.py": ("pyarrow",),

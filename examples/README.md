@@ -14,7 +14,7 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`cross_process_ipc.py`](cross_process_ipc.py) — zero-copy cross-process Vulkan GPU compute over `AF_UNIX` `SCM_RIGHTS` using `vkinterop` buffer FDs + `SYNC_FD` (or `OPAQUE_FD` timeline fallback) with 0 worker host transfers (CI-tested).
 
 Full recipes and runnable per-package scripts live in [`integrations/`](integrations/) — see the
-[`integration guide`](integrations/README.md) for 50 tools & guides grouped by conformance surface:
+[`integration guide`](integrations/README.md) for 51 tools & guides grouped by conformance surface:
 NumPy, SciPy, Xarray, Zarr (plus Zarr v3 GPU codecs), HDF5 (h5py), Dask, Polars, DuckDB, Narwhals,
 Ibis, DataFusion, Lance, PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow,
 scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn handoff/preprocessing

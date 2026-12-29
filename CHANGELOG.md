@@ -4,6 +4,9 @@ All notable changes to `pahoehoe` are documented here.
 
 ## [Unreleased]
 
+### Added
+- **All-in-One Zero-Copy Interop Showcase (`examples/integrations/all_in_one_interop_showcase.py`, `tests/test_vertical_smoke.py`):** added a zero-dependency 5-stage Linux GPU showcase chaining `pahoe.Array` NEP-13/18 compute → spawned `AF_UNIX` `SCM_RIGHTS` worker (`SYNC_FD` / `OPAQUE_FD` timeline fallback) → same-process `kDLVulkan` DLPack v1.0 → multi-plane `NV12` `DMA_BUF` (`pahoe.Image` M0–M2 BT.709 roundtrip) → EGL/OpenGL 4.5 offscreen FBO render (with pure-stdlib `zlib` PNG output via `--save`). Asserts `uploads == 0` and `downloads == 0` across `dev1`, spawned worker, and `dev2`; verified live under VVL on Steam Deck RADV ↔ `radeonsi` (`dma_buf`, `modifier=0x200000008401b03`, `sync_fd`, `egl=True`, `rgb_mae=0.00484`) and Lavapipe stages 1–4 (`opaque_fd`, `egl=False`).
+
 ## [0.5.0] - 2026-12-29
 
 Core `pahoe.Image` primitive (M0–M3), lazy ecosystem plugins (**NetworkX**, **Zarr v3 GPU codecs**, **Awkward Array 2.x**), native **C11 / C++20 / Rust** SDKs, **Intel Arc Pro B70** & **AMD Radeon AI PRO R9700 (RDNA 4 / `gfx1201`)** verification, and vendored **`vkinterop 0.3.0`** — with `numpy` as the sole required Python dependency.

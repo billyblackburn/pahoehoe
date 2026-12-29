@@ -1,4 +1,4 @@
-# pahoehoe integration guide — 50 tools & guides, 4 conformance surfaces + broader ecosystem map
+# pahoehoe integration guide — 51 tools & guides, 4 conformance surfaces + broader ecosystem map
 
 `pahoehoe` has one required dependency (`numpy`). Every integration below stays lazily imported
 and plugs into one of the **four conformance surfaces** documented in
@@ -46,6 +46,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 - [`egl_dmabuf_sync_fd_example.py`](egl_dmabuf_sync_fd_example.py) — zero-copy `pahoe.Array` compute-to-EGL/OpenGL interop via `OPAQUE_FD` SSBO + `SYNC_FD` (`EGL_ANDROID_native_fence_sync`) + `DMA_BUF` export check (`ctypes`, no SDK in core; verified live on Steam Deck RADV ↔ `radeonsi` and NVIDIA RTX 3060 `615.71.09`)
 - [`vulkan_compute_to_egl_texture.py`](vulkan_compute_to_egl_texture.py) — zero-copy 3-frame Vulkan compute -> EGL/OpenGL RGBA8 texture render (`OPAQUE_FD` PBO + `SYNC_FD` into offscreen FBO, using FFT blur + Sobel edges as the sample workload), asserting `Device.stats()` zero host transfers (verified live on Steam Deck RADV ↔ `radeonsi` and NVIDIA RTX 3060 `615.71.09`)
 - [`zero_copy_pipeline_cuda_egl.py`](zero_copy_pipeline_cuda_egl.py) — 4-stage zero-copy Vulkan compute -> CUDA / PyTorch / CuPy (`__cuda_array_interface__` + timeline semaphores) -> optional EGL/OpenGL RGBA8 texture render, asserting `Device.stats()` zero host transfers (verified live on NVIDIA RTX 3060 `615.71.09` with PyTorch `2.6.0+cu124` and bare CUDA driver fallback)
+- [`all_in_one_interop_showcase.py`](all_in_one_interop_showcase.py) — 5-stage zero-copy Linux showcase chaining `pahoe.Array` compute → spawned `SCM_RIGHTS` IPC worker (`SYNC_FD`) → `kDLVulkan` DLPack v1.0 → multi-plane `NV12` `DMA_BUF` (`pahoe.Image` M0–M2) → EGL/OpenGL 4.5 FBO render, asserting `uploads == 0, downloads == 0` across every context and worker (verified live on Steam Deck RADV ↔ `radeonsi` and Lavapipe stages 1–4)
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
