@@ -305,15 +305,28 @@ def test_export_import_handles_and_fd_ownership(dev):
     _require_image_support(dev)
     rng = np.random.default_rng(7)
     ext = dev.external_memory_caps()
-    scenarios = [("auto", "auto"), ("linear", "opaque_fd"), ("optimal", "opaque_fd")]
+    info = dev.info()
+    # Mesa 25.2.8 RADV GFX1201 (RDNA 4) miscomputes surface tiling/pitch metadata
+    # in radv_BindImageMemory when importing a dedicated OPAQUE_FD image with
+    # VK_IMAGE_TILING_LINEAR (reinterpreting it as GFX12 micro-tiled). Linear
+    # external images work bit-for-bit via DMA_BUF + DRM_FORMAT_MOD_LINEAR (0).
+    is_radv_gfx12_mesa25 = "RADV GFX12" in info.name and "Mesa 25." in info.driver_info
+    scenarios = [("auto", "auto", None)]
+    if not is_radv_gfx12_mesa25:
+        scenarios.append(("linear", "opaque_fd", None))
+    scenarios.append(("optimal", "opaque_fd", None))
     if ext.get("external_memory_dma_buf"):
-        scenarios.append(("drm_modifier", "auto"))
-    for tiling, handle_type in scenarios:
+        scenarios.append(("drm_modifier", "auto", None))
+        if ext.get("image_drm_format_modifier"):
+            scenarios.append(("drm_modifier", "dma_buf", 0))
+    for tiling, handle_type, modifier in scenarios:
         if not dev.image_capabilities(
-            width=32, height=24, format="rgba8", tiling=tiling, handle_type=handle_type
+            width=32, height=24, format="rgba8", tiling=tiling, handle_type=handle_type, modifier=modifier
         ).supported:
             continue
-        with dev.create_image(32, 24, format="rgba8", tiling=tiling, handle_type=handle_type) as img:
+        with dev.create_image(
+            32, 24, format="rgba8", tiling=tiling, handle_type=handle_type, modifier=modifier
+        ) as img:
             pixels = _random_plane(rng, "rgba8", 32, 24)
             img.from_numpy(pixels)
             handle = img.export_image()

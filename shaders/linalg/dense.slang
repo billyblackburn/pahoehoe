@@ -5,8 +5,10 @@
 
 [[vk::binding(0, 0)]] ByteAddressBuffer In0;
 [[vk::binding(1, 0)]] ByteAddressBuffer In1;
-[[vk::binding(2, 0)]] RWByteAddressBuffer Out0;
-[[vk::binding(3, 0)]] RWByteAddressBuffer Out1;
+// globallycoherent is required on RDNA 4 (GFX12) so cross-wave reads after
+// AllMemoryBarrierWithGroupSync() do not hit stale per-CU L0 cache lines.
+[[vk::binding(2, 0)]] globallycoherent RWByteAddressBuffer Out0;
+[[vk::binding(3, 0)]] globallycoherent RWByteAddressBuffer Out1;
 
 struct DensePC {
     uint B;       // batch count
@@ -23,10 +25,12 @@ struct DensePC {
 ConstantBuffer<DensePC> pc;
 
 static float load_f32(ByteAddressBuffer b, uint idx) { return asfloat(b.Load(idx * 4u)); }
-static float load_rw_f32(RWByteAddressBuffer b, uint idx) { return asfloat(b.Load(idx * 4u)); }
-static void store_f32(RWByteAddressBuffer b, uint idx, float v) { b.Store(idx * 4u, asuint(v)); }
+static float load_out0_f32(uint idx) { return asfloat(Out0.Load(idx * 4u)); }
+static float load_out1_f32(uint idx) { return asfloat(Out1.Load(idx * 4u)); }
+static void store_out0_f32(uint idx, float v) { Out0.Store(idx * 4u, asuint(v)); }
+static void store_out1_f32(uint idx, float v) { Out1.Store(idx * 4u, asuint(v)); }
 static int load_i32(ByteAddressBuffer b, uint idx) { return asint(b.Load(idx * 4u)); }
-static void store_i32(RWByteAddressBuffer b, uint idx, int v) { b.Store(idx * 4u, asuint(v)); }
+static void store_out1_i32(uint idx, int v) { Out1.Store(idx * 4u, asuint(v)); }
 
 // ---------------------------------------------------------------------------
 // 1. Triangular solve: op(A) @ X = B_rhs  (In0=A[B,M,M], In1=B[B,M,N], Out0=X[B,M,N])
@@ -54,12 +58,12 @@ void trsm_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             float acc = load_f32(In1, b_base + i * N + col);
             for (uint j = 0u; j < i; ++j) {
                 float a_ij = trans ? load_f32(In0, a_base + j * M + i) : load_f32(In0, a_base + i * M + j);
-                acc -= a_ij * load_rw_f32(Out0, b_base + j * N + col);
+                acc -= a_ij * load_out0_f32(b_base + j * N + col);
             }
             if (!unit_diag) {
                 acc /= load_f32(In0, a_base + i * M + i);
             }
-            store_f32(Out0, b_base + i * N + col, acc);
+            store_out0_f32(b_base + i * N + col, acc);
         }
     } else {
         for (int ii = int(M) - 1; ii >= 0; --ii) {
@@ -67,12 +71,12 @@ void trsm_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             float acc = load_f32(In1, b_base + i * N + col);
             for (uint j = i + 1u; j < M; ++j) {
                 float a_ij = trans ? load_f32(In0, a_base + j * M + i) : load_f32(In0, a_base + i * M + j);
-                acc -= a_ij * load_rw_f32(Out0, b_base + j * N + col);
+                acc -= a_ij * load_out0_f32(b_base + j * N + col);
             }
             if (!unit_diag) {
                 acc /= load_f32(In0, a_base + i * M + i);
             }
-            store_f32(Out0, b_base + i * N + col, acc);
+            store_out0_f32(b_base + i * N + col, acc);
         }
     }
 }
@@ -101,13 +105,13 @@ void chol_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
 
     for (uint k = 0u; k < M; ++k) {
         if (lid.x == 0u) {
-            float d = load_rw_f32(Out0, base + k * stride + k);
+            float d = load_out0_f32(base + k * stride + k);
             if (isnan(d) || d <= 0.0f) {
                 s_chol_err = int(off + k + 1u);
                 s_chol_diag = 0.0f;
             } else {
                 float r = sqrt(d);
-                store_f32(Out0, base + k * stride + k, r);
+                store_out0_f32(base + k * stride + k, r);
                 s_chol_diag = r;
             }
         }
@@ -117,24 +121,24 @@ void chol_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         float diag = s_chol_diag;
         for (uint i = k + 1u + lid.x; i < M; i += 64u) {
             uint p = base + i * stride + k;
-            store_f32(Out0, p, load_rw_f32(Out0, p) / diag);
+            store_out0_f32(p, load_out0_f32(p) / diag);
         }
         AllMemoryBarrierWithGroupSync();
 
         // Trailing lower triangle update: for k < j <= i < M
         for (uint j = k + 1u; j < M; ++j) {
-            float l_jk = load_rw_f32(Out0, base + j * stride + k);
+            float l_jk = load_out0_f32(base + j * stride + k);
             for (uint i = j + lid.x; i < M; i += 64u) {
-                float l_ik = load_rw_f32(Out0, base + i * stride + k);
+                float l_ik = load_out0_f32(base + i * stride + k);
                 uint p = base + i * stride + j;
-                store_f32(Out0, p, load_rw_f32(Out0, p) - l_ik * l_jk);
+                store_out0_f32(p, load_out0_f32(p) - l_ik * l_jk);
             }
         }
         AllMemoryBarrierWithGroupSync();
     }
 
     if (lid.x == 0u) {
-        store_i32(Out1, b, s_chol_err);
+        store_out1_i32(b, s_chol_err);
     }
 }
 
@@ -163,7 +167,7 @@ void lu_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         float best_a = -1.0f;
         uint best_r = j;
         for (uint r = j + lid.x; r < M; r += 64u) {
-            float v = abs(load_rw_f32(Out0, base + r * stride + j));
+            float v = abs(load_out0_f32(base + r * stride + j));
             if (v > best_a || (v == best_a && r < best_r)) {
                 best_a = v;
                 best_r = r;
@@ -190,8 +194,8 @@ void lu_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         if (lid.x == 0u) {
             uint p = s_piv_idx[0];
             s_piv_row = p;
-            s_piv_den = load_rw_f32(Out0, base + p * stride + j);
-            store_i32(Out1, piv_base + j, int(k0 + p));
+            s_piv_den = load_out0_f32(base + p * stride + j);
+            store_out1_i32(piv_base + j, int(k0 + p));
         }
         AllMemoryBarrierWithGroupSync();
 
@@ -200,9 +204,9 @@ void lu_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             for (uint c = lid.x; c < N; c += 64u) {
                 uint p1 = base + j * stride + c;
                 uint p2 = base + pr * stride + c;
-                float t = load_rw_f32(Out0, p1);
-                store_f32(Out0, p1, load_rw_f32(Out0, p2));
-                store_f32(Out0, p2, t);
+                float t = load_out0_f32(p1);
+                store_out0_f32(p1, load_out0_f32(p2));
+                store_out0_f32(p2, t);
             }
             AllMemoryBarrierWithGroupSync();
         }
@@ -211,7 +215,7 @@ void lu_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         if (den != 0.0f) {
             for (uint r = j + 1u + lid.x; r < M; r += 64u) {
                 uint p = base + r * stride + j;
-                store_f32(Out0, p, load_rw_f32(Out0, p) / den);
+                store_out0_f32(p, load_out0_f32(p) / den);
             }
             AllMemoryBarrierWithGroupSync();
 
@@ -221,10 +225,10 @@ void lu_panel_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             for (uint u = lid.x; u < total_upd; u += 64u) {
                 uint r = j + 1u + (u / rem_c);
                 uint c = j + 1u + (u % rem_c);
-                float l_rj = load_rw_f32(Out0, base + r * stride + j);
-                float u_jc = load_rw_f32(Out0, base + j * stride + c);
+                float l_rj = load_out0_f32(base + r * stride + j);
+                float u_jc = load_out0_f32(base + j * stride + c);
                 uint p = base + r * stride + c;
-                store_f32(Out0, p, load_rw_f32(Out0, p) - l_rj * u_jc);
+                store_out0_f32(p, load_out0_f32(p) - l_rj * u_jc);
             }
             AllMemoryBarrierWithGroupSync();
         }
@@ -250,9 +254,9 @@ void apply_pivots_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         if (pr != k) {
             uint p1 = a_base + k * stride + c;
             uint p2 = a_base + pr * stride + c;
-            float t = load_rw_f32(Out0, p1);
-            store_f32(Out0, p1, load_rw_f32(Out0, p2));
-            store_f32(Out0, p2, t);
+            float t = load_out0_f32(p1);
+            store_out0_f32(p1, load_out0_f32(p2));
+            store_out0_f32(p2, t);
         }
     }
 }
@@ -279,7 +283,7 @@ void qr_householder_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     for (uint k = 0u; k < K; ++k) {
         float acc = 0.0f;
         for (uint i = k + lid.x; i < M; i += 256u) {
-            float v = load_rw_f32(Out0, base + i * N + k);
+            float v = load_out0_f32(base + i * N + k);
             acc = fma(v, v, acc);
         }
         s_qr_red[lid.x] = acc;
@@ -292,7 +296,7 @@ void qr_householder_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
 
         if (lid.x == 0u) {
             float norm2 = s_qr_red[0];
-            float x0 = load_rw_f32(Out0, base + k * N + k);
+            float x0 = load_out0_f32(base + k * N + k);
             float tail_sq = max(norm2 - x0 * x0, 0.0f);
             if (tail_sq == 0.0f || k + 1u >= M) {
                 s_qr_tau = 0.0f;
@@ -301,12 +305,12 @@ void qr_householder_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                 float nrm = sqrt(norm2);
                 float alpha = (x0 >= 0.0f) ? -nrm : nrm;
                 float v0 = x0 - alpha;
-                store_f32(Out0, base + k * N + k, alpha);
+                store_out0_f32(base + k * N + k, alpha);
                 s_qr_scale = 1.0f / v0;
                 float v_norm2 = v0 * v0 + tail_sq;
                 s_qr_tau = (v_norm2 > 0.0f) ? (2.0f * v0 * v0 / v_norm2) : 0.0f;
             }
-            store_f32(Out1, t_base + k, s_qr_tau);
+            store_out1_f32(t_base + k, s_qr_tau);
         }
         AllMemoryBarrierWithGroupSync();
 
@@ -315,20 +319,20 @@ void qr_householder_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             float sc = s_qr_scale;
             for (uint i = k + 1u + lid.x; i < M; i += 256u) {
                 uint p = base + i * N + k;
-                store_f32(Out0, p, load_rw_f32(Out0, p) * sc);
+                store_out0_f32(p, load_out0_f32(p) * sc);
             }
             AllMemoryBarrierWithGroupSync();
 
             for (uint j = k + 1u + lid.x; j < N; j += 256u) {
-                float dot = load_rw_f32(Out0, base + k * N + j);
+                float dot = load_out0_f32(base + k * N + j);
                 for (uint i = k + 1u; i < M; ++i) {
-                    dot = fma(load_rw_f32(Out0, base + i * N + k), load_rw_f32(Out0, base + i * N + j), dot);
+                    dot = fma(load_out0_f32(base + i * N + k), load_out0_f32(base + i * N + j), dot);
                 }
                 float w = tau * dot;
-                store_f32(Out0, base + k * N + j, load_rw_f32(Out0, base + k * N + j) - w);
+                store_out0_f32(base + k * N + j, load_out0_f32(base + k * N + j) - w);
                 for (uint i = k + 1u; i < M; ++i) {
                     uint p = base + i * N + j;
-                    store_f32(Out0, p, load_rw_f32(Out0, p) - w * load_rw_f32(Out0, base + i * N + k));
+                    store_out0_f32(p, load_out0_f32(p) - w * load_out0_f32(base + i * N + k));
                 }
             }
             AllMemoryBarrierWithGroupSync();
@@ -351,7 +355,7 @@ void qr_build_q_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     for (uint idx = lid.x; idx < total; idx += 256u) {
         uint row = idx / Qcols;
         uint col = idx % Qcols;
-        store_f32(Out0, q_base + idx, (row == col) ? 1.0f : 0.0f);
+        store_out0_f32(q_base + idx, (row == col) ? 1.0f : 0.0f);
     }
     AllMemoryBarrierWithGroupSync();
 
@@ -360,15 +364,15 @@ void qr_build_q_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         float tau = load_f32(In1, t_base + k);
         if (tau != 0.0f) {
             for (uint j = k + lid.x; j < Qcols; j += 256u) {
-                float dot = load_rw_f32(Out0, q_base + k * Qcols + j);
+                float dot = load_out0_f32(q_base + k * Qcols + j);
                 for (uint i = k + 1u; i < M; ++i) {
-                    dot = fma(load_f32(In0, r_base + i * N + k), load_rw_f32(Out0, q_base + i * Qcols + j), dot);
+                    dot = fma(load_f32(In0, r_base + i * N + k), load_out0_f32(q_base + i * Qcols + j), dot);
                 }
                 float w = tau * dot;
-                store_f32(Out0, q_base + k * Qcols + j, load_rw_f32(Out0, q_base + k * Qcols + j) - w);
+                store_out0_f32(q_base + k * Qcols + j, load_out0_f32(q_base + k * Qcols + j) - w);
                 for (uint i = k + 1u; i < M; ++i) {
                     uint p = q_base + i * Qcols + j;
-                    store_f32(Out0, p, load_rw_f32(Out0, p) - w * load_f32(In0, r_base + i * N + k));
+                    store_out0_f32(p, load_out0_f32(p) - w * load_f32(In0, r_base + i * N + k));
                 }
             }
             AllMemoryBarrierWithGroupSync();
@@ -425,7 +429,7 @@ void eigh_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         for (uint idx = lid.x; idx < total; idx += 256u) {
             uint r = idx / N;
             uint c = idx % N;
-            store_f32(Out1, base + idx, (r == c) ? 1.0f : 0.0f);
+            store_out1_f32(base + idx, (r == c) ? 1.0f : 0.0f);
         }
         AllMemoryBarrierWithGroupSync();
     }
@@ -442,7 +446,7 @@ void eigh_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         for (uint idx = lid.x; idx < N * N; idx += 256u) {
             uint r = idx / N;
             uint c = idx % N;
-            float v = abs(load_rw_f32(Out0, base + idx));
+            float v = abs(load_out0_f32(base + idx));
             if (r == c) loc_diag = max(loc_diag, v);
             else if (r < c) loc_off = max(loc_off, v);
         }
@@ -474,9 +478,9 @@ void eigh_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                     s_jac_p[lid.x] = p;
                     s_jac_q[lid.x] = q;
                     if (q < N) {
-                        float app = load_rw_f32(Out0, base + p * N + p);
-                        float aqq = load_rw_f32(Out0, base + q * N + q);
-                        float apq = load_rw_f32(Out0, base + p * N + q);
+                        float app = load_out0_f32(base + p * N + p);
+                        float aqq = load_out0_f32(base + q * N + q);
+                        float apq = load_out0_f32(base + p * N + q);
                         float cc, ss;
                         if (abs(apq) > 1e-12f * max(abs(app) + abs(aqq), 1e-30f)) {
                             jacobi_cs_f32(app, aqq, apq, cc, ss);
@@ -504,10 +508,10 @@ void eigh_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q[pl];
                         uint ip = base + p * N + col;
                         uint iq = base + q * N + col;
-                        float ap = load_rw_f32(Out0, ip);
-                        float aq = load_rw_f32(Out0, iq);
-                        store_f32(Out0, ip, cc * ap - ss * aq);
-                        store_f32(Out0, iq, ss * ap + cc * aq);
+                        float ap = load_out0_f32(ip);
+                        float aq = load_out0_f32(iq);
+                        store_out0_f32(ip, cc * ap - ss * aq);
+                        store_out0_f32(iq, ss * ap + cc * aq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -522,10 +526,10 @@ void eigh_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q[pl];
                         uint ip = base + row * N + p;
                         uint iq = base + row * N + q;
-                        float ap = load_rw_f32(Out0, ip);
-                        float aq = load_rw_f32(Out0, iq);
-                        store_f32(Out0, ip, cc * ap - ss * aq);
-                        store_f32(Out0, iq, ss * ap + cc * aq);
+                        float ap = load_out0_f32(ip);
+                        float aq = load_out0_f32(iq);
+                        store_out0_f32(ip, cc * ap - ss * aq);
+                        store_out0_f32(iq, ss * ap + cc * aq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -541,10 +545,10 @@ void eigh_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                             uint q = s_jac_q[pl];
                             uint ip = base + row * N + p;
                             uint iq = base + row * N + q;
-                            float vp = load_rw_f32(Out1, ip);
-                            float vq = load_rw_f32(Out1, iq);
-                            store_f32(Out1, ip, cc * vp - ss * vq);
-                            store_f32(Out1, iq, ss * vp + cc * vq);
+                            float vp = load_out1_f32(ip);
+                            float vq = load_out1_f32(iq);
+                            store_out1_f32(ip, cc * vp - ss * vq);
+                            store_out1_f32(iq, ss * vp + cc * vq);
                         }
                     }
                     AllMemoryBarrierWithGroupSync();
@@ -572,7 +576,7 @@ void svd_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     for (uint idx = lid.x; idx < N * N; idx += 256u) {
         uint r = idx / N;
         uint c = idx % N;
-        store_f32(Out1, v_base + idx, (r == c) ? 1.0f : 0.0f);
+        store_out1_f32(v_base + idx, (r == c) ? 1.0f : 0.0f);
     }
     AllMemoryBarrierWithGroupSync();
     if (N <= 1u) return;
@@ -599,8 +603,8 @@ void svd_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         float aqq = 0.0f;
                         float apq = 0.0f;
                         for (uint i = 0u; i < M; ++i) {
-                            float wp = load_rw_f32(Out0, w_base + i * N + p);
-                            float wq = load_rw_f32(Out0, w_base + i * N + q);
+                            float wp = load_out0_f32(w_base + i * N + p);
+                            float wq = load_out0_f32(w_base + i * N + q);
                             app = fma(wp, wp, app);
                             aqq = fma(wq, wq, aqq);
                             apq = fma(wp, wq, apq);
@@ -634,10 +638,10 @@ void svd_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q[pl];
                         uint ip = w_base + row * N + p;
                         uint iq = w_base + row * N + q;
-                        float wp = load_rw_f32(Out0, ip);
-                        float wq = load_rw_f32(Out0, iq);
-                        store_f32(Out0, ip, cc * wp - ss * wq);
-                        store_f32(Out0, iq, ss * wp + cc * wq);
+                        float wp = load_out0_f32(ip);
+                        float wq = load_out0_f32(iq);
+                        store_out0_f32(ip, cc * wp - ss * wq);
+                        store_out0_f32(iq, ss * wp + cc * wq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -653,10 +657,10 @@ void svd_jacobi_f32(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q[pl];
                         uint ip = v_base + row * N + p;
                         uint iq = v_base + row * N + q;
-                        float vp = load_rw_f32(Out1, ip);
-                        float vq = load_rw_f32(Out1, iq);
-                        store_f32(Out1, ip, cc * vp - ss * vq);
-                        store_f32(Out1, iq, ss * vp + cc * vq);
+                        float vp = load_out1_f32(ip);
+                        float vq = load_out1_f32(iq);
+                        store_out1_f32(ip, cc * vp - ss * vq);
+                        store_out1_f32(iq, ss * vp + cc * vq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -688,5 +692,5 @@ void gather_cols_f32(uint3 tid : SV_DispatchThreadID) {
     uint r = tmp % pc.M;
     uint b = tmp / pc.M;
     uint src_c = uint(load_i32(In1, b * pc.N + c));
-    store_f32(Out0, idx, load_f32(In0, (b * pc.M + r) * pc.N + src_c));
+    store_out0_f32(idx, load_f32(In0, (b * pc.M + r) * pc.N + src_c));
 }

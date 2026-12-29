@@ -4,8 +4,10 @@
 
 [[vk::binding(0, 0)]] ByteAddressBuffer In0;
 [[vk::binding(1, 0)]] ByteAddressBuffer In1;
-[[vk::binding(2, 0)]] RWByteAddressBuffer Out0;
-[[vk::binding(3, 0)]] RWByteAddressBuffer Out1;
+// globallycoherent is required on RDNA 4 (GFX12) so cross-wave reads after
+// AllMemoryBarrierWithGroupSync() do not hit stale per-CU L0 cache lines.
+[[vk::binding(2, 0)]] globallycoherent RWByteAddressBuffer Out0;
+[[vk::binding(3, 0)]] globallycoherent RWByteAddressBuffer Out1;
 
 struct DensePC {
     uint B;
@@ -25,16 +27,24 @@ static double load_f64(ByteAddressBuffer b, uint idx) {
     uint2 u = b.Load2(idx * 8u);
     return bit_cast<double>(uint64_t(u.x) | (uint64_t(u.y) << 32u));
 }
-static double load_rw_f64(RWByteAddressBuffer b, uint idx) {
-    uint2 u = b.Load2(idx * 8u);
+static double load_out0_f64(uint idx) {
+    uint2 u = Out0.Load2(idx * 8u);
     return bit_cast<double>(uint64_t(u.x) | (uint64_t(u.y) << 32u));
 }
-static void store_f64(RWByteAddressBuffer b, uint idx, double v) {
+static double load_out1_f64(uint idx) {
+    uint2 u = Out1.Load2(idx * 8u);
+    return bit_cast<double>(uint64_t(u.x) | (uint64_t(u.y) << 32u));
+}
+static void store_out0_f64(uint idx, double v) {
     uint64_t bits = bit_cast<uint64_t>(v);
-    b.Store2(idx * 8u, uint2(uint(bits), uint(bits >> 32u)));
+    Out0.Store2(idx * 8u, uint2(uint(bits), uint(bits >> 32u)));
+}
+static void store_out1_f64(uint idx, double v) {
+    uint64_t bits = bit_cast<uint64_t>(v);
+    Out1.Store2(idx * 8u, uint2(uint(bits), uint(bits >> 32u)));
 }
 static int load_i32(ByteAddressBuffer b, uint idx) { return asint(b.Load(idx * 4u)); }
-static void store_i32(RWByteAddressBuffer b, uint idx, int v) { b.Store(idx * 4u, asuint(v)); }
+static void store_out1_i32(uint idx, int v) { Out1.Store(idx * 4u, asuint(v)); }
 
 // ---------------------------------------------------------------------------
 // 1. Triangular solve (float64)
@@ -61,12 +71,12 @@ void trsm_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             double acc = load_f64(In1, b_base + i * N + col);
             for (uint j = 0u; j < i; ++j) {
                 double a_ij = trans ? load_f64(In0, a_base + j * M + i) : load_f64(In0, a_base + i * M + j);
-                acc -= a_ij * load_rw_f64(Out0, b_base + j * N + col);
+                acc -= a_ij * load_out0_f64(b_base + j * N + col);
             }
             if (!unit_diag) {
                 acc /= load_f64(In0, a_base + i * M + i);
             }
-            store_f64(Out0, b_base + i * N + col, acc);
+            store_out0_f64(b_base + i * N + col, acc);
         }
     } else {
         for (int ii = int(M) - 1; ii >= 0; --ii) {
@@ -74,12 +84,12 @@ void trsm_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             double acc = load_f64(In1, b_base + i * N + col);
             for (uint j = i + 1u; j < M; ++j) {
                 double a_ij = trans ? load_f64(In0, a_base + j * M + i) : load_f64(In0, a_base + i * M + j);
-                acc -= a_ij * load_rw_f64(Out0, b_base + j * N + col);
+                acc -= a_ij * load_out0_f64(b_base + j * N + col);
             }
             if (!unit_diag) {
                 acc /= load_f64(In0, a_base + i * M + i);
             }
-            store_f64(Out0, b_base + i * N + col, acc);
+            store_out0_f64(b_base + i * N + col, acc);
         }
     }
 }
@@ -107,13 +117,13 @@ void chol_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
 
     for (uint k = 0u; k < M; ++k) {
         if (lid.x == 0u) {
-            double d = load_rw_f64(Out0, base + k * stride + k);
+            double d = load_out0_f64(base + k * stride + k);
             if (isnan(d) || d <= 0.0lf) {
                 s_chol_err64 = int(off + k + 1u);
                 s_chol_diag64 = 0.0lf;
             } else {
                 double r = sqrt(d);
-                store_f64(Out0, base + k * stride + k, r);
+                store_out0_f64(base + k * stride + k, r);
                 s_chol_diag64 = r;
             }
         }
@@ -123,23 +133,23 @@ void chol_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         double diag = s_chol_diag64;
         for (uint i = k + 1u + lid.x; i < M; i += 64u) {
             uint p = base + i * stride + k;
-            store_f64(Out0, p, load_rw_f64(Out0, p) / diag);
+            store_out0_f64(p, load_out0_f64(p) / diag);
         }
         AllMemoryBarrierWithGroupSync();
 
         for (uint j = k + 1u; j < M; ++j) {
-            double l_jk = load_rw_f64(Out0, base + j * stride + k);
+            double l_jk = load_out0_f64(base + j * stride + k);
             for (uint i = j + lid.x; i < M; i += 64u) {
-                double l_ik = load_rw_f64(Out0, base + i * stride + k);
+                double l_ik = load_out0_f64(base + i * stride + k);
                 uint p = base + i * stride + j;
-                store_f64(Out0, p, load_rw_f64(Out0, p) - l_ik * l_jk);
+                store_out0_f64(p, load_out0_f64(p) - l_ik * l_jk);
             }
         }
         AllMemoryBarrierWithGroupSync();
     }
 
     if (lid.x == 0u) {
-        store_i32(Out1, b, s_chol_err64);
+        store_out1_i32(b, s_chol_err64);
     }
 }
 
@@ -166,7 +176,7 @@ void lu_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         double best_a = -1.0lf;
         uint best_r = j;
         for (uint r = j + lid.x; r < M; r += 64u) {
-            double v = abs(load_rw_f64(Out0, base + r * stride + j));
+            double v = abs(load_out0_f64(base + r * stride + j));
             if (v > best_a || (v == best_a && r < best_r)) {
                 best_a = v;
                 best_r = r;
@@ -193,8 +203,8 @@ void lu_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         if (lid.x == 0u) {
             uint p = s_piv_idx64[0];
             s_piv_row64 = p;
-            s_piv_den64 = load_rw_f64(Out0, base + p * stride + j);
-            store_i32(Out1, piv_base + j, int(k0 + p));
+            s_piv_den64 = load_out0_f64(base + p * stride + j);
+            store_out1_i32(piv_base + j, int(k0 + p));
         }
         AllMemoryBarrierWithGroupSync();
 
@@ -203,9 +213,9 @@ void lu_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             for (uint c = lid.x; c < N; c += 64u) {
                 uint p1 = base + j * stride + c;
                 uint p2 = base + pr * stride + c;
-                double t = load_rw_f64(Out0, p1);
-                store_f64(Out0, p1, load_rw_f64(Out0, p2));
-                store_f64(Out0, p2, t);
+                double t = load_out0_f64(p1);
+                store_out0_f64(p1, load_out0_f64(p2));
+                store_out0_f64(p2, t);
             }
             AllMemoryBarrierWithGroupSync();
         }
@@ -214,7 +224,7 @@ void lu_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         if (den != 0.0lf) {
             for (uint r = j + 1u + lid.x; r < M; r += 64u) {
                 uint p = base + r * stride + j;
-                store_f64(Out0, p, load_rw_f64(Out0, p) / den);
+                store_out0_f64(p, load_out0_f64(p) / den);
             }
             AllMemoryBarrierWithGroupSync();
 
@@ -224,10 +234,10 @@ void lu_panel_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             for (uint u = lid.x; u < total_upd; u += 64u) {
                 uint r = j + 1u + (u / rem_c);
                 uint c = j + 1u + (u % rem_c);
-                double l_rj = load_rw_f64(Out0, base + r * stride + j);
-                double u_jc = load_rw_f64(Out0, base + j * stride + c);
+                double l_rj = load_out0_f64(base + r * stride + j);
+                double u_jc = load_out0_f64(base + j * stride + c);
                 uint p = base + r * stride + c;
-                store_f64(Out0, p, load_rw_f64(Out0, p) - l_rj * u_jc);
+                store_out0_f64(p, load_out0_f64(p) - l_rj * u_jc);
             }
             AllMemoryBarrierWithGroupSync();
         }
@@ -252,9 +262,9 @@ void apply_pivots_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         if (pr != k) {
             uint p1 = a_base + k * stride + c;
             uint p2 = a_base + pr * stride + c;
-            double t = load_rw_f64(Out0, p1);
-            store_f64(Out0, p1, load_rw_f64(Out0, p2));
-            store_f64(Out0, p2, t);
+            double t = load_out0_f64(p1);
+            store_out0_f64(p1, load_out0_f64(p2));
+            store_out0_f64(p2, t);
         }
     }
 }
@@ -279,7 +289,7 @@ void qr_householder_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     for (uint k = 0u; k < K; ++k) {
         double acc = 0.0lf;
         for (uint i = k + lid.x; i < M; i += 256u) {
-            double v = load_rw_f64(Out0, base + i * N + k);
+            double v = load_out0_f64(base + i * N + k);
             acc = fma(v, v, acc);
         }
         s_qr_red64[lid.x] = acc;
@@ -292,7 +302,7 @@ void qr_householder_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
 
         if (lid.x == 0u) {
             double norm2 = s_qr_red64[0];
-            double x0 = load_rw_f64(Out0, base + k * N + k);
+            double x0 = load_out0_f64(base + k * N + k);
             double tail_sq = max(norm2 - x0 * x0, 0.0lf);
             if (tail_sq == 0.0lf || k + 1u >= M) {
                 s_qr_tau64 = 0.0lf;
@@ -301,12 +311,12 @@ void qr_householder_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                 double nrm = sqrt(norm2);
                 double alpha = (x0 >= 0.0lf) ? -nrm : nrm;
                 double v0 = x0 - alpha;
-                store_f64(Out0, base + k * N + k, alpha);
+                store_out0_f64(base + k * N + k, alpha);
                 s_qr_scale64 = 1.0lf / v0;
                 double v_norm2 = v0 * v0 + tail_sq;
                 s_qr_tau64 = (v_norm2 > 0.0lf) ? (2.0lf * v0 * v0 / v_norm2) : 0.0lf;
             }
-            store_f64(Out1, t_base + k, s_qr_tau64);
+            store_out1_f64(t_base + k, s_qr_tau64);
         }
         AllMemoryBarrierWithGroupSync();
 
@@ -315,20 +325,20 @@ void qr_householder_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
             double sc = s_qr_scale64;
             for (uint i = k + 1u + lid.x; i < M; i += 256u) {
                 uint p = base + i * N + k;
-                store_f64(Out0, p, load_rw_f64(Out0, p) * sc);
+                store_out0_f64(p, load_out0_f64(p) * sc);
             }
             AllMemoryBarrierWithGroupSync();
 
             for (uint j = k + 1u + lid.x; j < N; j += 256u) {
-                double dot = load_rw_f64(Out0, base + k * N + j);
+                double dot = load_out0_f64(base + k * N + j);
                 for (uint i = k + 1u; i < M; ++i) {
-                    dot = fma(load_rw_f64(Out0, base + i * N + k), load_rw_f64(Out0, base + i * N + j), dot);
+                    dot = fma(load_out0_f64(base + i * N + k), load_out0_f64(base + i * N + j), dot);
                 }
                 double w = tau * dot;
-                store_f64(Out0, base + k * N + j, load_rw_f64(Out0, base + k * N + j) - w);
+                store_out0_f64(base + k * N + j, load_out0_f64(base + k * N + j) - w);
                 for (uint i = k + 1u; i < M; ++i) {
                     uint p = base + i * N + j;
-                    store_f64(Out0, p, load_rw_f64(Out0, p) - w * load_rw_f64(Out0, base + i * N + k));
+                    store_out0_f64(p, load_out0_f64(p) - w * load_out0_f64(base + i * N + k));
                 }
             }
             AllMemoryBarrierWithGroupSync();
@@ -351,7 +361,7 @@ void qr_build_q_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     for (uint idx = lid.x; idx < total; idx += 256u) {
         uint row = idx / Qcols;
         uint col = idx % Qcols;
-        store_f64(Out0, q_base + idx, (row == col) ? 1.0lf : 0.0lf);
+        store_out0_f64(q_base + idx, (row == col) ? 1.0lf : 0.0lf);
     }
     AllMemoryBarrierWithGroupSync();
 
@@ -360,15 +370,15 @@ void qr_build_q_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         double tau = load_f64(In1, t_base + k);
         if (tau != 0.0lf) {
             for (uint j = k + lid.x; j < Qcols; j += 256u) {
-                double dot = load_rw_f64(Out0, q_base + k * Qcols + j);
+                double dot = load_out0_f64(q_base + k * Qcols + j);
                 for (uint i = k + 1u; i < M; ++i) {
-                    dot = fma(load_f64(In0, r_base + i * N + k), load_rw_f64(Out0, q_base + i * Qcols + j), dot);
+                    dot = fma(load_f64(In0, r_base + i * N + k), load_out0_f64(q_base + i * Qcols + j), dot);
                 }
                 double w = tau * dot;
-                store_f64(Out0, q_base + k * Qcols + j, load_rw_f64(Out0, q_base + k * Qcols + j) - w);
+                store_out0_f64(q_base + k * Qcols + j, load_out0_f64(q_base + k * Qcols + j) - w);
                 for (uint i = k + 1u; i < M; ++i) {
                     uint p = q_base + i * Qcols + j;
-                    store_f64(Out0, p, load_rw_f64(Out0, p) - w * load_f64(In0, r_base + i * N + k));
+                    store_out0_f64(p, load_out0_f64(p) - w * load_f64(In0, r_base + i * N + k));
                 }
             }
             AllMemoryBarrierWithGroupSync();
@@ -424,7 +434,7 @@ void eigh_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         for (uint idx = lid.x; idx < total; idx += 256u) {
             uint r = idx / N;
             uint c = idx % N;
-            store_f64(Out1, base + idx, (r == c) ? 1.0lf : 0.0lf);
+            store_out1_f64(base + idx, (r == c) ? 1.0lf : 0.0lf);
         }
         AllMemoryBarrierWithGroupSync();
     }
@@ -440,7 +450,7 @@ void eigh_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         for (uint idx = lid.x; idx < N * N; idx += 256u) {
             uint r = idx / N;
             uint c = idx % N;
-            double v = abs(load_rw_f64(Out0, base + idx));
+            double v = abs(load_out0_f64(base + idx));
             if (r == c) loc_diag = max(loc_diag, v);
             else if (r < c) loc_off = max(loc_off, v);
         }
@@ -472,9 +482,9 @@ void eigh_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                     s_jac_p64[lid.x] = p;
                     s_jac_q64[lid.x] = q;
                     if (q < N) {
-                        double app = load_rw_f64(Out0, base + p * N + p);
-                        double aqq = load_rw_f64(Out0, base + q * N + q);
-                        double apq = load_rw_f64(Out0, base + p * N + q);
+                        double app = load_out0_f64(base + p * N + p);
+                        double aqq = load_out0_f64(base + q * N + q);
+                        double apq = load_out0_f64(base + p * N + q);
                         double cc, ss;
                         if (abs(apq) > 1e-16lf * max(abs(app) + abs(aqq), 1e-300lf)) {
                             jacobi_cs_f64(app, aqq, apq, cc, ss);
@@ -502,10 +512,10 @@ void eigh_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q64[pl];
                         uint ip = base + p * N + col;
                         uint iq = base + q * N + col;
-                        double ap = load_rw_f64(Out0, ip);
-                        double aq = load_rw_f64(Out0, iq);
-                        store_f64(Out0, ip, cc * ap - ss * aq);
-                        store_f64(Out0, iq, ss * ap + cc * aq);
+                        double ap = load_out0_f64(ip);
+                        double aq = load_out0_f64(iq);
+                        store_out0_f64(ip, cc * ap - ss * aq);
+                        store_out0_f64(iq, ss * ap + cc * aq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -520,10 +530,10 @@ void eigh_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q64[pl];
                         uint ip = base + row * N + p;
                         uint iq = base + row * N + q;
-                        double ap = load_rw_f64(Out0, ip);
-                        double aq = load_rw_f64(Out0, iq);
-                        store_f64(Out0, ip, cc * ap - ss * aq);
-                        store_f64(Out0, iq, ss * ap + cc * aq);
+                        double ap = load_out0_f64(ip);
+                        double aq = load_out0_f64(iq);
+                        store_out0_f64(ip, cc * ap - ss * aq);
+                        store_out0_f64(iq, ss * ap + cc * aq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -539,10 +549,10 @@ void eigh_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                             uint q = s_jac_q64[pl];
                             uint ip = base + row * N + p;
                             uint iq = base + row * N + q;
-                            double vp = load_rw_f64(Out1, ip);
-                            double vq = load_rw_f64(Out1, iq);
-                            store_f64(Out1, ip, cc * vp - ss * vq);
-                            store_f64(Out1, iq, ss * vp + cc * vq);
+                            double vp = load_out1_f64(ip);
+                            double vq = load_out1_f64(iq);
+                            store_out1_f64(ip, cc * vp - ss * vq);
+                            store_out1_f64(iq, ss * vp + cc * vq);
                         }
                     }
                     AllMemoryBarrierWithGroupSync();
@@ -569,7 +579,7 @@ void svd_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     for (uint idx = lid.x; idx < N * N; idx += 256u) {
         uint r = idx / N;
         uint c = idx % N;
-        store_f64(Out1, v_base + idx, (r == c) ? 1.0lf : 0.0lf);
+        store_out1_f64(v_base + idx, (r == c) ? 1.0lf : 0.0lf);
     }
     AllMemoryBarrierWithGroupSync();
     if (N <= 1u) return;
@@ -596,8 +606,8 @@ void svd_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         double aqq = 0.0lf;
                         double apq = 0.0lf;
                         for (uint i = 0u; i < M; ++i) {
-                            double wp = load_rw_f64(Out0, w_base + i * N + p);
-                            double wq = load_rw_f64(Out0, w_base + i * N + q);
+                            double wp = load_out0_f64(w_base + i * N + p);
+                            double wq = load_out0_f64(w_base + i * N + q);
                             app = fma(wp, wp, app);
                             aqq = fma(wq, wq, aqq);
                             apq = fma(wp, wq, apq);
@@ -631,10 +641,10 @@ void svd_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q64[pl];
                         uint ip = w_base + row * N + p;
                         uint iq = w_base + row * N + q;
-                        double wp = load_rw_f64(Out0, ip);
-                        double wq = load_rw_f64(Out0, iq);
-                        store_f64(Out0, ip, cc * wp - ss * wq);
-                        store_f64(Out0, iq, ss * wp + cc * wq);
+                        double wp = load_out0_f64(ip);
+                        double wq = load_out0_f64(iq);
+                        store_out0_f64(ip, cc * wp - ss * wq);
+                        store_out0_f64(iq, ss * wp + cc * wq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -650,10 +660,10 @@ void svd_jacobi_f64(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
                         uint q = s_jac_q64[pl];
                         uint ip = v_base + row * N + p;
                         uint iq = v_base + row * N + q;
-                        double vp = load_rw_f64(Out1, ip);
-                        double vq = load_rw_f64(Out1, iq);
-                        store_f64(Out1, ip, cc * vp - ss * vq);
-                        store_f64(Out1, iq, ss * vp + cc * vq);
+                        double vp = load_out1_f64(ip);
+                        double vq = load_out1_f64(iq);
+                        store_out1_f64(ip, cc * vp - ss * vq);
+                        store_out1_f64(iq, ss * vp + cc * vq);
                     }
                 }
                 AllMemoryBarrierWithGroupSync();
@@ -685,5 +695,5 @@ void gather_cols_f64(uint3 tid : SV_DispatchThreadID) {
     uint r = tmp % pc.M;
     uint b = tmp / pc.M;
     uint src_c = uint(load_i32(In1, b * pc.N + c));
-    store_f64(Out0, idx, load_f64(In0, (b * pc.M + r) * pc.N + src_c));
+    store_out0_f64(idx, load_f64(In0, (b * pc.M + r) * pc.N + src_c));
 }
