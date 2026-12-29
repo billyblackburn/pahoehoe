@@ -14,10 +14,18 @@ These stay in ordinary NumPy / SciPy / Polars / DuckDB APIs; `pahoehoe` only sup
 - [`cross_process_ipc.py`](cross_process_ipc.py) — zero-copy cross-process Vulkan GPU compute over `AF_UNIX` `SCM_RIGHTS` using `vkinterop` buffer FDs + `SYNC_FD` (or `OPAQUE_FD` timeline fallback) with 0 worker host transfers (CI-tested).
 
 Full recipes and runnable per-package scripts live in [`integrations/`](integrations/) — see the
-[`integration guide`](integrations/README.md) for 46 tools grouped by conformance surface: NumPy, SciPy,
-Xarray, Zarr, HDF5 (h5py), Dask, Polars, DuckDB, Narwhals, Ibis, DataFusion, Lance,
-PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow, scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn
-handoff/preprocessing, ArviZ, IPython, and HuggingFace `.safetensors`.
+[`integration guide`](integrations/README.md) for 50 tools & guides grouped by conformance surface:
+NumPy, SciPy, Xarray, Zarr (plus Zarr v3 GPU codecs), HDF5 (h5py), Dask, Polars, DuckDB, Narwhals,
+Ibis, DataFusion, Lance, PyArrow/GeoArrow, GeoPandas, Lonboard, Rasterio/COG, Pandas, Pillow,
+scikit-image, soundfile, laspy, trimesh, py-pde, PyVista, DLPack, scikit-learn handoff/preprocessing
++ native `array_api_dispatch`, einops, array-api-extra, Awkward Array, NetworkX backend plugin,
+Pint, emcee, Optuna, ArviZ, IPython, and HuggingFace `.safetensors`.
+
+## Native SDK examples (C11, C++20, Rust)
+
+- [`c/README.md`](c/README.md) — C11 SDK smoke (`smoke.c`: Slang SSBO + `PahoeImage` M0/M1) and zero-copy pure-C Arrow C Data Interface handoff (`arrow_c_data.c`).
+- [`cpp/README.md`](cpp/README.md) — Header-only C++20 RAII wrapper `<pahoe/pahoe.hpp>` (`smoke.cpp`) and two-context multi-plane NV12 `DMA_BUF` + `SYNC_FD` media pipeline (`nv12_dmabuf_pipeline.cpp`).
+- [`rust/README.md`](rust/README.md) — Minimal zero-dependency Rust FFI crate (`pahoe-rs`) over `libpahoe.so` and optional `libpahoe_slang.so` (`smoke`, `runtime_only`).
 
 ## Out of scope — leave domain runtimes and solvers upstream
 
