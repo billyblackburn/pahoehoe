@@ -113,7 +113,10 @@ def fused_attention(
     dev = q.device
     out_buf = dev.buffer(q.shape, np.float32)
     kern = dev.cached_kernel("array/ml.slang", entry="fused_attention", num_buffers=4, push_bytes=24)
-    push = struct.pack("<IIIIfI", BH, N, M, D, sc, 1 if causal else 0)
+    # aux2 bit 0 = causal; bit 1 = force the shared-memory sub-warp reduction
+    # (Intel ANV Mesa 25.2.8 miscompiles subgroup ops in this kernel).
+    flags = (1 if causal else 0) | (2 if int(dev.info().vendor_id) == 0x8086 else 0)
+    push = struct.pack("<IIIIfI", BH, N, M, D, sc, flags)
     kern.dispatch([q.buffer, k.buffer, v.buffer, out_buf], ((N + 7) // 8, BH, 1), push=push)
     return Array(out_buf, q.shape)
 

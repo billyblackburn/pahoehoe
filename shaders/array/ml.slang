@@ -623,10 +623,14 @@ groupshared float dot_scratch[128];
 
 float sub32_reduce_sum(float val, uint sub_id, uint sub_lane, uint tid_lin) {
     uint ws = WaveGetLaneCount();
-    if (ws == 32u) {
+    // Mesa ANV 25.2.8 (Intel Arc BMG-G31) miscomputes subgroup reductions in this
+    // register-heavy kernel; a push-constant flag (aux2 bit 1, set by pahoe.nn for
+    // Intel vendor 0x8086) routes Intel through the shared-memory fallback below.
+    bool safe_shared = (pc.aux2 & 2u) != 0u;
+    if (!safe_shared && ws == 32u) {
         return WaveActiveSum(val);
     }
-    if (ws == 64u) {
+    if (!safe_shared && ws == 64u) {
         // Zero-barrier 32-lane butterfly shuffle within each half of a wave64 (AMD RDNA2/CDNA).
         uint lane = WaveGetLaneIndex();
         val += WaveReadLaneAt(val, lane ^ 16u);
@@ -636,7 +640,7 @@ float sub32_reduce_sum(float val, uint sub_id, uint sub_lane, uint tid_lin) {
         val += WaveReadLaneAt(val, lane ^ 1u);
         return val;
     }
-    // Portable fallback for wave8/16 (Lavapipe / Intel SIMD8/16):
+    // Portable fallback for wave8/16 (Lavapipe / Intel SIMD8/16) and Intel safe path:
     dot_scratch[tid_lin] = val;
     GroupMemoryBarrierWithGroupSync();
     uint base = sub_id * ATTN_SUB;
@@ -718,9 +722,10 @@ void fused_attention(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
     uint kv_bh_base = bh * M * D;
 
     uint q_group_max = min(N - 1u, gid.x * ATTN_BQ + ATTN_BQ - 1u);
-    uint wg_k_limit = (pc.aux2 != 0u) ? min(M, q_group_max + 1u) : M;
-    uint my_k_limit0 = (pc.aux2 != 0u) ? min(M, q_idx0 + 1u) : M;
-    uint my_k_limit1 = (pc.aux2 != 0u) ? min(M, q_idx1 + 1u) : M;
+    bool causal = (pc.aux2 & 1u) != 0u;
+    uint wg_k_limit = causal ? min(M, q_group_max + 1u) : M;
+    uint my_k_limit0 = causal ? min(M, q_idx0 + 1u) : M;
+    uint my_k_limit1 = causal ? min(M, q_idx1 + 1u) : M;
     float scale_log2 = pc.f0 * LOG2E;
     static const float NEG_INF = -3.402823466e+38f;
     static const float MASK_CUTOFF = -3.0e38f;

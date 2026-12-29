@@ -19,8 +19,8 @@ Before replacing any in-tree piece with a community project, it must pass all of
 
 1. **Dependency footprint** — does not add a required Python/native dependency beyond
    `numpy` + the bundled runtime (optional extras must stay lazy and clearly scoped).
-2. **Portability** — works on the CI baseline (Linux `x86_64`/`aarch64`, Vulkan 1.2+,
-   AMD RADV + Mesa Lavapipe + VVL), not only one vendor or Windows.
+2. **Portability** — works on the verified baseline (Linux `x86_64`/`aarch64`, Vulkan 1.2+,
+   AMD RADV + Intel Arc/ANV + Mesa Lavapipe + VVL), not only one vendor or Windows.
 3. **Interop preserved** — keeps one `pahoe.Array`/buffer model and existing
    DLPack / Arrow C Data / NumPy / `pahoe.Image` external-memory handoff
    (`DMA_BUF`, DRM modifiers, `OPAQUE_FD`, `SYNC_FD`).

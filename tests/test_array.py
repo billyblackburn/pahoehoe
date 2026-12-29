@@ -48,8 +48,9 @@ def test_unary_ops_parity(dev):
     np.testing.assert_allclose(pahoe.exp(x).to_numpy(), np.exp(x_np), rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(pahoe.log(x).to_numpy(), np.log(x_np), rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(pahoe.sqrt(x).to_numpy(), np.sqrt(x_np), rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(pahoe.sin(x).to_numpy(), np.sin(x_np), rtol=1e-5, atol=1e-5)
-    np.testing.assert_allclose(pahoe.cos(x).to_numpy(), np.cos(x_np), rtol=1e-5, atol=1e-5)
+    # Hardware sin/cos approximations vary by driver (~3e-5 on Intel ANV 25.2.8).
+    np.testing.assert_allclose(pahoe.sin(x).to_numpy(), np.sin(x_np), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(pahoe.cos(x).to_numpy(), np.cos(x_np), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(pahoe.tanh(x).to_numpy(), np.tanh(x_np), rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(pahoe.square(x).to_numpy(), x_np ** 2, rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(pahoe.reciprocal(x).to_numpy(), 1.0 / x_np, rtol=1e-5, atol=1e-5)

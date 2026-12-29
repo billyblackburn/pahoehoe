@@ -25,7 +25,6 @@ from pathlib import Path
 
 import numpy as np
 import pahoe
-import polars as pl
 
 _APPS_DIR = Path(__file__).resolve().parent.parent
 if str(_APPS_DIR) not in sys.path:
@@ -337,6 +336,8 @@ def _resolve_dataset(data_arg: Path | None) -> tuple[Path | None, str | None]:
 
 
 def build_engine(dev: pahoe.Device, csv_path: Path, args: argparse.Namespace):
+    import polars as pl  # optional dependency (lazy import so --data-missing/SKIP paths work without it)
+
     map_w = int(args.width)
     map_h = map_w // 2
     npix = map_w * map_h
@@ -493,6 +494,11 @@ def main(argv: list[str] | None = None) -> int:
     csv_path, err = _resolve_dataset(args.data)
     if csv_path is None:
         print(f"SKIP: WRI power plant dataset unavailable ({err})")
+        return 0
+    try:
+        import polars  # noqa: F401
+    except ImportError:
+        print("SKIP: power_plants_map.py requires optional polars (pip install polars / pahoehoe[arrow])")
         return 0
 
     with pahoe.Device(0) as dev:

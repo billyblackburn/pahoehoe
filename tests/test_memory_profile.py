@@ -94,12 +94,13 @@ def test_memory_info_accounting_pool_and_peak(dev):
     info_trimmed = dev.memory_info()
     assert info_trimmed["pool_bytes"] == 0
     assert info_trimmed["allocated_bytes"] == 0
-    assert info_trimmed["reserved_bytes"] == 0
+    # Discrete GPUs retain the reusable host-visible transfer staging allocation (staging_bytes).
+    assert info_trimmed["reserved_bytes"] == info_trimmed["staging_bytes"]
     assert info_trimmed["peak_bytes"] >= peak_before_release
     assert info_trimmed["total_frees"] > info_a["total_frees"]
 
     dev.reset_peak_memory()
-    assert dev.memory_info()["peak_bytes"] == 0
+    assert dev.memory_info()["peak_bytes"] == info_trimmed["reserved_bytes"]
     summary = dev.memory_summary()
     assert "Vulkan Memory Summary" in summary
     assert "Peak Reserved" in summary

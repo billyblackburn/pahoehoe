@@ -1004,10 +1004,13 @@ VkResult vkinterop_find_drm_modifier(const vkinterop_device_t *device,
         for (int plane_pass = 0; plane_pass < 2 && found == VKINTEROP_DRM_MODIFIER_AUTO; ++plane_pass) {
             for (uint32_t i = 0; i < count; ++i) {
                 uint64_t candidate = modifiers[i].drmFormatModifier;
-                if (pass == 0 && (!prefer_linear || candidate != VKINTEROP_DRM_MODIFIER_LINEAR)) {
+                int is_linear = (candidate == VKINTEROP_DRM_MODIFIER_LINEAR);
+                /* Pass 0 tries the preferred kind (linear when prefer_linear is set,
+                 * tiled/compressed otherwise), pass 1 falls back to the other kind. */
+                if (pass == 0 && is_linear != (prefer_linear ? 1 : 0)) {
                     continue;
                 }
-                if (pass == 1 && prefer_linear && candidate == VKINTEROP_DRM_MODIFIER_LINEAR) {
+                if (pass == 1 && is_linear == (prefer_linear ? 1 : 0)) {
                     continue;
                 }
                 uint32_t planes = modifiers[i].drmFormatModifierPlaneCount;

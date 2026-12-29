@@ -159,7 +159,7 @@ def test_elementwise_fused_expression():
         k(x=x, y=y, out=out, a=1.75)
 
         expected = np.float32(1.75) * x_np + np.sin(y_np)
-        np.testing.assert_allclose(out.to_numpy(), expected, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(out.to_numpy(), expected, rtol=1e-4, atol=1e-4)
 
 
 def test_build_slang_source_byte_buffers_and_entry_args():

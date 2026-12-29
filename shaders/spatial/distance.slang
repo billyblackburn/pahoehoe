@@ -271,7 +271,8 @@ void cdist_haversine_f32(uint3 tid : SV_DispatchThreadID) {
     float s1 = sin(0.5f * (b.x - a.x));
     float s2 = sin(0.5f * (b.y - a.y));
     float h = clamp(s1 * s1 + cos(a.x) * cos(b.x) * s2 * s2, 0.0f, 1.0f);
-    store_f32(Out0, row * pc.N + col, 2.0f * asin(sqrt(h)));
+    // 2*asin(sqrt(h)) evaluated as 2*atan2(sqrt(h), sqrt(1-h)) for better float32 accuracy on Intel ANV.
+    store_f32(Out0, row * pc.N + col, 2.0f * atan2(sqrt(h), sqrt(max(1.0f - h, 0.0f))));
 }
 
 // ---------------------------------------------------------------------------

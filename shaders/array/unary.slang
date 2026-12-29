@@ -84,8 +84,22 @@ struct Cbrt : IUnaryOp {
 struct Tan : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return tan(x); } }
 struct Sinh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return sinh(x); } }
 struct Cosh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return cosh(x); } }
-struct Asin : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return asin(x); } }
-struct Acos : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return acos(x); } }
+// asin/acos via atan2 + sqrt avoids Intel ANV's low-accuracy Asin/Acos approximations (~4e-4 rel near +-1).
+struct Asin : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (x == 0.0f) return x;
+        float t = (1.0f - x) * (1.0f + x);
+        float d = (t < 0.0f) ? asfloat(0x7FC00000u) : sqrt(t);
+        return atan2(x, d);
+    }
+}
+struct Acos : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        float t = (1.0f - x) * (1.0f + x);
+        float d = (t < 0.0f) ? asfloat(0x7FC00000u) : sqrt(t);
+        return atan2(d, x);
+    }
+}
 struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return atan(x); } }
 struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return asinh(x); } }
 struct Acosh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return acosh(x); } }

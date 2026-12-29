@@ -87,6 +87,36 @@ float c_atan2(float y, float x) {
     return atan2(y, x);
 }
 
+// Accurate float32 sin/cos pair via Cody-Waite reduction + minimax polynomials.
+// Driver sin/cos approximations (~3e-5 abs error on Intel ANV 25.2.8) get amplified
+// by cancellation in complex tan/tanh near poles; fall back to hardware for huge args.
+float2 c_sincos(float x) {
+    if (x == 0.0f) return float2(x, 1.0f);
+    if (isnan(x) || isinf(x) || abs(x) > 1.0e4f) {
+        return float2(sin(x), cos(x));
+    }
+    float q = round(x * (2.0f / C_PI));
+    const float PIO2_HI = 1.57079625129699707031f;
+    const float PIO2_LO = 7.54978941586159635335e-08f;
+    float r = (x - q * PIO2_HI) - q * PIO2_LO;
+    float r2 = r * r;
+    float sv = r * (1.0f + r2 * (-1.66666671586e-1f + r2 * (8.33333376795e-3f + r2 * (-1.98412698413e-4f + r2 * 2.75573192240e-6f))));
+    float cv = 1.0f + r2 * (-0.5f + r2 * (4.16666679084e-2f + r2 * (-1.38888892252e-3f + r2 * (2.48015876423e-5f + r2 * (-2.75573142975e-7f)))));
+    int qi = int(q) & 3;
+    if (qi == 0) return float2(sv, cv);
+    if (qi == 1) return float2(cv, -sv);
+    if (qi == 2) return float2(-sv, -cv);
+    return float2(-cv, sv);
+}
+
+// Accurate asin via atan2(x, sqrt((1-x)(1+x))) (Intel ANV Asin is ~4e-4 rel near +-1).
+float c_asin(float x) {
+    if (x == 0.0f) return x;
+    float t = (1.0f - x) * (1.0f + x);
+    float d = (t < 0.0f) ? asfloat(0x7FC00000u) : sqrt(t);
+    return atan2(x, d);
+}
+
 [shader("compute")] [numthreads(256, 1, 1)]
 void c64_copy(uint3 tid : SV_DispatchThreadID) {
     uint i = tid.x;
@@ -220,10 +250,25 @@ float2 c64_log_val(float2 v) {
     if (hi == 0.0f) {
         re = -pinf;
     } else if (hi > 1e30f) {
-        // Avoid RADV lo * rcp(hi) FTZ underflow when hi > ~8.5e37 (1/hi is subnormal).
-        float s = 1.0f / 16777216.0f;
-        float r = (lo * s) / (hi * s);
-        re = log(hi * s) + 24.0f * C_LN2 + 0.5f * log(1.0f + r * r);
+        // Avoid RADV/Intel lo * rcp(hi) FTZ underflow and compiler reassociation of
+        // scaled divisions by normalizing hi/lo mantissas + exponents explicitly.
+        uint hi_bits = asuint(hi);
+        int e_hi = int((hi_bits >> 23u) & 0xFFu) - 127;
+        float m_hi = asfloat((hi_bits & 0x007FFFFFu) | 0x3F800000u);
+        float term = 0.0f;
+        if (lo > 0.0f) {
+            uint lo_bits = asuint(lo);
+            int e_lo = int((lo_bits >> 23u) & 0xFFu) - 127;
+            int delta = e_lo - e_hi;
+            if (delta >= -30) {
+                float m_lo = asfloat((lo_bits & 0x007FFFFFu) | 0x3F800000u);
+                float ratio = m_lo / m_hi;
+                float scale = asfloat(uint(127 + delta) << 23u);
+                float r = ratio * scale;
+                term = 0.5f * log(1.0f + r * r);
+            }
+        }
+        re = log(m_hi) + float(e_hi) * C_LN2 + term;
     } else {
         float r = lo / hi;
         re = log(hi) + 0.5f * log(1.0f + r * r);
@@ -286,7 +331,7 @@ float2 c64_sinh_val(float2 v) {
     float qnan = asfloat(0x7FC00000u);
     if (x == 0.0f) {
         if (isinf(y) || isnan(y)) return float2(x, qnan);
-        return float2(x, sin(y));
+        return float2(x, c_sincos(y).x);
     }
     if (y == 0.0f) {
         if (isnan(x)) return float2(qnan, y);
@@ -294,20 +339,20 @@ float2 c64_sinh_val(float2 v) {
     }
     if (isinf(x)) {
         if (isinf(y) || isnan(y)) return float2(c_copysign(pinf, x), qnan);
-        return float2(c_copysign(pinf, x * cos(y)), c_copysign(pinf, sin(y)));
+        float2 sc = c_sincos(y);
+        return float2(c_copysign(pinf, x * sc.y), c_copysign(pinf, sc.x));
     }
     if (isnan(x) || isinf(y) || isnan(y)) {
         return float2(qnan, qnan);
     }
     // Avoid inf * 0 = NaN for large finite |x| when |y| is finite.
     float ax = abs(x);
+    float2 sc = c_sincos(y);
     if (ax > 88.0f) {
-        float cy = cos(y);
-        float sy = sin(y);
         float s = exp(ax - C_LN2);
-        return float2(c_copysign(1.0f, x) * cy * s, sy * s);
+        return float2(c_copysign(1.0f, x) * sc.y * s, sc.x * s);
     }
-    return float2(sinh(x) * cos(y), cosh(x) * sin(y));
+    return float2(sinh(x) * sc.y, cosh(x) * sc.x);
 }
 
 float2 c64_cosh_val(float2 v) {
@@ -321,23 +366,24 @@ float2 c64_cosh_val(float2 v) {
     }
     if (x == 0.0f) {
         if (isinf(y) || isnan(y)) return float2(qnan, 0.0f);
-        return float2(cos(y), c_zero_sign_xor(x, sin(y)));
+        float2 sc = c_sincos(y);
+        return float2(sc.y, c_zero_sign_xor(x, sc.x));
     }
     if (isinf(x)) {
         if (isinf(y) || isnan(y)) return float2(pinf, qnan);
-        return float2(c_copysign(pinf, cos(y)), c_copysign(pinf, x * sin(y)));
+        float2 sc = c_sincos(y);
+        return float2(c_copysign(pinf, sc.y), c_copysign(pinf, x * sc.x));
     }
     if (isnan(x) || isinf(y) || isnan(y)) {
         return float2(qnan, qnan);
     }
     float ax = abs(x);
+    float2 sc = c_sincos(y);
     if (ax > 88.0f) {
-        float cy = cos(y);
-        float sy = sin(y);
         float s = exp(ax - C_LN2);
-        return float2(cy * s, c_copysign(1.0f, x) * sy * s);
+        return float2(sc.y * s, c_copysign(1.0f, x) * sc.x * s);
     }
-    return float2(cosh(x) * cos(y), sinh(x) * sin(y));
+    return float2(cosh(x) * sc.y, sinh(x) * sc.x);
 }
 
 float2 c64_tanh_val(float2 v) {
@@ -362,12 +408,13 @@ float2 c64_tanh_val(float2 v) {
     float ax = abs(x);
     if (ax >= 10.0f) {
         float e = exp(-2.0f * ax);
-        return float2(c_copysign(1.0f, x), 2.0f * e * sin(2.0f * y));
+        return float2(c_copysign(1.0f, x), 2.0f * e * c_sincos(2.0f * y).x);
     }
     float t2 = 2.0f * y;
-    float d = cosh(2.0f * x) + cos(t2);
+    float2 sc = c_sincos(t2);
+    float d = cosh(2.0f * x) + sc.y;
     float sx2 = (x == 0.0f) ? x : sinh(2.0f * x);
-    return float2(sx2 / d, sin(t2) / d);
+    return float2(sx2 / d, sc.x / d);
 }
 
 float c64_log1p_real(float x) {
@@ -439,17 +486,15 @@ float2 c64_expm1_val(float2 v) {
         return float2(qnan, qnan);
     }
     if (isinf(x)) {
-        if (x < 0.0f) return float2(-1.0f, c_copysign(0.0f, sin(y)));
-        float cy = cos(y);
-        float sy = sin(y);
-        return float2(c_copysign(pinf, cy), c_copysign(pinf, sy));
+        if (x < 0.0f) return float2(-1.0f, c_copysign(0.0f, c_sincos(y).x));
+        float2 sc = c_sincos(y);
+        return float2(c_copysign(pinf, sc.y), c_copysign(pinf, sc.x));
     }
     float ex = exp(x);
     float em1 = c64_expm1_real(x);
-    float cy = cos(y);
-    float sy = sin(y);
-    float sh = sin(0.5f * y);
-    return float2(em1 * cy - 2.0f * sh * sh, ex * sy);
+    float2 sc = c_sincos(y);
+    float sh = c_sincos(0.5f * y).x;
+    return float2(em1 * sc.y - 2.0f * sh * sh, ex * sc.x);
 }
 
 float2 c64_asinh_val(float2 v) {
@@ -479,7 +524,7 @@ float2 c64_asinh_val(float2 v) {
     if (x == 0.0f) {
         if (y == 0.0f) return float2(x, y);
         float ay = abs(y);
-        if (ay <= 1.0f) return float2(x, asin(y));
+        if (ay <= 1.0f) return float2(x, c_asin(y));
         return float2(c_copysign(acosh(ay), x), c_copysign(C_PI_2, y));
     }
     if (y == 0.0f) return float2(asinh(x), y);
@@ -587,7 +632,7 @@ float2 c64_asin_val(float2 v) {
     if (y == 0.0f) {
         if (isnan(x)) return float2(qnan, qnan);
         float ax = abs(x);
-        if (ax <= 1.0f) return float2(asin(x), y);
+        if (ax <= 1.0f) return float2(c_asin(x), y);
         return float2(c_copysign(C_PI_2, x), c_copysign(acosh(ax), y));
     }
     float2 w = c64_asinh_val(float2(-y, x));

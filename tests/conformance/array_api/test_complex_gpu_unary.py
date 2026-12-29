@@ -195,6 +195,14 @@ def test_complex64_transcendentals_c99_special_grid(name: str, fn, np_fn) -> Non
         if name == "sin" and math.isinf(zi) and (math.isinf(zr) or math.isnan(zr)):
             assert math.isnan(float(np.real(got[idx]))) and math.isinf(float(np.imag(got[idx])))
             continue
+        # C99 Annex G leaves sign of inf unspecified for asin(+-inf + NaN i) and
+        # asinh(NaN +- inf i) combinations.
+        if name == "asin" and math.isinf(zr) and math.isnan(zi):
+            assert math.isnan(float(np.real(got[idx]))) and math.isinf(float(np.imag(got[idx])))
+            continue
+        if name == "asinh" and math.isnan(zr) and math.isinf(zi):
+            assert math.isinf(float(np.real(got[idx]))) and math.isnan(float(np.imag(got[idx])))
+            continue
         _assert_complex_matches(
             got[idx : idx + 1],
             expected[idx : idx + 1],

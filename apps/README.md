@@ -92,7 +92,8 @@ swirl=4.0` or `--code-file my_shader.slang`). Run any app with `--help` for the 
 - **NetworkX app:** graph algorithms run on GPU kernels and results return as Python dicts/sets at
   the NetworkX API boundary; the rotating layout is display-only. Install `networkx`
   (`pip install 'pahoehoe[networkx]'`) or the app prints `SKIP`.
-- **Power plants map:** reads `~/.cache/pahoehoe/datasets/global_power_plant_database.csv`
+- **Power plants map:** requires optional `polars` (lazy import; the app prints `SKIP` if missing)
+  and reads `~/.cache/pahoehoe/datasets/global_power_plant_database.csv`
   (downloaded on first run) or `--data PATH`; if the dataset is unavailable the app prints `SKIP`
   instead of failing.
 - **Bayesian HMC:** `--out report.html` (or `report.svg`) writes a standalone report; `--open`

@@ -11,7 +11,7 @@
 Portable across Vulkan 1.2+ GPUs on Linux `x86_64` and `aarch64`; verified on AMD RADV, NVIDIA, and CPU Lavapipe (see [Verified hardware](#verified-hardware)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=11" alt="One pahoe.Array GPU buffer shared through four open interfaces and two new surfaces" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=12" alt="One pahoe.Array GPU buffer shared through four open interfaces and two new surfaces" width="480" />
 </p>
 
 ## See it in action
@@ -74,16 +74,17 @@ pahoe doctor --json            # end-to-end compile -> dispatch -> download heal
 
 ### Verified hardware
 
-This table only lists hardware with runs recorded in this repo or CI (updated 2026-12-28). Priority follows the market we actually need to serve: **NVIDIA** (largest discrete-GPU/AI install base), **AMD RADV** (Steam Deck + Linux desktop), and **CPU Mesa Lavapipe** (universal CI). **Intel Arc/Battlemage (ANV)**, AMD RDNA3/RDNA4, and other Vulkan 1.2+ GPUs are valid targets of the portable Vulkan path but are **not yet hardware-verified here**.
+This table only lists hardware with runs recorded in this repo or CI (updated 2026-12-28). Priority follows the market we actually need to serve: **NVIDIA** (largest discrete-GPU/AI install base), **AMD RADV** (Steam Deck + Linux desktop), **Intel Arc / Battlemage (ANV)**, and **CPU Mesa Lavapipe** (universal CI). AMD RDNA3/RDNA4 and other Vulkan 1.2+ GPUs are valid targets of the portable Vulkan path but are **not yet hardware-verified here**.
 
 | Hardware | Status | Evidence in repo |
 | --- | --- | --- |
 | **AMD RADV — Steam Deck** (AMD Custom GPU 0405 / VANGOGH, RDNA2, Mesa 26.2.8) | **Verified** (primary dev device) | Full non-conformance + conformance suites under VVL, M0–M3 image/DLPack/EGL/video demos, [`benchmarks/results/amd_custom_gpu_0405_radv_vangogh.json`](benchmarks/results/amd_custom_gpu_0405_radv_vangogh.json) |
 | **CPU — Mesa Lavapipe** (`x86_64` CI + local) | **Verified** | `test-lavapipe` + VVL in `.github/workflows/ci.yml` and `array-api.yml`; official Array API 2025.12 `1496 passed / 0 failed / 5 skipped`; clean-venv wheel smoke in `release.yml` |
 | **NVIDIA — GeForce RTX 5090 (Blackwell)** and **GB10** (`aarch64`, unified memory) | **Verified on earlier milestones** | [`benchmarks/results/nvidia_geforce_rtx_5090.json`](benchmarks/results/nvidia_geforce_rtx_5090.json), [`benchmarks/results/nvidia_gb10.json`](benchmarks/results/nvidia_gb10.json), and earlier VVL validation notes in [`CHANGELOG.md`](CHANGELOG.md); CUDA interop example verified on RTX 3070. Not rerun on the latest M2/M3 image/app changes as of 2026-12-28. |
-| **Intel Arc / Battlemage (ANV)**, **AMD RDNA3 / RDNA4**, other Vulkan 1.2+ GPUs | **Not yet hardware-verified** | No test/benchmark runs recorded in this repo yet |
+| **Intel Arc Pro B70** (Intel Graphics BMG-G31 / Battlemage, Mesa 25.2.8 ANV, Vulkan 1.4.318, subgroup 32, discrete staging) | **Verified** | Full conformance (`222 passed, 1 skipped`) and non-conformance (`304 passed, 23 skipped`) suites with VVL 1.4.363 and **0 VUID errors**; `pahoe.Image` DRM-modifier/DMA-BUF NV12 + RGBA8, `kDLVulkan`/DLPack, image/sampler kernels and GPU conversion suites (32 image tests passed); in-process Slang `pahoe doctor` OK; Vulkan ↔ EGL/OpenGL (`OPAQUE_FD`/`SYNC_FD`) and DMA_BUF bidirectional demos verified on Intel ANV ↔ Intel GL |
+| **AMD RDNA3 / RDNA4**, other Vulkan 1.2+ GPUs | **Not yet hardware-verified** | No test/benchmark runs recorded in this repo yet |
 
-**Cross-API interop evidence is vendor-scoped too:** Vulkan ↔ CUDA was verified on NVIDIA (RTX 3070, per `CHANGELOG.md`); Vulkan ↔ EGL/OpenGL via DMA-BUF/`OPAQUE_FD`/`SYNC_FD` was verified on AMD RADV ↔ `radeonsi` (Steam Deck); `kDLVulkan`/DLPack and FFmpeg/GStreamer NV12 demos were verified on RADV (with non-DRM/raw paths on Lavapipe). No Intel ANV or RDNA4 cross-API run is recorded yet.
+**Cross-API interop evidence is vendor-scoped too:** Vulkan ↔ CUDA was verified on NVIDIA (RTX 3070, per `CHANGELOG.md`); Vulkan ↔ EGL/OpenGL via DMA-BUF/`OPAQUE_FD`/`SYNC_FD` was verified on AMD RADV ↔ `radeonsi` (Steam Deck) and on Intel Arc (ANV ↔ Intel GL, including DMA_BUF export and bidirectional buffer sharing); `kDLVulkan`/DLPack and FFmpeg/GStreamer NV12 demos were verified on RADV (with non-DRM/raw paths on Lavapipe; FFmpeg/GStreamer CLI demos skipped on the Intel host because those tools were not installed). No RDNA4 run is recorded yet.
 
 <details>
 <summary>Wheel compatibility &amp; building from source (<code>pixi</code>)</summary>
@@ -120,7 +121,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 One `pahoe.Array`, one buffer model, and one C11 Vulkan + Slang runtime — exposed through four standard interoperability interfaces so downstream libraries plug in lazily without extra dependencies. **Each integration uses only the surface(s) it needs.**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=11" alt="Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), two new surfaces (pahoe.Image M0-M3, NetworkX backend plugin), and one shared Vulkan + Slang core" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/architecture.svg?v=12" alt="Three-layer pahoehoe architecture: optional integrations above four open interfaces (Array API, NumPy, Apache Arrow, DLPack), two new surfaces (pahoe.Image M0-M3, NetworkX backend plugin), and one shared Vulkan + Slang core" width="480" />
 </p>
 
 | Standard | Entry point & status |

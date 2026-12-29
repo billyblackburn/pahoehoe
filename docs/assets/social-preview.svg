@@ -100,7 +100,7 @@
   <line x1="68" y1="524" x2="1212" y2="524" stroke="#334155" stroke-width="1"/>
 
   <!-- Footer text -->
-  <text x="68" y="564" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" fill="#94a3b8">Verified: AMD RADV · NVIDIA · CPU Lavapipe</text>
+  <text x="68" y="564" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16" fill="#94a3b8">Verified: AMD RADV · NVIDIA · Intel Arc · CPU Lavapipe</text>
   <text x="944" y="564" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="15" font-weight="700" text-anchor="end" fill="#4ade80">runs on GPU or CPU</text>
   <text x="1212" y="564" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="15" text-anchor="end" fill="#cbd5e1">billyblackburn/pahoehoe</text>
 </svg>

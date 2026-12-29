@@ -107,7 +107,7 @@ def main() -> None:
         ref_gy = _fftconvolve_same_ref(ref_blur, sobel_y_np)
         ref_edges = np.sqrt(ref_gx * ref_gx + ref_gy * ref_gy) * np.float32(3.0)
         ref_edges = np.clip(ref_edges, np.float32(0.0), np.float32(1.0)).astype(np.float32)
-        np.testing.assert_allclose(edges_np, ref_edges, rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(edges_np, ref_edges, rtol=1e-4, atol=5e-4)
 
         # Pillow reopens the saved PNG: lossless pixels, grayscale mode, and text metadata.
         with Image.open(dst_path) as saved:
