@@ -1,0 +1,38 @@
+# pahoehoe documentation hub
+
+[Back to README](../README.md) · [Standards & Roadmap](standards/README.md) · [Benchmarks & Hardware](../benchmarks/README.md) · [Integrations](../examples/integrations/README.md)
+
+## Documentation index
+
+- **Standards & programming model:** [`standards/README.md`](standards/README.md) (4 conformance surfaces, 3-layer architecture diagram, roadmap) · [`standards/pahoe-programming-model.md`](standards/pahoe-programming-model.md) (normative dispatch, ownership, ABI, and conformance contract)
+- **2D images, video & display (`pahoe.Image`, M0–M3):** [`design/pahoe-image.md`](design/pahoe-image.md) · [`../examples/integrations/m3_video_display.md`](../examples/integrations/m3_video_display.md) (FFmpeg, GStreamer, Wayland, EGL)
+- **Integrations & zero-copy interop (51 tools):** [`../examples/integrations/README.md`](../examples/integrations/README.md) · [`../examples/integrations/all_in_one_interop_showcase.py`](../examples/integrations/all_in_one_interop_showcase.py) · [`../examples/integrations/ecosystem_guide.md`](../examples/integrations/ecosystem_guide.md) (broader Python/C/C++ ecosystem)
+- **Plain-Python interactive apps:** [`showcase.md`](showcase.md) · [`../apps/README.md`](../apps/README.md) (6 surface apps + `showcase/`, headless `--out` or live `--serve`, no notebook runtime)
+- **Slang ecosystem watchlist:** [`slang-ecosystem.md`](slang-ecosystem.md) (SlangPy, slang-torch, slang-rhi, CoopMat/CoopVec, `slang.neural`, NVIDIA neural SDKs)
+- **Benchmarks & verified hardware:** [`../benchmarks/README.md`](../benchmarks/README.md) (hardware matrix, cross-API interop evidence, JSON results)
+
+## Repository layout
+
+```text
+pahoehoe/
+├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so + vendored vkinterop) + C++17 Slang bridge
+├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, linalg/, sparse/, spatial/, random/, nn/, domains/
+├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge
+├── apps/         # 6 plain-Python conformance-surface apps + showcase/ (N-body, Gray-Scott, power map, HMC, Slang Studio)
+├── examples/     # CI-tested plain Python scripts and integration guides
+├── docs/         # Standards, design notes, showcase, Slang ecosystem watchlist, assets
+├── benchmarks/   # Repeatable benchmark runner + results/<gpu>.json
+├── tests/        # Full pytest VVL suite (RADV + Lavapipe CI; NVIDIA history in benchmarks/CHANGELOG)
+└── repros/       # Minimal upstream shader-slang/slang reproducers
+```
+
+**Subfolder guides:** [`shaders/README.md`](../shaders/README.md) · [`csrc/README.md`](../csrc/README.md) · [`tests/README.md`](../tests/README.md) · [`benchmarks/README.md`](../benchmarks/README.md) · [`apps/README.md`](../apps/README.md) · [`scripts/README.md`](../scripts/README.md) · [`examples/README.md`](../examples/README.md) · [`examples/c/README.md`](../examples/c/README.md) · [`examples/cpp/README.md`](../examples/cpp/README.md) · [`examples/rust/README.md`](../examples/rust/README.md) · [`repros/README.md`](../repros/README.md)
+
+## Environment variables & diagnostics
+
+- `PAHOE_VALIDATION=1` — enable Vulkan Validation Layers (VVL).
+- `PAHOE_FORCE_STAGING=1` — force DMA staging buffers on APUs / unified-memory devices.
+- `PAHOE_REQUIRE_VULKAN=1` — fail tests instead of skipping when Vulkan is unavailable.
+- `PAHOE_TRACE=1` — emit stderr traces of dispatches and host transfers.
+- `pahoe cache-clear` — clear the SHA-256 SPIR-V shader cache.
+- **Diagnostics:** `device.stats()` / `device.reset_stats()`, `device.memory_info()` / `device.memory_summary()`, and `with pahoe.advised("label") as report:`. See [`examples/chunked_budget.py`](../examples/chunked_budget.py) for VRAM-budgeted streaming.
