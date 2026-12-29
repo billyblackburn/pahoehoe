@@ -15,6 +15,31 @@
 - **`requested_schema` casting is rejected loudly:** passing any non-`None` `requested_schema` to `__arrow_c_array__()` raises `NotImplementedError` rather than silently casting. Cast explicitly before exporting.
 - **Optional ecosystem packages:** `pyarrow`, `polars`, `duckdb`, `pandas`, and GeoArrow libraries are lazy adapters — `import pahoe` only requires `numpy`.
 
+## Native C SDK example (no Python)
+
+[`examples/c/arrow_c_data.c`](../../examples/c/arrow_c_data.c) is a dependency-free C11
+demonstration of the Arrow C Data ABI with the C SDK (`<pahoe/pahoe.h>`):
+
+- inline canonical `ArrowSchema`/`ArrowArray` declarations with LP64 layout `_Static_assert`s;
+- a producer builds a nullable `float32` column with non-zero offset (`3`), length `11`,
+  validity bitmap (3 nulls), and metadata `pahoe:example=c-sdk`;
+- the consumer reads `array->buffers` directly (no Arrow normalization copy), uploads raw values
+  + bitmap into `PahoeBuffer`s, runs a Slang kernel that applies Arrow offset + validity bits +
+  scale on the GPU, and downloads directly into the output `ArrowArray` values buffer;
+- the output normalizes offset to 0 with a repacked validity bitmap (or `NULL`/`null_count=0`
+  for an all-valid column), preserves schema metadata, and exercises move/release callbacks.
+
+The Arrow structs are handed off without copying buffers; host↔Vulkan transfers remain explicit
+`pahoe_buf_upload`/`pahoe_buf_download`. Build-tree target `pahoe_c_arrow_example` (requires
+Slang for the in-process kernel), or compile directly with `cc -std=c11 arrow_c_data.c
+$(pkg-config --cflags --libs pahoe)`. The automated C SDK test builds/runs it under
+`-Wall -Wextra -Wpedantic -Werror` and imports the produced schema+array zero-copy through
+`pyarrow.Array._import_from_c` when PyArrow is installed.
+
+Scope: this C example intentionally supports a single non-nested nullable `float32` column with
+explicit host↔device transfers; nested/variable-length/dictionary types remain covered by the
+Python `pahoe.arrow` surface.
+
 ## Reproduce / verify
 
 ```bash
@@ -23,6 +48,9 @@ pytest -v tests/conformance/arrow/
 
 # Full Arrow & multi-engine integration suites
 pytest -v tests/test_arrow.py tests/test_arrow_table.py tests/test_interop.py
+
+# Native C SDK Arrow C Data example (builds and runs pahoe_c_arrow_example, optional PyArrow import)
+pytest -v tests/test_c_sdk.py
 ```
 
 `tests/conformance/arrow/test_arrow_cdata_protocol.py` verifies capsule contracts, primitive/empty/all-null round-trips, non-byte-aligned offset slices, extension metadata preservation, Kleene nulls, capsule lifetime after source deletion, and explicit `requested_schema` rejection.

@@ -13,6 +13,57 @@ metadata parity (`pahoe_image_create`, `pahoe_image_export`, `pahoe_image_import
 an M1 image kernel (`Texture2D<float4>` + `SamplerState` → `RWTexture2D<float4>`) through
 `pahoe_kernel_create_ex` / `pahoe_dispatch_resources` and verifies normalized sampled output.
 
+## Arrow C Data Interface example
+
+[`arrow_c_data.c`](arrow_c_data.c) is a dependency-free C11 example of zero-copy Arrow
+`ArrowSchema` / `ArrowArray` handoff through the C SDK (no Python or Arrow library required; the
+canonical Arrow C Data Interface structs are declared inline with LP64 layout checks). It:
+
+- produces a nullable `float32` Arrow column with a **non-zero offset** (a slice of a larger
+  values buffer), a validity bitmap, and schema metadata `pahoe:example=c-sdk`;
+- consumes `array->buffers` directly without an Arrow normalization copy, uploads the raw values
+  and bitmap into `PahoeBuffer`s, runs a Slang kernel that applies the Arrow offset + validity
+  bits + scale on the GPU, and downloads the result into fresh Arrow-owned buffers;
+- normalizes the output to offset 0 with a repacked validity bitmap (or `NULL` for an all-valid
+  column), preserves the schema metadata, and exercises Arrow C Data move and release callbacks.
+
+The Arrow structs/buffers are passed by pointer without copying; host↔Vulkan transfers remain
+explicit `pahoe_buf_upload`/`pahoe_buf_download` calls (the download writes directly into the
+output `ArrowArray` values buffer). The result follows the standard Arrow C Data ABI and imports
+zero-copy into PyArrow/nanoarrow/Arrow C++ consumers; [`tests/test_c_sdk.py`](../../tests/test_c_sdk.py)
+verifies the C output through `pyarrow.Array._import_from_c` when PyArrow is available.
+
+Build-tree target `pahoe_c_arrow_example` (built when `PAHOE_BUILD_C_EXAMPLES=ON` and Slang is
+available):
+
+```bash
+pixi run bash -c '
+  cmake -S csrc -B build-c-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DPAHOE_BUILD_C_SDK=ON -DPAHOE_BUILD_C_EXAMPLES=ON
+  cmake --build build-c-sdk --parallel
+  ./build-c-sdk/pahoe_c_arrow_example
+'
+```
+
+Expected output tail:
+
+```text
+all-valid ArrowArray: length=4 offset=0 null_count=0 validity=NULL
+schema: format=f name=scaled flags=2 metadata=pahoe:example=c-sdk
+ArrowArray: length=11 offset=0 null_count=3 buffers=2 (zero-copy handoff)
+pahoe_c_arrow_c_data OK (offset=3 length=11 null_count=3 + all-valid)
+```
+
+After installing the SDK, it can also be compiled directly with pkg-config:
+
+```bash
+cc -std=c11 -Wall -Wextra -Wpedantic arrow_c_data.c $(pkg-config --cflags --libs pahoe) -o pahoe_c_arrow_example
+```
+
+Scope note: the example intentionally handles a single non-nested nullable `float32` column
+(`"f"`) with explicit host↔device transfers; nested/variable-length/dictionary columns remain in
+the Python `pahoe.arrow` surface.
+
 ## Build and run
 
 The standalone CMake build installs the public C SDK (headers, `libpahoe.so`,
@@ -61,7 +112,8 @@ Conda toolchain note: when linking an executable with conda's cross-linker, pass
 system Vulkan/glibc directories; the shared libraries resolve their own `DT_NEEDED` dependencies
 at runtime.
 
-A standalone build example is also built in the build tree as `pahoe_c_smoke` when
+Standalone examples are built in the build tree as `pahoe_c_smoke` and
+`pahoe_c_arrow_example` (`examples/c/arrow_c_data.c`, Arrow C Data Interface) when
 `PAHOE_BUILD_C_EXAMPLES=ON` (default for non-wheel builds). For C++20 consumers, see the
 header-only RAII wrapper `<pahoe/pahoe.hpp>` (`pahoe::pahoe_cpp`) and
 [`examples/cpp/README.md`](../cpp/README.md). The automated install/consumer check

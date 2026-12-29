@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -13,6 +15,7 @@ pytestmark = pytest.mark.vulkan
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SMOKE_SOURCE = REPO_ROOT / "examples" / "c" / "smoke.c"
+ARROW_SOURCE = REPO_ROOT / "examples" / "c" / "arrow_c_data.c"
 CPP_SMOKE_SOURCE = REPO_ROOT / "examples" / "cpp" / "smoke.cpp"
 
 
@@ -65,6 +68,7 @@ def test_c_sdk_install_cmake_consumer_and_smoke(tmp_path: Path) -> None:
     assert (prefix / "include" / "pahoe" / "pahoe.hpp").is_file()
     for header in ("pahoe_bindings.h", "pahoe_runtime.h", "pahoe_slang.h"):
         assert (prefix / "include" / "pahoe" / header).is_file()
+    assert (build / "pahoe_c_arrow_example").is_file()
     assert (build / "pahoe_cpp_smoke").is_file()
     lib_dirs = [p for p in prefix.glob("lib*") if p.is_dir()]
     assert lib_dirs, f"no lib directory under {prefix}"
@@ -122,6 +126,100 @@ target_link_libraries(pahoe_c_consumer PRIVATE pahoe::pahoe pahoe::pahoe_slang)
     out = _run([str(exe)], env=env)
     assert "pahoe C SDK" in out.stdout
     assert "pahoe_c_smoke OK" in out.stdout
+
+    # Build-tree pure-C Arrow C Data example (nullable sliced column + all-valid column).
+    arrow_out = _run([str(build / "pahoe_c_arrow_example")], env=env)
+    assert "pahoe_c_arrow_c_data OK" in arrow_out.stdout
+    assert "null_count=3" in arrow_out.stdout
+    assert "validity=NULL" in arrow_out.stdout
+
+    # Optional real-consumer check: import the C-produced ArrowArray/ArrowSchema
+    # zero-copy into PyArrow (skipped if PyArrow is not installed in this env).
+    compiler = shutil.which("cc")
+    if compiler is not None and importlib.util.find_spec("pyarrow") is not None:
+        import pyarrow as pa
+
+        class ArrowSchema(ctypes.Structure):
+            _fields_ = [
+                ("format", ctypes.c_void_p),
+                ("name", ctypes.c_void_p),
+                ("metadata", ctypes.c_void_p),
+                ("flags", ctypes.c_int64),
+                ("n_children", ctypes.c_int64),
+                ("children", ctypes.c_void_p),
+                ("dictionary", ctypes.c_void_p),
+                ("release", ctypes.c_void_p),
+                ("private_data", ctypes.c_void_p),
+            ]
+
+        class ArrowArray(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_int64),
+                ("null_count", ctypes.c_int64),
+                ("offset", ctypes.c_int64),
+                ("n_buffers", ctypes.c_int64),
+                ("n_children", ctypes.c_int64),
+                ("buffers", ctypes.c_void_p),
+                ("children", ctypes.c_void_p),
+                ("dictionary", ctypes.c_void_p),
+                ("release", ctypes.c_void_p),
+                ("private_data", ctypes.c_void_p),
+            ]
+
+        arrow_so = tmp_path / "libpahoe_arrow_example.so"
+        _run(
+            [
+                compiler,
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Wpedantic",
+                "-Werror",
+                "-shared",
+                "-fPIC",
+                "-DPAHOE_ARROW_NO_MAIN",
+                f"-I{prefix / 'include'}",
+                str(ARROW_SOURCE),
+                "-L",
+                str(lib_dir),
+                "-lpahoe",
+                "-lpahoe_slang",
+                "-Wl,--allow-shlib-undefined",
+                f"-Wl,-rpath,{lib_dir}",
+                f"-Wl,-rpath,{_conda_lib_dir()}",
+                "-o",
+                str(arrow_so),
+            ],
+            env=env,
+        )
+        arrow_lib = ctypes.CDLL(str(arrow_so))
+        arrow_lib.pahoe_arrow_example_build.argtypes = [
+            ctypes.POINTER(ArrowSchema),
+            ctypes.POINTER(ArrowArray),
+        ]
+        arrow_lib.pahoe_arrow_example_build.restype = ctypes.c_int
+        schema = ArrowSchema()
+        array = ArrowArray()
+        assert arrow_lib.pahoe_arrow_example_build(ctypes.byref(schema), ctypes.byref(array)) == 0
+        pa_array = pa.Array._import_from_c(ctypes.addressof(array), ctypes.addressof(schema))
+        pa_array.validate(full=True)
+        assert pa_array.type == pa.float32()
+        assert len(pa_array) == 11
+        assert pa_array.null_count == 3
+        assert pa_array.to_pylist() == [
+            -1.25,
+            0.0,
+            None,
+            2.5,
+            3.75,
+            None,
+            6.25,
+            7.5,
+            8.75,
+            None,
+            11.25,
+        ]
+        del pa_array
 
     # Build-tree C++20 smoke binary.
     cpp_build_out = _run([str(build / "pahoe_cpp_smoke")], env=env)
@@ -244,6 +342,25 @@ target_compile_options(pahoe_cpp_runtime_only PRIVATE -Wall -Wextra -Wpedantic -
             )
             pc_out = _run([str(pc_exe)], env=env)
             assert "pahoe_c_smoke OK" in pc_out.stdout
+            pc_arrow_exe = tmp_path / "pahoe_pc_arrow_example"
+            _run(
+                [
+                    compiler,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Wpedantic",
+                    "-Werror",
+                    "-Wl,--allow-shlib-undefined",
+                    str(ARROW_SOURCE),
+                    *flags,
+                    "-o",
+                    str(pc_arrow_exe),
+                ],
+                env=pc_env,
+            )
+            pc_arrow_out = _run([str(pc_arrow_exe)], env=env)
+            assert "pahoe_c_arrow_c_data OK" in pc_arrow_out.stdout
         cxx_compiler = shutil.which("c++")
         if cxx_compiler is not None:
             pc_cpp_exe = tmp_path / "pahoe_pc_cpp_consumer"

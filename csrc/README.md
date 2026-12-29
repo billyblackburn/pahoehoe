@@ -54,7 +54,10 @@ c++ -std=c++20 app.cpp $(pkg-config --cflags --libs pahoe) -o app
 before). `PAHOE_BUILD_C_EXAMPLES` also builds `pahoe_c_smoke` from [`examples/c/smoke.c`](../examples/c/smoke.c),
 which dispatches a Slang SSBO kernel, roundtrips a 2D external image through `PahoeImage` /
 `pahoe_image_*`, and runs a `Texture2D` + `SamplerState` → `RWTexture2D` M1 image kernel via
-`pahoe_kernel_create_ex` / `pahoe_dispatch_resources` (`<pahoe/pahoe.h>`), and `pahoe_cpp_smoke`
+`pahoe_kernel_create_ex` / `pahoe_dispatch_resources` (`<pahoe/pahoe.h>`), `pahoe_c_arrow_example`
+from [`examples/c/arrow_c_data.c`](../examples/c/arrow_c_data.c) demonstrating zero-copy Arrow
+C Data Interface `ArrowSchema`/`ArrowArray` handoff through a Slang kernel (offset + validity
+bitmap + metadata preservation, verified by optional PyArrow import), and `pahoe_cpp_smoke`
 from [`examples/cpp/smoke.cpp`](../examples/cpp/smoke.cpp) exercising `<pahoe/pahoe.hpp>`. The
 install/consumer smoke test is `tests/test_c_sdk.py`; see [`examples/c/README.md`](../examples/c/README.md)
 and [`examples/cpp/README.md`](../examples/cpp/README.md) for build instructions and conda-linker notes.

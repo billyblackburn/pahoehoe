@@ -42,7 +42,7 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 | **TensorRT / CUDA / ROCm HIP / Intel Level Zero** | `vkinterop` buffers + timeline/`SYNC_FD` | **C layer** — verified/scaffolded demos in [`vkinterop/examples`](https://github.com/billyblackburn/vkinterop/tree/main/examples); Python CUDA recipe in [`cuda_opaque_fd_example.py`](cuda_opaque_fd_example.py) |
 | **GTK4, Qt `QRhi`, SDL3, GLFW, Dear ImGui, Blender, Krita, Godot** | `vkinterop` on the app's existing `VkDevice` / EGL + Wayland DMA-BUF | **C layer** — app owns presentation; pahoe/vkinterop handles buffer/image sharing |
 | **nanobind / pybind11** (`Eigen`, `xtensor`, `OpenCV C++`, `OpenVDB`/`NanoVDB`) | DLPack capsules (`dlpack.h`) | **Recipe** — expose tensors as DLPack in C++, import with `pahoe.from_dlpack`; or share external memory via `vkinterop` |
-| **Apache Arrow C++ / nanoarrow** | Arrow C Data/Stream ABI | **Recipe** — `pahoe.arrow.Column` implements `__arrow_c_array__` / `__arrow_c_schema__` and imports arbitrary Arrow protocol producers |
+| **Apache Arrow C++ / nanoarrow** | Arrow C Data/Stream ABI | **Runnable (native C11)** — zero-copy `ArrowSchema`/`ArrowArray` C SDK handoff in [`examples/c/arrow_c_data.c`](../c/arrow_c_data.c) (optional PyArrow import verified); Python `pahoe.arrow.Column` implements `__arrow_c_array__` / `__arrow_c_schema__` and imports arbitrary Arrow protocol producers |
 
 ---
 
@@ -163,6 +163,10 @@ adapter:
 - `pahoe.arrow.Column` exports `__arrow_c_schema__()` and `__arrow_c_array__()` for Arrow
   C++/nanoarrow/PyArrow or any other consumer; `Table.to_pyarrow()` / `to_polars()` / `to_pandas()`
   provide named multi-column conversion.
+- Native C/C++ consumers without Python: [`examples/c/arrow_c_data.c`](../c/arrow_c_data.c)
+  demonstrates zero-copy `ArrowSchema`/`ArrowArray` handoff into a C SDK Slang kernel (offset +
+  validity bitmap + metadata preservation), with the output importing zero-copy through
+  `pyarrow.Array._import_from_c` in `tests/test_c_sdk.py`.
 
 ```python
 import pahoe
@@ -320,7 +324,10 @@ ROS 2/`obs-vkinterop` recipes in [`m3_video_display.md`](m3_video_display.md) (s
 - **Apache Arrow C++ / nanoarrow** — consume pahoe columns through the Arrow C Data
   Interface: `Column.__arrow_c_array__()` yields `(schema_capsule, array_capsule)`; import
   external Arrow C arrays/streams with `Column.from_arrow(obj)`. Multi-column tables:
-  iterate `Table.columns` and export each column, or convert with `to_pyarrow()`. See
+  iterate `Table.columns` and export each column, or convert with `to_pyarrow()`. For pure
+  C/C++ consumers without Python, [`examples/c/arrow_c_data.c`](../c/arrow_c_data.c) shows
+  zero-copy `ArrowSchema`/`ArrowArray` handoff into the C SDK (nullable float32 column with
+  non-zero offset, validity bitmap, metadata preservation, and Arrow release callbacks). See
   [`docs/standards/arrow-c-data.md`](../../docs/standards/arrow-c-data.md) for lifetime,
   Kleene null, and `requested_schema` rules.
 

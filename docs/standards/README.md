@@ -72,7 +72,9 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   path is next. Runnable: [`examples/integrations/torch_slang_autograd_example.py`](../../examples/integrations/torch_slang_autograd_example.py).
 - **Public C/C++ SDK** — standalone CMake builds install `<pahoe/pahoe.h>`, the header-only
   C++20 RAII wrapper `<pahoe/pahoe.hpp>`, shared libraries, a CMake package (`pahoe::pahoe`,
-  `pahoe::pahoe_cpp`, `pahoe::pahoe_slang`), and a pkg-config file; see
+  `pahoe::pahoe_cpp`, `pahoe::pahoe_slang`), and a pkg-config file; native examples include
+  `examples/c/arrow_c_data.c` (pure-C zero-copy Arrow C Data Interface handoff verified with
+  PyArrow import) alongside [`examples/cpp/smoke.cpp`](../../examples/cpp/smoke.cpp); see
   [`csrc/README.md`](../../csrc/README.md), [`examples/c/README.md`](../../examples/c/README.md),
   and [`examples/cpp/README.md`](../../examples/cpp/README.md).
 - **Core 2D primitive — `pahoe.Image` (M0–M3 shipped, sibling to `pahoe.Array`; not an external conformance standard)** — `python/pahoe/image.py`, `python/pahoe/sampler.py`,
@@ -125,7 +127,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - [x] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment, scalar control-flow readbacks) and ship native GPU `complex64` `exp`/`exp2`/`log`/`log2`/`log10`/`log1p`/`expm1`/`sqrt`/trig/hyperbolic/inverse-trig/`pow` + `complex128` `neg`/`square`/`reciprocal` kernels (`docs/standards/array-api.md`).
 - [x] **DLPack:** Wire `vkinterop` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkinterop` `v0.3.0` commit `46c9333` with `SYNC_FD` and multi-plane DRM/DMA-BUF plane-layout support).
 - [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, 62 passed / 1 skipped).
-- [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`).
+- [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`); native zero-copy C SDK example [`examples/c/arrow_c_data.c`](../../examples/c/arrow_c_data.c) with optional PyArrow `_import_from_c` check in `tests/test_c_sdk.py`.
 - [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`).
 
 ### P1 — Verticals & Bridges
