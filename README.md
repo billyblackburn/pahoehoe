@@ -6,7 +6,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**GPU compute and external-memory bridge for the Linux Python stack** — Python control plane, bundled Slang/Vulkan compute, `numpy` as the only dependency.
+**GPU compute and external-memory bridge for the Linux Python stack** — Python control plane, bundled Slang/Vulkan compute, `numpy` as the contract and the only dependency.
 
 Runs on the stock Linux Vulkan stack (AMD RADV primary, plus Intel ANV, NVIDIA, and CPU Lavapipe) with provable conformance across Apache Arrow, DLPack, Array API, and NumPy ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
@@ -97,7 +97,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 **pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
 
 - **Linux + Vulkan, RADV primary.** Linux Mesa ships both **RADV** (AMD, primary reference target on SteamOS/Steam Deck and Linux desktops) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA drivers and CPU Lavapipe. Slang is bundled in-process, so no vendor compute toolkit or C/shader toolchain install is required.
-- **Python as thin orchestrator, `numpy` as the only contract.** Hot loops compile to Slang/SPIR-V; Python handles arrays, orchestration, glue, and existing libraries. `numpy` is the universal array/semantics contract on this stack; everything else is opt-in/lazy or reached through a standard protocol — no CUDA, ROCm, PyTorch, or JAX runtime in the core wheel.
+- **Python as thin orchestrator, `numpy` as the contract and the only dependency.** Hot loops compile to Slang/SPIR-V; Python handles arrays, orchestration, glue, and existing libraries. `numpy` is both the universal array/semantics contract on this stack (NEP-13/18, Array API) and the only dependency the core wheel requires; everything else is opt-in/lazy or reached through a standard protocol — no CUDA, ROCm, PyTorch, or JAX runtime.
 - **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 let existing array code and libraries target `pahoe.Array`; DLPack moves tensors to/from framework and GPU memory; Arrow C Data meets columnar engines at zero-copy boundaries; Linux DMA-BUF/DRM sync (`pahoe.Image`) meets FFmpeg, GStreamer, OBS, Wayland, and EGL. Without conformance it would be another GPU array silo; conformance tests make the claim falsifiable.
 - **Familiar syntax, explicit ownership, honest fallbacks.** Standard `np.*` / Array API calls dispatch to Slang kernels; one `pahoe.Device` per array; unported ops stage via NumPy, stay on the same device, and show up in `device.stats()`; `pahoe.show(kern)` reflects the actual ABI and SHA-256 SPIR-V cache.
 
