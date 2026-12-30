@@ -78,27 +78,27 @@ float3 pal(float t) {
     return lerp(c4, c5, x - 4.0f);
 }
 
+float sample_field(float2 uv) {
+    float2 sp = uv * float2(pc.gw, pc.gh) - 0.5f;
+    int2 i = int2(floor(sp));
+    float2 f = frac(sp);
+    int2 hi_max = int2(int(pc.gw) - 1, int(pc.gh) - 1);
+    int2 lo = clamp(i, int2(0, 0), hi_max);
+    int2 hi = clamp(i + 1, int2(0, 0), hi_max);
+    uint gw = pc.gw;
+    float v00 = field[uint(lo.y) * gw + uint(lo.x)];
+    float v10 = field[uint(lo.y) * gw + uint(hi.x)];
+    float v01 = field[uint(hi.y) * gw + uint(lo.x)];
+    float v11 = field[uint(hi.y) * gw + uint(hi.x)];
+    return lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void colorize(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= pc.width || tid.y >= pc.height) return;
     float2 uv = (float2(tid.x, tid.y) + 0.5f) / float2(pc.width, pc.height);
-    float2 sp = uv * float2(pc.gw, pc.gh) - 0.5f;
-    int ix = int(floor(sp.x));
-    int iy = int(floor(sp.y));
-    float fx = frac(sp.x);
-    float fy = frac(sp.y);
-    int x0 = clamp(ix, 0, int(pc.gw) - 1);
-    int x1 = clamp(ix + 1, 0, int(pc.gw) - 1);
-    int y0 = clamp(iy, 0, int(pc.gh) - 1);
-    int y1 = clamp(iy + 1, 0, int(pc.gh) - 1);
-    uint gw = pc.gw;
-    float v00 = field[uint(y0) * gw + uint(x0)];
-    float v10 = field[uint(y0) * gw + uint(x1)];
-    float v01 = field[uint(y1) * gw + uint(x0)];
-    float v11 = field[uint(y1) * gw + uint(x1)];
-    float v = lerp(lerp(v00, v10, fx), lerp(v01, v11, fx), fy);
-
+    float v = sample_field(uv);
     float t = saturate(pow(saturate(abs(v) * 0.9f), 0.72f));
     float3 col = pal(t);
     col += float3(0.05f, 0.12f, 0.20f) * saturate(abs(v) * 0.5f);
