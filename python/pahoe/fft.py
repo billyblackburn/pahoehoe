@@ -15,6 +15,7 @@ import builtins
 import collections
 import math
 import struct
+import types
 import weakref
 from typing import Any, List, Optional, Sequence, Tuple, Union
 
@@ -1279,7 +1280,7 @@ def scipy_backend(device: Optional[Device] = None) -> _ScipyFftBackend:
 
 
 # Wire array_api.fft lazily without circular imports
-_arr.array_api.fft = _arr.types.SimpleNamespace(
+_arr.array_api.fft = types.SimpleNamespace(
     fft=fft,
     ifft=ifft,
     fft2=fft2,
