@@ -10,6 +10,11 @@ Focused repo-level tests for the Python Array API 2025.12 namespace:
   reductions/scans, sorting/searching/set, indexing/shape, and linalg helpers.
 - [`test_scipy2_array_api.py`](test_scipy2_array_api.py) — SciPy 2.0 Array API direct-dispatch
   parity; skips unless SciPy >= 2.0 and NumPy >= 2.0 are installed.
+- [`test_hardening_regressions.py`](test_hardening_regressions.py) — deep-fuzz regression
+  coverage: complex64 huge-angle Payne-Hanek reduction (`exp`/`cosh`/`sinh`/`tanh`), complex
+  `round` and cumulative sums/products, float32 scalar/broadcast division accuracy, >4D
+  `where`/batched 5D `solve`, `expand_dims` `IndexError`, complex `unique_all`, and empty
+  host-int boolean-mask setitem.
 
 ## Run
 

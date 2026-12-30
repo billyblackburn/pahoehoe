@@ -87,13 +87,86 @@ float c_atan2(float y, float x) {
     return atan2(y, x);
 }
 
+// 2/pi in 256-bit fixed point (MSB word first), enough for exact float32 Payne-Hanek reduction.
+uint c_ph_lsb_word(uint k) {
+    // k = 0 -> least-significant 32 bits, k = 7 -> most-significant.
+    if (k == 0u) return 0xDEBBC561u;
+    if (k == 1u) return 0xFE5163ABu;
+    if (k == 2u) return 0x3C439041u;
+    if (k == 3u) return 0xDB629599u;
+    if (k == 4u) return 0xF534DDC0u;
+    if (k == 5u) return 0xFC2757D1u;
+    if (k == 6u) return 0x4E441529u;
+    if (k == 7u) return 0xA2F9836Eu;
+    return 0u;
+}
+
+// Payne-Hanek reduction of a positive finite normal float32 x (caller uses |x| > 1e4).
+// Avoids float64/uint64 so complex64 kernels stay runnable on devices without shaderFloat64/Int64.
+float2 c_sincos_payne_hanek(float ax) {
+    uint u = asuint(ax);
+    uint m = (u & 0x007FFFFFu) | 0x00800000u;
+    int e = int((u >> 23u) & 0xFFu) - 150;
+    uint o = uint(207 - e);
+    uint k = o >> 5u;
+    uint bs = o & 31u;
+    uint w0 = c_ph_lsb_word(k);
+    uint w1 = c_ph_lsb_word(k + 1u);
+    uint w2 = c_ph_lsb_word(k + 2u);
+    uint T_lo;
+    uint T_hi;
+    if (bs == 0u) {
+        T_lo = w0;
+        T_hi = w1;
+    } else {
+        uint inv = 32u - bs;
+        T_lo = (w0 >> bs) | (w1 << inv);
+        T_hi = (w1 >> bs) | (w2 << inv);
+    }
+    // Bits 23..54 of m * T give quadrant mod 4 + 26 fractional bits.
+    uint m0 = m & 0xFFFFu;
+    uint m1 = m >> 16u;
+    uint t0 = T_lo & 0xFFFFu;
+    uint t1 = T_lo >> 16u;
+    uint p00 = m0 * t0;
+    uint p01 = m0 * t1;
+    uint p10 = m1 * t0;
+    uint p11 = m1 * t1;
+    uint mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
+    uint lo = (p00 & 0xFFFFu) | (mid << 16u);
+    uint hi = p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u);
+    uint hi_sum = hi + m * T_hi;
+    uint S = (lo >> 23u) | (hi_sum << 9u);
+    uint q = (S >> 26u) & 3u;
+    int fi = int(S & 0x03FFFFFFu);
+    if (fi >= 0x02000000) {
+        fi -= 0x04000000;
+        q = (q + 1u) & 3u;
+    }
+    // r = fi / 2^26 * (pi/2), |r| <= pi/4.
+    float r = float(fi) * 2.3406689919625023e-08f;
+    float r2 = r * r;
+    float sv = r * (1.0f + r2 * (-1.66666671586e-1f + r2 * (8.33333376795e-3f + r2 * (-1.98412698413e-4f + r2 * 2.75573192240e-6f))));
+    float cv = 1.0f + r2 * (-0.5f + r2 * (4.16666679084e-2f + r2 * (-1.38888892252e-3f + r2 * (2.48015876423e-5f + r2 * (-2.75573142975e-7f)))));
+    if (q == 0u) return float2(sv, cv);
+    if (q == 1u) return float2(cv, -sv);
+    if (q == 2u) return float2(-sv, -cv);
+    return float2(-cv, sv);
+}
+
 // Accurate float32 sin/cos pair via Cody-Waite reduction + minimax polynomials.
 // Driver sin/cos approximations (~3e-5 abs error on Intel ANV 25.2.8) get amplified
-// by cancellation in complex tan/tanh near poles; fall back to hardware for huge args.
+// by cancellation in complex tan/tanh near poles; large args use Payne-Hanek.
 float2 c_sincos(float x) {
     if (x == 0.0f) return float2(x, 1.0f);
-    if (isnan(x) || isinf(x) || abs(x) > 1.0e4f) {
-        return float2(sin(x), cos(x));
+    if (isnan(x) || isinf(x)) {
+        float qnan = asfloat(0x7FC00000u);
+        return float2(qnan, qnan);
+    }
+    if (abs(x) > 1.0e4f) {
+        float2 sc = c_sincos_payne_hanek(abs(x));
+        if (x < 0.0f) sc.x = -sc.x;
+        return sc;
     }
     float q = round(x * (2.0f / C_PI));
     const float PIO2_HI = 1.57079625129699707031f;
@@ -176,13 +249,15 @@ void c64_exp(uint3 tid : SV_DispatchThreadID) {
             if (isinf(y) || isnan(y)) {
                 store_c64(i, float2(0.0f, 0.0f));
             } else {
-                store_c64(i, float2(c_copysign(0.0f, cos(y)), c_copysign(0.0f, sin(y))));
+                float2 sc = c_sincos(y);
+                store_c64(i, float2(c_copysign(0.0f, sc.y), c_copysign(0.0f, sc.x)));
             }
         } else {
             if (isinf(y) || isnan(y)) {
                 store_c64(i, float2(pinf, qnan));
             } else {
-                store_c64(i, float2(c_copysign(pinf, cos(y)), c_copysign(pinf, sin(y))));
+                float2 sc = c_sincos(y);
+                store_c64(i, float2(c_copysign(pinf, sc.y), c_copysign(pinf, sc.x)));
             }
         }
         return;
@@ -192,7 +267,8 @@ void c64_exp(uint3 tid : SV_DispatchThreadID) {
         return;
     }
     float e = exp(x);
-    store_c64(i, float2(e * cos(y), e * sin(y)));
+    float2 sc = c_sincos(y);
+    store_c64(i, float2(e * sc.y, e * sc.x));
 }
 
 float2 c64_exp_val(float2 v) {
@@ -206,16 +282,19 @@ float2 c64_exp_val(float2 v) {
     if (isinf(x)) {
         if (x < 0.0f) {
             if (isinf(y) || isnan(y)) return float2(0.0f, 0.0f);
-            return float2(c_copysign(0.0f, cos(y)), c_copysign(0.0f, sin(y)));
+            float2 sc = c_sincos(y);
+            return float2(c_copysign(0.0f, sc.y), c_copysign(0.0f, sc.x));
         }
         if (isinf(y) || isnan(y)) return float2(pinf, qnan);
-        return float2(c_copysign(pinf, cos(y)), c_copysign(pinf, sin(y)));
+        float2 sc = c_sincos(y);
+        return float2(c_copysign(pinf, sc.y), c_copysign(pinf, sc.x));
     }
     if (isnan(x) || isinf(y) || isnan(y)) {
         return float2(qnan, qnan);
     }
     float e = exp(x);
-    return float2(e * cos(y), e * sin(y));
+    float2 sc = c_sincos(y);
+    return float2(e * sc.y, e * sc.x);
 }
 
 float2 c64_log_val(float2 v) {
@@ -386,6 +465,12 @@ float2 c64_cosh_val(float2 v) {
     return float2(cosh(x) * sc.y, sinh(x) * sc.x);
 }
 
+float c_sin2_signed(float2 sc) {
+    // sin(2y) = 2 sin(y) cos(y); preserve IEEE signed zero when either factor is zero.
+    float s2 = 2.0f * sc.x * sc.y;
+    return (s2 == 0.0f) ? asfloat((asuint(sc.x) ^ asuint(sc.y)) & 0x80000000u) : s2;
+}
+
 float2 c64_tanh_val(float2 v) {
     float x = v.x;
     float y = v.y;
@@ -396,7 +481,8 @@ float2 c64_tanh_val(float2 v) {
     }
     if (isinf(x)) {
         if (isinf(y) || isnan(y)) return float2(c_copysign(1.0f, x), c_copysign(0.0f, 1.0f));
-        return float2(c_copysign(1.0f, x), c_copysign(0.0f, sin(2.0f * y)));
+        float2 sc = c_sincos(y);
+        return float2(c_copysign(1.0f, x), c_copysign(0.0f, c_sin2_signed(sc)));
     }
     if (isinf(y) || isnan(y)) {
         if (x == 0.0f) return float2(x, qnan);
@@ -408,13 +494,16 @@ float2 c64_tanh_val(float2 v) {
     float ax = abs(x);
     if (ax >= 10.0f) {
         float e = exp(-2.0f * ax);
-        return float2(c_copysign(1.0f, x), 2.0f * e * c_sincos(2.0f * y).x);
+        float2 sy = c_sincos(y);
+        return float2(c_copysign(1.0f, x), 2.0f * e * c_sin2_signed(sy));
     }
-    float t2 = 2.0f * y;
-    float2 sc = c_sincos(t2);
-    float d = cosh(2.0f * x) + sc.y;
+    // sin(2y)/cos(2y) via double-angle so huge finite y cannot overflow 2*y.
+    float2 sy = c_sincos(y);
+    float s2 = c_sin2_signed(sy);
+    float c2 = sy.y * sy.y - sy.x * sy.x;
+    float d = cosh(2.0f * x) + c2;
     float sx2 = (x == 0.0f) ? x : sinh(2.0f * x);
-    return float2(sx2 / d, sc.x / d);
+    return float2(sx2 / d, s2 / d);
 }
 
 float c64_log1p_real(float x) {

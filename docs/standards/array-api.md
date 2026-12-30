@@ -4,7 +4,7 @@
 [`data-apis/array-api-tests`](https://github.com/data-apis/array-api-tests) suite for the
 Python Array API 2025.12 standard:
 
-- **Full suite:** `1496 passed, 0 failed, 5 skipped` at `max-examples=2` and `max-examples=10`.
+- **Full suite:** `1496 passed, 0 failed, 5 skipped` at `max-examples=2` and `max-examples=10`; also `1496 passed, 5 skipped` at `--max-examples=25` and `--max-examples=50` on Steam Deck RADV and `--max-examples=2` with VVL on Mesa Lavapipe after the 2026-12-30 deep-fuzz hardening pass (see "Deep-fuzz hardening" below).
 - **Target version:** `2025.12` (matches `pahoe.array_api.__array_api_version__`).
 - **Namespace:** `xp = x.__array_namespace__("2025.12")` (module-like, hashable, stable `__name__`).
   Older API version strings (`2022.12`–`2024.12`) are still accepted for callers, while the
@@ -105,9 +105,14 @@ moves data across devices.
     handling) and `complex128` (`neg`, `abs`, `square`, `reciprocal`, `conj`, `real`, `imag`,
     `+`, `-`, `*`, `/`, `matmul`).
   - **Host-staged:** `complex64`/`complex128` `prod` (elementwise complex reductions with
-    `axis=()` remain a casted copy), `complex128` transcendentals and `pow` (since SPIR-V
-    `GLSL.std.450` lacks `float64` transcendentals) stay on NumPy's IEEE/C99 complex paths;
-    `complex64` `pow` with `>4D` broadcast shapes stages through the same host fallback.
+    `axis=()` remain a casted copy), complex `round` (component-wise half-even), complex
+    `cumulative_sum`/`cumulative_prod`, and complex `unique*` (distinct-NaN host fallback);
+    `complex128` transcendentals and `pow` (since SPIR-V `GLSL.std.450` lacks `float64`
+    transcendentals) stay on NumPy's IEEE/C99 complex paths; `complex64` `pow` with `>4D`
+    broadcast shapes stages through the same host fallback.
+  - **Huge-argument complex64 trig:** `exp`/`exp2`/`sinh`/`cosh`/`tanh`/`sin`/`cos`/`tan`
+    use a float32-only Payne–Hanek `c_sincos` range reduction for `|imag| > 1e4` (256-bit
+    `2/π` table, 32-bit integer math; no `shaderFloat64`/`shaderInt64` requirement).
 - **`>4D` broadcast/shape ops and advanced indexing:**
   - **GPU-native (zero host downloads):** 4D basic slice `__setitem__` across 32/64/128-bit
     dtypes (`float32`, `int32`, `uint32`, `bool_`, `float64`, `complex64`, `int64`, `uint64`,
@@ -131,6 +136,24 @@ moves data across devices.
 - **Explicit host boundaries:** `Array.to_numpy()`, `__array__()`, scalar conversions
   (`__bool__`/`__int__`/`__float__`/`__complex__`/`__index__`), cross-device `to_device()`, and
   `_ScipyFftBackend.__ua_function__()` return host data when requested by the protocol.
+
+## Deep-fuzz hardening (2026-12-30)
+
+Deeper official-suite runs at `--max-examples=25` surfaced and fixed:
+- complex64 huge-imaginary `exp`/`cosh`/`sinh`/`tanh` accuracy via float32-only Payne–Hanek
+  range reduction in `shaders/array/complex_ops.slang` (plus double-angle `tanh` to avoid
+  `2*y` overflow);
+- float32 scalar/broadcast `divide`, `floor_divide`, `remainder`, and `fmod` accuracy via
+  `f_div_ieee`/`f_floor_div` helpers in `shaders/array/binary.slang` and `typed_binary.slang`;
+- complex `round`, `cumulative_sum`/`cumulative_prod`, and `unique*` host fallbacks;
+- >4D `where` broadcasts and 5D batched `linalg.solve`;
+- `expand_dims` out-of-range `IndexError` and empty host-int boolean-mask `__setitem__` no-op.
+
+Regression coverage lives in
+[`tests/conformance/array_api/test_hardening_regressions.py`](../../tests/conformance/array_api/test_hardening_regressions.py)
+(9 tests). Verification after fixes: RADV official suite **1496 passed, 5 skipped** at
+`--max-examples=25` and `--max-examples=50`; Lavapipe + VVL official suite **1496 passed, 5 skipped** at
+`--max-examples=2`; targeted 9-module RADV run **961 passed, 5 skipped** at `--max-examples=25`.
 
 ## Remaining work
 

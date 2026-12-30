@@ -56,15 +56,73 @@ float f_logaddexp(float a, float b) {
     return hi + ((u == 1.0f) ? e : log(u) * (e / (u - 1.0f)));
 }
 
+float f_signed_zero_f32(float x) {
+    return asfloat(asuint(x) & 0x80000000u);
+}
+
+float f_div_ieee(float a, float b) {
+    float q = a / b;
+    float r = fma(-q, b, a);
+    return fma(r, 1.0f / b, q);
+}
+
+float f_floor_div(float a, float b) {
+    if (isnan(a) || isnan(b) || (isinf(a) && isinf(b)) || (a == 0.0f && b == 0.0f)) {
+        return asfloat(0x7FC00000u);
+    }
+    bool neg = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+    if (isinf(b)) return asfloat(neg ? 0x80000000u : 0x00000000u);
+    if (isinf(a) || b == 0.0f) return asfloat((neg ? 0x80000000u : 0x00000000u) | 0x7F800000u);
+    if (a == 0.0f) return asfloat(neg ? 0x80000000u : 0x00000000u);
+    if (abs(a) < abs(b)) {
+        return neg ? -1.0f : 0.0f;
+    }
+    float q = floor(f_div_ieee(a, b));
+    float r = fma(-q, b, a);
+    bool dec = (b > 0.0f) ? (r < 0.0f) : (r > 0.0f);
+    bool inc = (b > 0.0f) ? (r >= b) : (r <= b);
+    float q2 = q + (dec ? -1.0f : 0.0f) + (inc ? 1.0f : 0.0f);
+    if (q2 == 0.0f) return asfloat(neg ? 0x80000000u : 0x00000000u);
+    return q2;
+}
+
 float f_remainder(float a, float b) {
     if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
-    float r = fmod(a, b);
-    if (r != 0.0f && ((r < 0.0f) != (b < 0.0f))) r += b;
-    return r;
+    if (isinf(b)) {
+        if (a == 0.0f) return f_signed_zero_f32(b);
+        bool opposite = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+        return opposite ? b : a;
+    }
+    if (a == 0.0f) return f_signed_zero_f32(b);
+    if (abs(a) < abs(b)) {
+        bool opposite = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+        return opposite ? (a + b) : a;
+    }
+    float q = floor(f_div_ieee(a, b));
+    float r = fma(-q, b, a);
+    bool dec = (b > 0.0f) ? (r < 0.0f) : (r > 0.0f);
+    bool inc = (b > 0.0f) ? (r >= b) : (r <= b);
+    float q2 = q + (dec ? -1.0f : 0.0f) + (inc ? 1.0f : 0.0f);
+    float r2 = fma(-q2, b, a);
+    if (r2 == 0.0f) return f_signed_zero_f32(b);
+    return r2;
 }
 
 float f_fmod(float a, float b) {
-    return (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) ? asfloat(0x7FC00000u) : fmod(a, b);
+    if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
+    if (isinf(b) || a == 0.0f) return a;
+    if (abs(a) < abs(b)) return a;
+    float q = trunc(f_div_ieee(a, b));
+    float r = fma(-q, b, a);
+    bool neg = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
+    bool a_neg = (asuint(a) & 0x80000000u) != 0u;
+    bool r_wrong = a_neg ? (r > 0.0f) : (r < 0.0f);
+    bool too_big = abs(r) >= abs(b);
+    float qsign = neg ? -1.0f : 1.0f;
+    float q2 = q + (r_wrong ? -qsign : 0.0f) + (too_big ? qsign : 0.0f);
+    float r2 = fma(-q2, b, a);
+    if (r2 == 0.0f) return f_signed_zero_f32(a);
+    return r2;
 }
 
 float f_nextafter(float x, float y) {
@@ -225,11 +283,11 @@ void typed_binary(uint3 tid : SV_DispatchThreadID) {
         if (pc.op == 0u) r = a + b;
         else if (pc.op == 1u) r = a - b;
         else if (pc.op == 2u) r = a * b;
-        else if (pc.op == 3u) r = a / b;
+        else if (pc.op == 3u) r = f_div_ieee(a, b);
         else if (pc.op == 4u) r = f_pow(a, b);
         else if (pc.op == 5u) r = (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b);
         else if (pc.op == 6u) r = (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b);
-        else if (pc.op == 13u) r = floor(a / b);
+        else if (pc.op == 13u) r = f_floor_div(a, b);
         else if (pc.op == 14u) r = f_remainder(a, b);
         else if (pc.op == 15u) r = f_fmod(a, b);
         else if (pc.op == 16u) r = atan2(a, b);

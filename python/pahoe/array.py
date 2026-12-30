@@ -2074,6 +2074,22 @@ def rint(x: Array) -> Array:
 def round(x: Array, decimals: int = 0) -> Array:
     x = _as_gpu(x)
     dec = int(decimals)
+    if _is_complex_dtype(x.dtype):
+        re = real(x)
+        im = imag(x)
+        if dec != 0:
+            scale = 10.0 ** dec
+            re = rint(re * scale) / scale
+            im = rint(im * scale) / scale
+        else:
+            re = rint(re)
+            im = rint(im)
+        if x.dtype == complex64:
+            out_buf = _alloc_out(x.device, x.shape, complex64)
+            if x.size > 0:
+                _c64_dispatch(x.device, "c64_from_parts", re.buffer, im.buffer, out_buf, x.size)
+            return Array(out_buf, x.shape, dtype=complex64)
+        return asarray(np.asarray(re.to_numpy() + 1j * im.to_numpy(), dtype=complex128), dtype=complex128, device=x.device)
     if dec == 0 or _is_integer_dtype(x.dtype):
         return rint(x)
     scale = 10.0 ** dec
@@ -2753,7 +2769,7 @@ def expand_dims(x: Array, axis: AxisArg) -> Array:
         if ax < 0:
             ax += x.ndim + 1
         if ax < 0 or ax > x.ndim:
-            raise ValueError(f"axis {axis} is out of bounds for array of dimension {x.ndim + 1}")
+            raise IndexError(f"axis {axis} is out of bounds for array of dimension {x.ndim + 1}")
         return x.reshape(x.shape[:ax] + (1,) + x.shape[ax:])
     assert axis is not None
     out_ndim = x.ndim + len(axis)
@@ -4004,6 +4020,13 @@ def where(condition, x, y) -> Array:
 
     out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
     n = _prod(out_shape)
+    if len(out_shape) > 4:
+        res = np.where(
+            c_arr.to_numpy().astype(np.bool_, copy=False),
+            x_arr.to_numpy(),
+            y_arr.to_numpy(),
+        )
+        return _array_from_numpy(np.asarray(res, dtype=result_dtype), result_dtype, dev)
     if _is_host_int_dtype(result_dtype) or _is_host_int_dtype(c_arr.dtype):
         if (
             len(out_shape) <= 4
@@ -4758,6 +4781,8 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         key_np = _to_numpy_index_key(key)
         val_np = value.to_numpy() if isinstance(value, Array) else value
         arr_np[key_np] = val_np
+        if arr_np.size == 0:
+            return
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
         x.buffer.upload(uploaded)
         return
@@ -4766,6 +4791,8 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         arr_np = x.to_numpy().copy()
         val_np = value.to_numpy() if isinstance(value, Array) else value
         arr_np[_to_numpy_index_key(key)] = val_np
+        if arr_np.size == 0:
+            return
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
         x.buffer.upload(uploaded)
         return
@@ -4990,6 +5017,8 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         arr_np = x.to_numpy()
         val_np = value.to_numpy() if isinstance(value, Array) else value
         arr_np[key] = val_np
+        if arr_np.size == 0:
+            return
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
         x.buffer.upload(uploaded)
         return
@@ -5679,7 +5708,7 @@ def cumsum(
     requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
     if requested_dtype is not None and requested_dtype != x.dtype:
         x = _cast(x, requested_dtype)
-    if _is_host_int_dtype(x.dtype) or (requested_dtype is not None and _is_host_int_dtype(requested_dtype)):
+    if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype) or (requested_dtype is not None and (_is_host_int_dtype(requested_dtype) or _is_complex_dtype(requested_dtype))):
         return _host_cumulative_np(x, "add", axis, requested_dtype, include_initial)
     if requested_dtype is not None:
         out_dt = requested_dtype
@@ -5703,7 +5732,7 @@ def cumprod(
     requested_dtype = _normalize_dtype(dtype) if dtype is not None else None
     if requested_dtype is not None and requested_dtype != x.dtype:
         x = _cast(x, requested_dtype)
-    if _is_host_int_dtype(x.dtype) or (requested_dtype is not None and _is_host_int_dtype(requested_dtype)):
+    if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype) or (requested_dtype is not None and (_is_host_int_dtype(requested_dtype) or _is_complex_dtype(requested_dtype))):
         return _host_cumulative_np(x, "mul", axis, requested_dtype, include_initial)
     if requested_dtype is not None:
         out_dt = requested_dtype
@@ -6698,6 +6727,44 @@ def _unique_core(
     x: Array, *, want_counts: builtins.bool, want_indices: builtins.bool, want_inverse: builtins.bool
 ) -> Tuple[Array, Optional[Array], Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        arr = x.to_numpy()
+        res = np.unique(
+            arr,
+            return_index=want_indices,
+            return_inverse=want_inverse,
+            return_counts=want_counts,
+            equal_nan=False,
+        )
+        if not (want_indices or want_inverse or want_counts):
+            return _array_from_numpy(res, x.dtype, x.device), None, None, None
+        pos = 1
+        idx_np = inv_np = cnt_np = None
+        if want_indices:
+            idx_np = res[pos]
+            pos += 1
+        if want_inverse:
+            inv_np = res[pos]
+            pos += 1
+        if want_counts:
+            cnt_np = res[pos]
+        values = _array_from_numpy(res[0], x.dtype, x.device)
+        counts = (
+            _array_from_numpy(np.asarray(cnt_np, dtype=int32), int32, x.device)
+            if want_counts
+            else None
+        )
+        indices = (
+            _array_from_numpy(np.asarray(idx_np, dtype=int32), int32, x.device)
+            if want_indices
+            else None
+        )
+        inverse = (
+            _array_from_numpy(np.asarray(inv_np, dtype=int32).reshape(x.shape), int32, x.device)
+            if want_inverse
+            else None
+        )
+        return values, counts, indices, inverse
     if _is_host_int_dtype(x.dtype):
         arr = x.to_numpy()
         res = np.unique(
@@ -6842,6 +6909,44 @@ def _unique_axis_core(
     dev = x.device
     ax = _normalize_axis(int(axis), x.ndim)
     if _is_host_int_dtype(x.dtype):
+        arr = x.to_numpy()
+        res = np.unique(
+            arr,
+            axis=ax,
+            return_index=want_indices,
+            return_inverse=want_inverse,
+            return_counts=want_counts,
+        )
+        if not (want_indices or want_inverse or want_counts):
+            return _array_from_numpy(res, x.dtype, dev), None, None, None
+        pos = 1
+        idx_np = inv_np = cnt_np = None
+        if want_indices:
+            idx_np = res[pos]
+            pos += 1
+        if want_inverse:
+            inv_np = res[pos]
+            pos += 1
+        if want_counts:
+            cnt_np = res[pos]
+        values = _array_from_numpy(res[0], x.dtype, dev)
+        counts = (
+            _array_from_numpy(np.asarray(cnt_np, dtype=int32), int32, dev)
+            if want_counts
+            else None
+        )
+        indices = (
+            _array_from_numpy(np.asarray(idx_np, dtype=int32), int32, dev)
+            if want_indices
+            else None
+        )
+        inverse = (
+            _array_from_numpy(np.asarray(inv_np, dtype=int32), int32, dev)
+            if want_inverse
+            else None
+        )
+        return values, counts, indices, inverse
+    if _is_complex_dtype(x.dtype):
         arr = x.to_numpy()
         res = np.unique(
             arr,

@@ -162,7 +162,7 @@ interface IBinaryOp {
 struct Add : IBinaryOp { static float apply(float a, float b) { return a + b; } }
 struct Sub : IBinaryOp { static float apply(float a, float b) { return a - b; } }
 struct Mul : IBinaryOp { static float apply(float a, float b) { return a * b; } }
-struct Div : IBinaryOp { static float apply(float a, float b) { return a / b; } }
+struct Div : IBinaryOp { static float apply(float a, float b) { return f_div_ieee(a, b); } }
 struct Pow : IBinaryOp { static float apply(float a, float b) { return f_pow(a, b); } }
 struct Max : IBinaryOp { static float apply(float a, float b) { return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b); } }
 struct Min : IBinaryOp { static float apply(float a, float b) { return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b); } }
