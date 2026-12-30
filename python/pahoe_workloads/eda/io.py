@@ -1,4 +1,4 @@
-"""Engine-agnostic table ingestion for pahoe.eda via Arrow.
+"""Engine-agnostic table ingestion for pahoe_workloads.eda via Arrow.
 
 Accepts Polars DataFrame/LazyFrame, PyArrow Table/RecordBatch, DuckDB Relation,
 or a mapping of column names to `pahoe.arrow.Column` / Arrow arrays / NumPy arrays.
@@ -10,10 +10,9 @@ from collections.abc import Mapping
 from typing import Any, List, Optional, Tuple
 
 import numpy as np
-
-from ..arrow import Column
-from ..arrow.schema import ArrowField
-from ..runtime import Device
+from pahoe.arrow import Column
+from pahoe.arrow.schema import ArrowField
+from pahoe.runtime import Device
 
 
 def ingest_table(data: Any, *, device: Optional[Device] = None) -> Tuple[List[Tuple[str, Column]], str]:

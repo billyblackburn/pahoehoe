@@ -37,5 +37,5 @@ them where useful:
 |---|---|
 | Photonics FDTD / inverse design | FDTDX, BeamZ, TorchFDTD, Meep, Ceviche, Tidy3D |
 | Transformer training / LLM inference | PyTorch + Transformers/PEFT, ExecuTorch (`.pte` + Vulkan delegate), llama.cpp; Hierarchos-Native |
-| Dataframe EDA | Polars + Parquet, DuckDB (or cuDF/hipDF for CUDA/ROCm-native GPU engines; `pahoe.eda` is reference-only) |
+| Dataframe EDA | Polars + Parquet, DuckDB (or cuDF/hipDF for CUDA/ROCm-native GPU engines; `pahoe_workloads.eda` is reference-only (repo-only, not shipped)) |
 | Custom shader authoring | Slang / SlangPy and native graphics/compute toolchains |

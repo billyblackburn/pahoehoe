@@ -9,11 +9,12 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from typing import Any, Dict, List, Optional, Sequence
 
-from ..array import default_device
-from ..arrow import Column
+from pahoe.array import default_device
+from pahoe.arrow import Column
+from pahoe.runtime import Device
+
 from ..eda.io import ingest_table
 from ..eda.models import _sanitize_json
-from ..runtime import Device
 from .base import _VALID_OUTPUT_TYPES, FitReceipt, NotFittedError, Transformer, _format_output_table
 from .transforms import TRANSFORMER_REGISTRY
 

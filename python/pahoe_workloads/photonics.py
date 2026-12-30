@@ -13,10 +13,9 @@ import struct
 from typing import Any, Optional, Tuple
 
 import numpy as np
-
-from .array import Array, asarray, default_device
-from .array import copy as _array_copy
-from .runtime import Buffer, Device
+from pahoe.array import Array, asarray, default_device
+from pahoe.array import copy as _array_copy
+from pahoe.runtime import Buffer, Device
 
 __all__ = ["PhotonicFDTD", "photonic_fdtd"]
 
@@ -329,7 +328,7 @@ def photonic_fdtd(
     Example
     -------
     ```python
-    sim = pahoe.photonic_fdtd((40, 40), device=dev)
+    sim = pahoe_workloads.photonics.photonic_fdtd((40, 40), device=dev)
     power, grad_design = sim.power_and_grad_design(x, eps_base, (slice(10, 30), slice(14, 26)), pmask)
     ```
     """

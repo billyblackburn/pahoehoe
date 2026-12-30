@@ -1,4 +1,4 @@
-"""Tests for zero-dependency GPU scikit-learn estimators (pahoe.sklearn)."""
+"""Tests for repo-only zero-dependency GPU estimators (pahoe_workloads.sklearn)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pahoe
 import pytest
-from pahoe import sklearn as psk
+from pahoe_workloads import sklearn as psk
 
 
 def _has_f64(device) -> bool:
@@ -47,9 +47,9 @@ def test_lazy_import_and_zero_deps():
     code = (
         "import sys, pahoe; "
         "assert 'sklearn' not in sys.modules; "
-        "assert 'pahoe.sklearn' not in sys.modules; "
+        "assert 'pahoe_workloads.sklearn' not in sys.modules; "
         "assert 'scipy' not in sys.modules; "
-        "import pahoe.sklearn as s; "
+        "import pahoe_workloads.sklearn as s; "
         "assert 'sklearn' not in sys.modules; "
         "assert 'scipy' not in sys.modules; "
         "print('ok')"

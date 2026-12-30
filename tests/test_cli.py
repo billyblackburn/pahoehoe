@@ -1,4 +1,4 @@
-"""Tests for the zero-dependency Agent CLI: pahoe profile, pahoe compare, pahoe run."""
+"""Tests for the zero-dependency core CLI: pahoe run, doctor, cache-clear."""
 
 from __future__ import annotations
 
@@ -67,41 +67,3 @@ def test_cli_run_describe_and_dispatch_npy_roundtrip(tmp_path, capsys):
     # 3. Unknown --param fails loudly
     with pytest.raises(ValueError, match="Unknown --param"):
         cli_main(["run", str(shader_p), "--param", "typo=1.0"])
-
-
-def test_cli_profile_and_compare_json_with_drift_exit_code(tmp_path, capsys):
-    """pahoe profile and pahoe compare emit strict JSON and exit 2 on --fail-on-drift."""
-    base_csv = tmp_path / "base.csv"
-    cur_csv = tmp_path / "cur.csv"
-
-    rng = np.random.default_rng(7)
-    base_x = rng.normal(10.0, 1.0, size=200)
-    cur_x = rng.normal(25.0, 1.0, size=200)  # strong distribution shift
-
-    base_csv.write_text(
-        "score,flag\n" + "\n".join(f"{v:.4f},{i % 2}" for i, v in enumerate(base_x)) + "\n",
-        encoding="utf-8",
-    )
-    cur_csv.write_text(
-        "score,flag\n" + "\n".join(f"{v:.4f},{i % 2}" for i, v in enumerate(cur_x)) + "\n",
-        encoding="utf-8",
-    )
-
-    rc = cli_main(["profile", str(base_csv), "--json"])
-    assert rc == 0
-    prof = json.loads(capsys.readouterr().out)
-    assert prof["receipt"]["row_count"] == 200
-    assert "score" in prof["columns"]
-    assert abs(prof["columns"]["score"]["mean"] - float(base_x.mean())) < 1e-2
-
-    # Self-comparison -> no drift (exit 0 even with --fail-on-drift)
-    rc_same = cli_main(["compare", str(base_csv), str(base_csv), "--fail-on-drift", "--json"])
-    assert rc_same == 0
-    same_rep = json.loads(capsys.readouterr().out)
-    assert same_rep["passed"] is True
-
-    # Shifted comparison -> drift detected (exit 2 with --fail-on-drift)
-    rc_drift = cli_main(["compare", str(base_csv), str(cur_csv), "--fail-on-drift", "--json"])
-    assert rc_drift == 2
-    drift_rep = json.loads(capsys.readouterr().out)
-    assert drift_rep["passed"] is False

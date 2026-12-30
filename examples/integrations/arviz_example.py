@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 import pahoe
-from pahoe import mcmc
+from pahoe_workloads import mcmc
 
 # Check the optional dependency before touching a GPU so failures are actionable.
 try:

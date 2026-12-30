@@ -1,4 +1,4 @@
-"""Structured dataset drift and schema diff comparison (`pahoe.eda.compare`)."""
+"""Structured dataset drift and schema diff comparison (`pahoe_workloads.eda.compare`)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import builtins
 import math
 from typing import Any, Dict, List, Optional
 
-from ..runtime import Device
+from pahoe.runtime import Device
+
 from .models import ColumnProfile, DatasetProfile, DriftAlert, DriftReport
 from .profiler import profile
 

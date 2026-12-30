@@ -5,12 +5,11 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import numpy as np
-
-from ..array import default_device
-from ..arrow import Column
-from ..arrow.ops import _combine_validity
-from ..arrow.schema import ArrowField, float64
-from ..runtime import Device, compile_kernel
+from pahoe.array import default_device
+from pahoe.arrow import Column
+from pahoe.arrow.ops import _combine_validity
+from pahoe.arrow.schema import ArrowField, float64
+from pahoe.runtime import Device, compile_kernel
 
 __all__ = ["capacity_factor"]
 

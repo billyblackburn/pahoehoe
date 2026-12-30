@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pahoe
+from pahoe_workloads import safetensors as pahoe_safetensors
 
 
 def main() -> None:
@@ -30,16 +31,16 @@ def main() -> None:
             # save_safetensors writes tensor headers + payload bytes; arbitrary string
             # metadata is stored under "__metadata__" ("format": "pt" is HF's marker
             # convention, not a PyTorch dependency). TemporaryDirectory cleans up on exit.
-            path = pahoe.save_safetensors(
+            path = pahoe_safetensors.save_safetensors(
                 weights, Path(td) / "model.safetensors", metadata={"format": "pt"}
             )
 
             # Header-only read: parses the JSON header without loading tensor payloads.
-            meta = pahoe.read_safetensors_metadata(path)
+            meta = pahoe_safetensors.read_safetensors_metadata(path)
             assert meta["__metadata__"] == {"format": "pt"}
 
             # Load payloads directly into new Vulkan Arrays and compare against the source.
-            loaded = pahoe.load_safetensors(path, device=dev)
+            loaded = pahoe_safetensors.load_safetensors(path, device=dev)
             np.testing.assert_array_equal(
                 loaded["embed.weight"].to_numpy(), weights["embed.weight"].to_numpy()
             )

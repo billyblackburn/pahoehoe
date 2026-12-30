@@ -3,7 +3,7 @@
 Stepping in for: common scikit-learn preprocessing steps — mean imputation with a missing
 indicator (``SimpleImputer(strategy="mean", add_indicator=True)``), standardization
 (``StandardScaler``), and top-k category encoding (an ``OneHotEncoder``-style transform) —
-composed in a ``Pipeline``-like object. scikit-learn itself is never imported: ``pahoe.features``
+composed in a ``Pipeline``-like object. scikit-learn itself is never imported: ``pahoe_workloads.features``
 implements fit/transform/get_params/set_params over Arrow columns and returns Polars, PyArrow,
 pandas, or NumPy via ``as_type``. The fitted pipeline can be serialized with ``to_json()``.
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pahoe
 import polars as pl
-from pahoe import features as feat
+from pahoe_workloads import features as feat
 
 
 def main() -> None:

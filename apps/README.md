@@ -28,7 +28,7 @@ HTML + MJPEG viewer from the stdlib `http.server` (`_stream.py`).
 | [`nbody.py`](showcase/nbody.py) | GPU N-body galaxy simulation: tiled O(N²) Slang gravity + sub-pixel Gaussian starfield, quarter-res bloom, ACES tonemapper |
 | [`gray_scott.py`](showcase/gray_scott.py) | Pure Slang Gray-Scott reaction-diffusion ping-pong + GPU 5-stop colormap pass |
 | [`power_plants_map.py`](showcase/power_plants_map.py) | 34,936-plant WRI Global Power Plant GPU map: Polars pivot + inline Slang additive glow splats, timeline/fuel/CF anomaly rings (downloads/caches the 12 MB CSV on first run) |
-| [`bayesian_hmc.py`](showcase/bayesian_hmc.py) | Parallel-chain Hamiltonian Monte Carlo via Slang `[Differentiable]`/`bwd_diff()` (`pahoe.mcmc`) with inline SVG posterior plots and standalone HTML report |
+| [`bayesian_hmc.py`](showcase/bayesian_hmc.py) | Parallel-chain Hamiltonian Monte Carlo via Slang `[Differentiable]`/`bwd_diff()` (`pahoe_workloads.mcmc`) with inline SVG posterior plots and standalone HTML report |
 | [`slang_studio.py`](showcase/slang_studio.py) | Live Slang shader studio: in-process compile + reflection, `// @slider(...)` defaults / `--set` overrides, `--preset` or `--code-file` shaders, 60 FPS Vulkan render stream |
 
 [`_stream.py`](_stream.py) is the shared plain-Python helper: HUD/JPEG encoding (Pillow optional,

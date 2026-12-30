@@ -1,4 +1,4 @@
-"""Base interfaces, receipts, and strict validation helpers for pahoe.features."""
+"""Base interfaces, receipts, and strict validation helpers for pahoe_workloads.features."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
-from ..arrow import Column
+from pahoe.arrow import Column
+from pahoe.runtime import Device
+
 from ..eda.models import _sanitize_json
-from ..runtime import Device
 
 _VALID_OUTPUT_TYPES = ("pyarrow", "polars", "pandas", "columns", "numpy")
 
@@ -137,7 +138,8 @@ class Transformer(ABC):
     def fit(self, X: Any, y: Any = None, *, device: Optional[Device] = None) -> "Transformer":
         """scikit-learn estimator protocol: fit strictly on training data `X`."""
         _ = y
-        from ..array import default_device
+        from pahoe.array import default_device
+
         from ..eda.io import ingest_table
 
         dev = device or default_device()
@@ -155,7 +157,8 @@ class Transformer(ABC):
         """scikit-learn estimator protocol: transform `X` using frozen fitted parameters."""
         if as_type not in _VALID_OUTPUT_TYPES:
             raise ValueError(f"Unsupported as_type={as_type!r}; expected one of {_VALID_OUTPUT_TYPES}")
-        from ..array import default_device
+        from pahoe.array import default_device
+
         from ..eda.io import ingest_table
 
         dev = device or default_device()

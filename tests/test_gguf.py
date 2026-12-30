@@ -7,8 +7,9 @@ import struct
 import numpy as np
 import pahoe
 import pytest
-from pahoe.gguf import GGUFReader, GGUFWeight, quantized_matmul
-from pahoe.mini_llama import CharTokenizer, MiniLlama, MiniLlamaConfig
+from pahoe_workloads import gguf as pahoe_gguf
+from pahoe_workloads.gguf import GGUFReader, GGUFWeight, quantized_matmul
+from pahoe_workloads.mini_llama import CharTokenizer, MiniLlama, MiniLlamaConfig
 
 
 def _bf16_ref(arr: np.ndarray) -> np.ndarray:
@@ -80,7 +81,7 @@ def test_gguf_reader_writer_metadata_and_dense_tensors(device, tmp_path):
         "flags": np.array([True, False], dtype=np.bool_),
     }
     path = tmp_path / "tensors.gguf"
-    pahoe.save_gguf(
+    pahoe_gguf.save_gguf(
         path,
         {"f32": f32, "f16": f16, "bf16": bf16},
         metadata=metadata,
@@ -108,7 +109,7 @@ def test_gguf_reader_writer_metadata_and_dense_tensors(device, tmp_path):
     info_f32 = reader.tensor_info("f32")
     assert info_f32.type_name == "F32"
     assert info_f32.type_id == 0 and info_f32.ggml_type == 0
-    assert pahoe.GGUFTensorInfo is type(info_f32)
+    assert pahoe_gguf.GGUFTensorInfo is type(info_f32)
     assert info_f32.shape == (3, 4)
     assert info_f32.dims == (4, 3)
     assert info_f32.n_elements == 12
@@ -126,12 +127,12 @@ def test_gguf_reader_writer_metadata_and_dense_tensors(device, tmp_path):
     )
     np.testing.assert_array_equal(reader.load_tensor("bf16", device=device).to_numpy(), _bf16_ref(bf16))
 
-    loaded_all = pahoe.load_gguf(path, device=device)
+    loaded_all = pahoe_gguf.load_gguf(path, device=device)
     assert set(loaded_all) == {"f32", "f16", "bf16"}
     np.testing.assert_array_equal(loaded_all["f32"].to_numpy(), f32)
 
     # Non-default alignment gets recorded and honored.
-    aligned_path = pahoe.save_gguf(tmp_path / "aligned.gguf", {"x": f32}, alignment=64)
+    aligned_path = pahoe_gguf.save_gguf(tmp_path / "aligned.gguf", {"x": f32}, alignment=64)
     aligned = GGUFReader(aligned_path)
     assert aligned.alignment == 64
     assert aligned.metadata["general.alignment"] == 64
@@ -145,7 +146,7 @@ def test_gguf_q4_0_q8_0_slang_dequant_matches_reference(device, tmp_path):
     q8_src = rng.normal(size=(5, 96)).astype(np.float32)
     f16_src = rng.normal(size=(2, 32)).astype(np.float16)
     path = tmp_path / "quant.gguf"
-    pahoe.save_gguf(
+    pahoe_gguf.save_gguf(
         path,
         {"q4": q4_src, "q8": q8_src, "f16": f16_src},
         tensor_types={"q4": "Q4_0", "q8": "Q8_0", "f16": "F16"},
@@ -184,7 +185,7 @@ def test_gguf_quantized_matmul_and_repeat_rows(device, tmp_path):
     for qtype, src_dtype in (("Q4_0", np.float32), ("Q8_0", np.float32), ("F16", np.float16)):
         w_np = rng.normal(size=(N, K)).astype(src_dtype)
         path = tmp_path / f"mm_{qtype}.gguf"
-        pahoe.save_gguf(path, {"w": w_np}, tensor_types={"w": qtype})
+        pahoe_gguf.save_gguf(path, {"w": w_np}, tensor_types={"w": qtype})
         reader = GGUFReader(path)
         weight = reader.load_quantized("w", device=device)
         assert isinstance(weight, GGUFWeight)
@@ -200,7 +201,7 @@ def test_gguf_quantized_matmul_and_repeat_rows(device, tmp_path):
     # GQA-style KV head block expansion in packed form.
     w_kv = rng.normal(size=(8, K)).astype(np.float32)  # 2 KV heads x head_dim 4
     kv_path = tmp_path / "kv.gguf"
-    pahoe.save_gguf(kv_path, {"w": w_kv}, tensor_types={"w": "Q4_0"})
+    pahoe_gguf.save_gguf(kv_path, {"w": w_kv}, tensor_types={"w": "Q4_0"})
     kv_reader = GGUFReader(kv_path)
     packed = kv_reader.load_quantized("w", device=device)
     assert isinstance(packed, GGUFWeight)
@@ -219,7 +220,7 @@ def test_gguf_quantized_matmul_and_repeat_rows(device, tmp_path):
     )
 
     # Validation and clear failure modes.
-    pahoe.save_gguf(tmp_path / "vec.gguf", {"v": np.ones(32, dtype=np.float16)}, tensor_types={"v": "F16"})
+    pahoe_gguf.save_gguf(tmp_path / "vec.gguf", {"v": np.ones(32, dtype=np.float16)}, tensor_types={"v": "F16"})
     with pytest.raises(ValueError, match="2D tensor"):
         GGUFReader(tmp_path / "vec.gguf").load_quantized("v", device=device)
     dummy_raw = device.from_bytes(b"\0" * 128)
@@ -238,7 +239,7 @@ def test_gguf_quantized_matmul_tiled_tail_tiles(device, tmp_path):
     for qtype in ("Q4_0", "Q8_0"):
         w_np = rng.normal(scale=0.02, size=(N, K)).astype(np.float32)
         path = tmp_path / f"tail_{qtype}.gguf"
-        pahoe.save_gguf(path, {"w": w_np}, tensor_types={"w": qtype})
+        pahoe_gguf.save_gguf(path, {"w": w_np}, tensor_types={"w": qtype})
         reader = GGUFReader(path)
         weight = reader.load_quantized("w", device=device)
         dense = reader.load_tensor("w", device=device).to_numpy()
@@ -250,7 +251,7 @@ def test_gguf_quantized_matmul_tiled_tail_tiles(device, tmp_path):
         x16_np = rng.normal(size=(M16, K16)).astype(np.float32)
         w16_np = rng.normal(scale=0.1, size=(N16, K16)).astype(np.float16)
         path = tmp_path / f"tail_f16_{M16}x{N16}x{K16}.gguf"
-        pahoe.save_gguf(path, {"w": w16_np}, tensor_types={"w": "F16"})
+        pahoe_gguf.save_gguf(path, {"w": w16_np}, tensor_types={"w": "F16"})
         reader = GGUFReader(path)
         weight = reader.load_quantized("w", device=device)
         dense = reader.load_tensor("w", device=device).to_numpy()
@@ -307,7 +308,7 @@ def test_mini_llama_from_gguf_f32_and_tied_output(device, tmp_path):
     tensors = _llama_f32_tensors(model)
     meta = _llama_metadata(cfg, chars)
 
-    path = pahoe.save_gguf(tmp_path / "llama_f32.gguf", tensors, metadata=meta)
+    path = pahoe_gguf.save_gguf(tmp_path / "llama_f32.gguf", tensors, metadata=meta)
     loaded = MiniLlama.from_gguf(path, device=device)
     assert loaded.config.d_model == cfg.d_model
     assert loaded.config.seq_len == cfg.seq_len
@@ -324,7 +325,7 @@ def test_mini_llama_from_gguf_f32_and_tied_output(device, tmp_path):
 
     # Tied embeddings: omit output.weight; lm_head is embed^T.
     tied_tensors = {k: v for k, v in tensors.items() if k != "output.weight"}
-    tied_path = pahoe.save_gguf(tmp_path / "llama_tied.gguf", tied_tensors, metadata=meta)
+    tied_path = pahoe_gguf.save_gguf(tmp_path / "llama_tied.gguf", tied_tensors, metadata=meta)
     tied = MiniLlama.from_gguf(tied_path, device=device)
     np.testing.assert_array_equal(
         tied.params["lm_head"].to_numpy(),
@@ -399,7 +400,7 @@ def test_mini_llama_from_gguf_mixed_quantized_gqa_and_dequantize(device, tmp_pat
         "llama.rope.freq_base": 10000.0,
         "tokenizer.ggml.tokens": chars,
     }
-    path = pahoe.save_gguf(tmp_path / "mini_quant.gguf", tensors, metadata=meta, tensor_types=types)
+    path = pahoe_gguf.save_gguf(tmp_path / "mini_quant.gguf", tensors, metadata=meta, tensor_types=types)
     reader = GGUFReader(path)
     model = MiniLlama.from_gguf(path, device=device, seq_len=T)
     assert model.config.seq_len == T
@@ -585,7 +586,7 @@ def test_gguf_parser_and_loader_error_cases(device, tmp_path):
         GGUFReader(bad_align)
 
     # Tensor data extending past EOF is caught.
-    valid = pahoe.save_gguf(tmp_path / "trunc.gguf", {"x": np.arange(8, dtype=np.float32)})
+    valid = pahoe_gguf.save_gguf(tmp_path / "trunc.gguf", {"x": np.arange(8, dtype=np.float32)})
     raw = valid.read_bytes()
     valid.write_bytes(raw[:-4])
     with pytest.raises(ValueError, match="exceeds|Truncated"):
@@ -599,11 +600,11 @@ def test_gguf_parser_and_loader_error_cases(device, tmp_path):
         GGUFReader(unknown)
 
     # MiniLlama.from_gguf: unsupported architecture, missing metadata, extra tensors, bad rank.
-    wrong_arch = pahoe.save_gguf(tmp_path / "qwen.gguf", {}, metadata={"general.architecture": "qwen2"})
+    wrong_arch = pahoe_gguf.save_gguf(tmp_path / "qwen.gguf", {}, metadata={"general.architecture": "qwen2"})
     with pytest.raises(ValueError, match="Unsupported GGUF architecture"):
         MiniLlama.from_gguf(wrong_arch, device=device)
 
-    missing_meta = pahoe.save_gguf(tmp_path / "no_keys.gguf", {}, metadata={"general.architecture": "llama"})
+    missing_meta = pahoe_gguf.save_gguf(tmp_path / "no_keys.gguf", {}, metadata={"general.architecture": "llama"})
     with pytest.raises(ValueError, match="missing required llama keys"):
         MiniLlama.from_gguf(missing_meta, device=device)
 
@@ -614,7 +615,7 @@ def test_gguf_parser_and_loader_error_cases(device, tmp_path):
     model = MiniLlama(cfg, tok, seed=1, device=device)
     tensors = _llama_f32_tensors(model)
     meta = _llama_metadata(cfg, chars)
-    extra_path = pahoe.save_gguf(
+    extra_path = pahoe_gguf.save_gguf(
         tmp_path / "extra.gguf",
         {**tensors, "rope_freqs.weight": np.ones(4, dtype=np.float32)},
         metadata=meta,

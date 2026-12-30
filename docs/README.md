@@ -21,7 +21,7 @@
 | **Core runtime** *(primary API)* | `Device`, `Buffer`, `Array`, `Image`, `Sampler`, `slang_kernel` / `elementwise`, `show`, `advised`, C11/C++20 SDK (`<pahoe/pahoe.h>`, `<pahoe/pahoe.hpp>`) | Stable focus — Vulkan compute, 2D/NV12 images, Slang compile/reflect/cache, and native interop |
 | **Open-standard surfaces & lazy plugins** | `array_api`, NumPy NEP-13/18, `dlpack`, `arrow`, `scipy_bridge`, `torch_bridge`, `networkx_backend`, `zarr_codecs`, `awkward` | Protocol adapters; optional upstream deps are imported lazily on use only |
 | **Native GPU math extensions** | `linalg`, `fft`, `sparse`, `spatial`, `random`, `ndimage`, `nn` | Reusable Vulkan kernels supporting the core & adapters |
-| **Reference / experimental workloads** | `sklearn` *(prefer native `scikit-learn` with `array_api_dispatch=True`)*, `features`, `mini_llama`, `photonics`, `mcmc`, `eda`, `gguf`, `safetensors` | Reference demos, not production framework replacements; subject to deprecation/relocation in a future minor release |
+| **Repo-only reference workloads** *(not shipped in wheel)* | `python/pahoe_workloads/`: `sklearn` *(prefer native `scikit-learn` with `array_api_dispatch=True`)*, `features`, `mini_llama`, `photonics`, `mcmc`, `eda`, `gguf`, `safetensors` | Quarantined reference demos outside the core `pahoe` package; import via `pahoe_workloads.*`; not production framework replacements |
 
 **Platform scope:** Linux `x86_64` and `aarch64` only (Vulkan 1.2+ and Linux `DMA_BUF` / `OPAQUE_FD` / `SYNC_FD` external handles). Windows and macOS/MoltenVK are currently out of scope.
 
@@ -31,7 +31,8 @@
 pahoehoe/
 ├── csrc/         # Slim C11 Vulkan runtime (libpahoe.so + vendored vkinterop) + C++17 Slang bridge
 ├── shaders/      # Pure Slang: core/, ops/, autodiff/, array/, arrow/, linalg/, sparse/, spatial/, random/, nn/, domains/
-├── python/pahoe/ # Runtime, Array API + DLPack, linalg, sparse, spatial, random, sklearn, nn, arrow/, features/, safetensors, gguf, scipy_bridge
+├── python/pahoe/ # Core: runtime, Array API + DLPack, linalg, sparse, spatial, random, nn, arrow/, scipy_bridge
+├── python/pahoe_workloads/ # Repo-only reference workloads (sklearn, features, eda, mcmc, mini_llama, gguf, safetensors, photonics); not shipped
 ├── apps/         # 6 plain-Python conformance-surface apps + showcase/ (N-body, Gray-Scott, power map, HMC, Slang Studio)
 ├── examples/     # CI-tested plain Python scripts and integration guides
 ├── docs/         # Standards, design notes, showcase, Slang ecosystem watchlist, assets
@@ -40,7 +41,7 @@ pahoehoe/
 └── repros/       # Minimal upstream shader-slang/slang reproducers
 ```
 
-**Subfolder guides:** [`shaders/README.md`](../shaders/README.md) · [`csrc/README.md`](../csrc/README.md) · [`tests/README.md`](../tests/README.md) · [`benchmarks/README.md`](../benchmarks/README.md) · [`apps/README.md`](../apps/README.md) · [`scripts/README.md`](../scripts/README.md) · [`examples/README.md`](../examples/README.md) · [`examples/c/README.md`](../examples/c/README.md) · [`examples/cpp/README.md`](../examples/cpp/README.md) · [`examples/rust/README.md`](../examples/rust/README.md) · [`repros/README.md`](../repros/README.md)
+**Subfolder guides:** [`shaders/README.md`](../shaders/README.md) · [`python/pahoe_workloads/README.md`](../python/pahoe_workloads/README.md) · [`csrc/README.md`](../csrc/README.md) · [`tests/README.md`](../tests/README.md) · [`benchmarks/README.md`](../benchmarks/README.md) · [`apps/README.md`](../apps/README.md) · [`scripts/README.md`](../scripts/README.md) · [`examples/README.md`](../examples/README.md) · [`examples/c/README.md`](../examples/c/README.md) · [`examples/cpp/README.md`](../examples/cpp/README.md) · [`examples/rust/README.md`](../examples/rust/README.md) · [`repros/README.md`](../repros/README.md)
 
 ## Environment variables & diagnostics
 

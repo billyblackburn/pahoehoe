@@ -126,9 +126,7 @@ jobs:
           assert abs(float(y.sum()) - 1.0) < 1e-5
           arr = pahoe.asarray([1.0, 2.0, 3.0, 4.0])
           np.testing.assert_allclose(np.from_dlpack(arr), [1.0, 2.0, 3.0, 4.0], atol=1e-5)
-          st = pahoe.save_safetensors({"arr": arr}, "smoke.safetensors")
-          np.testing.assert_allclose(pahoe.load_safetensors(st)["arr"].to_numpy(), [1.0, 2.0, 3.0, 4.0], atol=1e-5)
-          print("Release wheel verified (in-process Slang, softmax, DLPack, safetensors)!")
+          print("Release wheel verified (in-process Slang, softmax, DLPack)!")
           '
           rm -rf "$TMPV"
 

@@ -1,4 +1,4 @@
-"""Differential and end-to-end tests for pahoe.eda across Polars, DuckDB, and PyArrow."""
+"""Differential and end-to-end tests for pahoe_workloads.eda across Polars, DuckDB, and PyArrow."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 import pytest
-from pahoe import eda
+from pahoe_workloads import eda
 
 pa = pytest.importorskip("pyarrow")
 pl = pytest.importorskip("polars")
@@ -180,7 +180,7 @@ def test_eda_engine_agnostic_ingestion_lazyframe_duckdb_pyarrow_and_geo(device):
 
 
 def test_eda_drift_compare_detects_schema_crs_null_and_distribution_shifts(device):
-    """Verify pahoe.eda.compare catches schema, CRS metadata, null-rate, mean z-shift, and PSI drift."""
+    """Verify pahoe_workloads.eda.compare catches schema, CRS metadata, null-rate, mean z-shift, and PSI drift."""
     rng = np.random.default_rng(99)
     n = 400
     base_df = pl.DataFrame(

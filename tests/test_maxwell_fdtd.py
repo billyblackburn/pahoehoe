@@ -8,6 +8,7 @@ import struct
 import numpy as np
 import pahoe
 import pytest
+from pahoe_workloads import photonics as pw_photonics
 
 pytestmark = pytest.mark.vulkan
 
@@ -124,7 +125,7 @@ def test_photonic_fdtd_wrapper_gradient_and_design_slice():
     pmask_np[8:13, 13:15] = 1.0
 
     with pahoe.Device(0) as dev:
-        sim = pahoe.photonic_fdtd(
+        sim = pw_photonics.photonic_fdtd(
             (h, w),
             pad=pad,
             steps=steps,
@@ -162,7 +163,7 @@ def test_photonic_fdtd_wrapper_gradient_and_design_slice():
         assert math.isclose(sim.power_design(x0, eps_base, design_slice, pm), p_ref, rel_tol=1e-6)
 
         with pytest.raises(ValueError):
-            pahoe.photonic_fdtd((h, w), steps=10, win_start=11, device=dev)
+            pw_photonics.photonic_fdtd((h, w), steps=10, win_start=11, device=dev)
         with pytest.raises(ValueError):
             sim.power(np.zeros((h, w + 1), np.float32), pm)
 

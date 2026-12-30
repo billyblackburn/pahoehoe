@@ -1,11 +1,11 @@
-"""Bayesian posterior convergence and accuracy tests for pahoe.mcmc (parallel GPU HMC)."""
+"""Bayesian posterior convergence and accuracy tests for pahoe_workloads.mcmc (parallel GPU HMC)."""
 
 from __future__ import annotations
 
 import math
 
 import numpy as np
-from pahoe import mcmc
+from pahoe_workloads import mcmc
 
 
 def test_hmc_linear_regression_recovers_true_posterior(device):

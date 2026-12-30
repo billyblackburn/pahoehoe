@@ -65,7 +65,7 @@ SCIPY_ARRAY_API=1 python examples/integrations/sklearn_array_api_example.py
 `Ridge`, `PCA`, `GaussianNB`, and `r2_score` on `pahoe.Array` inputs and verifies parity
 against CPU scikit-learn. For untagged estimators, or when a library path still needs
 NumPy-only ops, use the explicit GPU-feature-prep → `to_numpy()` handoff in
-[`sklearn_example.py`](sklearn_example.py) and `pahoe.features.FeaturePipeline`.
+[`sklearn_example.py`](sklearn_example.py) and `pahoe_workloads.features.FeaturePipeline`.
 
 ### einops
 
@@ -146,7 +146,7 @@ arr = pahoe.asarray(np.random.default_rng(0).normal(size=4096).astype(np.float32
 
 For SciPy optimizers/ODE solvers/linear operators, use `pahoe.scipy_objective`,
 `pahoe.scipy_residuals`, `pahoe.linear_operator`, and `pahoe.ode_rhs` (see the
-[SciPy section](README.md#scipy)); for Bayesian sampling, `pahoe.mcmc` provides
+[SciPy section](README.md#scipy)); for Bayesian sampling, `pahoe_workloads.mcmc` (repo-only) provides
 Slang `bwd_diff()` parallel-chain HMC.
 
 ---
@@ -301,7 +301,7 @@ ROS 2/`obs-vkinterop` recipes in [`m3_video_display.md`](m3_video_display.md) (s
 
 - **ggml / llama.cpp (Vulkan backend), ncnn** — keep their model/graph runtimes; share
   quantized/activation buffers via `vkinterop` external memory when both sides run on the
-  same Vulkan device, or use CPU-staged DLPack/NumPy at the boundary. pahoehoe's `gguf.py`
+  same Vulkan device, or use CPU-staged DLPack/NumPy at the boundary. pahoehoe's repo-only `pahoe_workloads/gguf.py`
   and `mini_llama.py` are independent zero-dependency I/O + Slang kernel demos, not a
   `llama.cpp` wrapper.
 - **TensorRT / CUDA / ROCm HIP / Intel Level Zero** — use `vkinterop` FD/semaphore helpers:

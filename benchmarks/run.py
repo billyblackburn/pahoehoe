@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 import pahoe
+from pahoe_workloads import gguf as pw_gguf
+from pahoe_workloads import mcmc as pw_mcmc
 
 
 def _git_metadata() -> tuple[str | None, bool]:
@@ -245,12 +247,12 @@ def main() -> None:
             q_path = None
             with tempfile.TemporaryDirectory() as q_td:
                 q_path = Path(q_td) / f"bench_{qtype}.gguf"
-                pahoe.save_gguf(q_path, {"w": q_w_np}, tensor_types={"w": qtype})
-                q_weight = pahoe.GGUFReader(q_path).load_quantized("w", device=dev)
-            assert isinstance(q_weight, pahoe.GGUFWeight)
+                pw_gguf.save_gguf(q_path, {"w": q_w_np}, tensor_types={"w": qtype})
+                q_weight = pw_gguf.GGUFReader(q_path).load_quantized("w", device=dev)
+            assert isinstance(q_weight, pw_gguf.GGUFWeight)
             # Time the fused Slang dequant+matmul dispatch only (reader/load are setup above).
             q_gpu_ms, q_timing = _time_one(
-                lambda: pahoe.quantized_matmul(q_x, q_weight),
+                lambda: pw_gguf.quantized_matmul(q_x, q_weight),
                 warmup=3,
                 repeats=10,
             )
@@ -272,7 +274,7 @@ def main() -> None:
         # 7. Parallel-chain Bayesian HMC (256 chains x 160 draws = 40,960 draws, Slang bwd_diff)
         hmc_x = rng.uniform(-2.0, 2.0, size=60).astype(np.float32)
         hmc_y = (2.2 * hmc_x - 0.7 + rng.normal(0.0, 0.45, size=60)).astype(np.float32)
-        hmc_res = pahoe.mcmc.sample_hmc(
+        hmc_res = pw_mcmc.sample_hmc(
             "linear_regression",
             x=hmc_x,
             y=hmc_y,

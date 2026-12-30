@@ -1,7 +1,7 @@
 """Interactive Bayesian HMC — plain-Python showcase app (no marimo).
 
 Parallel-chain Hamiltonian Monte Carlo using Slang ``[Differentiable]`` /
-``bwd_diff()`` via ``pahoe.mcmc``, with inline SVG posterior plots and a
+``bwd_diff()`` via ``pahoe_workloads.mcmc``, with inline SVG posterior plots and a
 standalone HTML report (zero matplotlib, zero notebook dependency).
 
 Run:
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pahoe
-from pahoe import mcmc
+from pahoe_workloads import mcmc
 
 
 def _svg_main(m_id: str, res, x_data: np.ndarray, y_data: np.ndarray | None, true_w: float, true_b: float) -> str:

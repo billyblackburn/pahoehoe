@@ -6,6 +6,7 @@ import numpy as np
 import pahoe
 import pytest
 from pahoe import arrow as pa_gpu
+from pahoe_workloads import safetensors as pahoe_safetensors
 
 duckdb = pytest.importorskip("duckdb")
 pl = pytest.importorskip("polars")
@@ -228,14 +229,14 @@ def test_dlpack_roundtrip_and_array_api_compat(device):
 
 def test_feature_pipeline_sklearn_estimator_protocol(device):
     """FeaturePipeline duck-types as a scikit-learn Transformer (fit(X, y), output_type='numpy', get/set_params)."""
-    from pahoe.features import FeaturePipeline, NumericImputer, StandardScaler
+    from pahoe_workloads import features as feat
 
     train = pl.DataFrame({"a": [1.0, 2.0, None, 4.0], "b": [10.0, 20.0, 30.0, 40.0]})
     test = pl.DataFrame({"a": [None, 3.0], "b": [15.0, 25.0]})
     y_train = np.array([0, 1, 0, 1])
 
-    pipe = FeaturePipeline(
-        [NumericImputer(["a"], strategy="mean"), StandardScaler(["a", "b"])],
+    pipe = feat.FeaturePipeline(
+        [feat.NumericImputer(["a"], strategy="mean"), feat.StandardScaler(["a", "b"])],
         output_type="numpy",
     )
     params = pipe.get_params()
@@ -399,20 +400,20 @@ def test_safetensors_roundtrip_gpu_arrays_and_metadata(device, tmp_path):
         "token_ids": pahoe.asarray(np.array([10, 20, 30, 42], dtype=np.int32), device=device),
         "mask": pahoe.asarray(np.array([True, False, True], dtype=np.bool_), device=device),
     }
-    st_path = pahoe.save_safetensors(
+    st_path = pahoe_safetensors.save_safetensors(
         weights,
         tmp_path / "model.safetensors",
         metadata={"format": "pt", "source": "pahoehoe"},
     )
 
-    meta = pahoe.read_safetensors_metadata(st_path)
+    meta = pahoe_safetensors.read_safetensors_metadata(st_path)
     assert meta["__metadata__"] == {"format": "pt", "source": "pahoehoe"}
     assert meta["w_q"]["dtype"] == "F32"
     assert meta["w_q"]["shape"] == [2, 2]
     assert meta["token_ids"]["dtype"] == "I32"
     assert meta["mask"]["dtype"] == "BOOL"
 
-    loaded = pahoe.load_safetensors(st_path, device=device)
+    loaded = pahoe_safetensors.load_safetensors(st_path, device=device)
     assert set(loaded.keys()) == {"w_q", "token_ids", "mask"}
     for k, orig in weights.items():
         assert isinstance(loaded[k], pahoe.Array)

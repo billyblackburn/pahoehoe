@@ -8,6 +8,7 @@ import struct
 import numpy as np
 import pahoe
 import pytest
+from pahoe_workloads import safetensors as pahoe_safetensors
 
 
 def test_multithreaded_shared_device_dispatch_and_pool(device):
@@ -124,23 +125,23 @@ def test_safetensors_error_handling_and_edge_cases(device, tmp_path):
     bad_trunc = tmp_path / "trunc.safetensors"
     bad_trunc.write_bytes(b"\x01\x02\x03")
     with pytest.raises(ValueError, match="shorter than 8-byte"):
-        pahoe.load_safetensors(bad_trunc)
+        pahoe_safetensors.load_safetensors(bad_trunc)
 
     # Oversized header (>100 MiB safety cap)
     bad_big = tmp_path / "huge_hdr.safetensors"
     bad_big.write_bytes(struct.pack("<Q", 200 * 1024 * 1024))
     with pytest.raises(ValueError, match="100 MiB"):
-        pahoe.load_safetensors(bad_big)
+        pahoe_safetensors.load_safetensors(bad_big)
 
     # F16 upcast + 0-element tensor
     f16_src = np.array([0.5, -1.25, 3.5], dtype=np.float16)
     empty_src = np.zeros((0, 4), dtype=np.float32)
-    st_path = pahoe.save_safetensors({"half": f16_src, "empty": empty_src}, tmp_path / "edge.safetensors")
+    st_path = pahoe_safetensors.save_safetensors({"half": f16_src, "empty": empty_src}, tmp_path / "edge.safetensors")
 
-    loaded_np = pahoe.load_safetensors(st_path, as_numpy=True)
+    loaded_np = pahoe_safetensors.load_safetensors(st_path, as_numpy=True)
     assert loaded_np["half"].dtype == np.float32
     np.testing.assert_allclose(loaded_np["half"], f16_src.astype(np.float32))
     assert loaded_np["empty"].shape == (0, 4)
 
-    loaded_gpu = pahoe.load_safetensors(st_path, device=device)
+    loaded_gpu = pahoe_safetensors.load_safetensors(st_path, device=device)
     np.testing.assert_allclose(loaded_gpu["half"].to_numpy(), f16_src.astype(np.float32))

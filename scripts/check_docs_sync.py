@@ -31,6 +31,7 @@ MD_FILES = (
     ROOT / "benchmarks/README.md",
     ROOT / "apps/README.md",
     ROOT / "scripts/README.md",
+    ROOT / "python/pahoe_workloads/README.md",
 )
 
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")

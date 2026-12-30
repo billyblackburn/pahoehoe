@@ -1,9 +1,9 @@
-"""Gradient parity, training convergence, and checkpoint tests for pahoe.mini_llama."""
+"""Gradient parity, training convergence, and checkpoint tests for pahoe_workloads.mini_llama."""
 
 from __future__ import annotations
 
 import numpy as np
-from pahoe.mini_llama import (
+from pahoe_workloads.mini_llama import (
     BUILTIN_CORPORA,
     CharTokenizer,
     MiniLlama,

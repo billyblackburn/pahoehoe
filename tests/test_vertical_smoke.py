@@ -146,13 +146,13 @@ import pahoe.sparse
 import pahoe.spatial
 import pahoe.random
 import pahoe.ndimage
-import pahoe.sklearn
+import pahoe_workloads.sklearn
 import pahoe.scipy_bridge
-import pahoe.mcmc
-import pahoe.photonics
-import pahoe.mini_llama
-import pahoe.gguf
-import pahoe.safetensors
+import pahoe_workloads.mcmc
+import pahoe_workloads.photonics
+import pahoe_workloads.mini_llama
+import pahoe_workloads.gguf
+import pahoe_workloads.safetensors
 import pahoe.torch
 import pahoe.torch_bridge
 import pahoe.networkx_backend
@@ -164,6 +164,24 @@ assert not loaded, f"Eagerly imported optional packages: {{loaded}}"
 """
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Lazy-import check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_reference_workloads_quarantined_from_core() -> None:
+    """Core pahoe must not expose or eagerly import repo-only reference workloads."""
+    code = """
+import sys
+import pahoe
+assert 'pahoe_workloads' not in sys.modules
+for name in ('sklearn', 'features', 'eda', 'mcmc', 'mini_llama', 'gguf', 'safetensors', 'photonics'):
+    assert not hasattr(pahoe, name), name
+import pahoe_workloads
+assert 'pahoe_workloads' in sys.modules
+import pahoe_workloads.sklearn
+import pahoe_workloads.features
+import pahoe_workloads.eda
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"workload quarantine check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
 
 def test_dataframe_and_geo_arrow_smoke(device) -> None:
@@ -289,5 +307,5 @@ def test_reference_apps_parse_and_lean() -> None:
     for rel in ("pyproject.toml", "pixi.toml", ".github/workflows/ci.yml", ".github/workflows/release.yml"):
         assert "marimo" not in (REPO_ROOT / rel).read_text(encoding="utf-8").lower(), f"{rel} still references marimo"
     # Ensure reference modules stay importable without extra dependencies.
-    for mod in ("pahoe.gguf", "pahoe.safetensors", "pahoe.mcmc", "pahoe.photonics", "pahoe.mini_llama"):
+    for mod in ("pahoe_workloads.gguf", "pahoe_workloads.safetensors", "pahoe_workloads.mcmc", "pahoe_workloads.photonics", "pahoe_workloads.mini_llama"):
         assert importlib.import_module(mod) is not None

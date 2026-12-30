@@ -1,4 +1,4 @@
-"""pahoe.features — Leakage-safe, GPU-accelerated Arrow feature pipelines.
+"""pahoe_workloads.features — Leakage-safe, GPU-accelerated Arrow feature pipelines.
 
 Strictly separates `fit(train)` from `transform(test)`, serializes all learned
 state and provenance receipts as JSON, and runs numeric & hashing transforms on

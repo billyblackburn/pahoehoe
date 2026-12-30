@@ -14,12 +14,12 @@ from importlib.metadata import version as _pkg_version
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from pahoe.array import default_device
+from pahoe.arrow import Column
+from pahoe.arrow import ops as arrow_ops
+from pahoe.cache import shader_path
+from pahoe.runtime import Device
 
-from ..array import default_device
-from ..arrow import Column
-from ..arrow import ops as arrow_ops
-from ..cache import shader_path
-from ..runtime import Device
 from .io import ingest_table
 from .models import ColumnProfile, DatasetProfile, Receipt
 
@@ -440,7 +440,7 @@ def _column_to_float64_nan(col: Column) -> np.ndarray:
     raw = col.values.to_numpy()[: col.length]
     vals = np.asarray(raw, dtype=np_dtype).astype(np.float64, copy=True)
     if col.validity is not None:
-        from ..arrow.cdata import unpack_bool_array
+        from pahoe.arrow.cdata import unpack_bool_array
 
         n_words = (col.length + 31) // 32
         vbytes = col.validity.to_bytes(n_words * 4)

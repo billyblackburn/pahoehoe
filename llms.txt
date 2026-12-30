@@ -10,8 +10,6 @@
 pip install pahoehoe
 pahoe doctor --json                              # End-to-end compile -> dispatch -> download verification
 pahoe doctor --list                              # Enumerate all Vulkan physical devices
-pahoe profile data.parquet --json                # GPU EDA stats, histograms & SHA-256 receipt
-pahoe compare a.parquet b.parquet --fail-on-drift --json  # Schema/PSI drift gate (exit 2 on drift)
 pahoe run shader.slang --describe --json         # Compile & reflect (or execute with --input/--param/--output)
 ```
 
@@ -92,16 +90,18 @@ other = dlpack.import_vulkan_dlpack(cap, device=other_dev)
 pa_gpu.register_duckdb_udf(con, "gpu_div", lambda a, b: pa_gpu.div(a, b), ["DOUBLE", "DOUBLE"], "DOUBLE")
 lf.with_columns(pa_gpu.polars_expr(gpu_fn, "a", "b", return_dtype=pl.Float64).alias("out"))
 
-# 4. Parallel-chain GPU Bayesian HMC (built-in or custom [Differentiable] Slang logp) -> ArviZ
-res = pahoe.mcmc.sample_slang_hmc(logp_src, ["mu", "sigma"], data=obs, n_chains=256, n_draws=160)
+# 4. Repo-only reference workloads (not shipped in wheel): parallel-chain GPU Bayesian HMC -> ArviZ
+from pahoe_workloads import mcmc as pw_mcmc
+res = pw_mcmc.sample_slang_hmc(logp_src, ["mu", "sigma"], data=obs, n_chains=256, n_draws=160)
 idata = res.to_arviz()
 
 # 5. EDA stays in Polars/DuckDB over Parquet (out of scope for pahoehoe)
 
 # 6. Zero-dependency checkpoint format I/O (.safetensors / GGUF v2-v3)
-path = pahoe.save_safetensors({"weight": w_gpu}, "model.safetensors", metadata={"format": "pt"})
-loaded = pahoe.load_safetensors(path)                      # dict[str, pahoe.Array]
-reader = pahoe.GGUFReader("model.gguf")                    # pure-NumPy header metadata parse
+from pahoe_workloads import safetensors as pw_st, gguf as pw_gguf
+path = pw_st.save_safetensors({"weight": w_gpu}, "model.safetensors", metadata={"format": "pt"})
+loaded = pw_st.load_safetensors(path)                      # dict[str, pahoe.Array]
+reader = pw_gguf.GGUFReader("model.gguf")                  # pure-NumPy header metadata parse
 dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> float32 Array
 ```
 
@@ -115,13 +115,8 @@ dense = reader.load_tensor("token_embd.weight")            # Slang dequant -> fl
 - `pahoe.sparse` — GPU `CSRMatrix` (`from_coo`/`from_dense`/`from_scipy`, `SpMV`/`SpMM`, `transpose`, `as_linear_operator`) and Krylov solvers (`cg`, `bicgstab`, `gmres`, `eigsh`)
 - `pahoe.spatial` — GPU tiled `cdist`/`pdist`/`squareform`, `vq`, chunked exact `knn`, `NearestNeighbors`, `KMeans`, `pairwise_distances(_argmin_min)`
 - `pahoe.random` — Counter-based Philox4x32-10 GPU RNG (`pahoe.default_rng`), distributions, `dropout`, `bootstrap`, `permutation_test`
-- `pahoe.sklearn` — Zero-dep GPU estimators (`StandardScaler`, `PCA`, `TruncatedSVD`, `LinearRegression`, `Ridge`, `LogisticRegression`, `GaussianMixture`, `DBSCAN` + `KMeans`/`NearestNeighbors` re-exports)
-- `pahoe.features` — Leakage-safe `FeaturePipeline` (sklearn `fit(X, y)`/`transform`/`get_params`/`set_params` + JSON receipts)
-- `pahoe.mcmc` — `sample_hmc(...)` & `sample_slang_hmc(logp_src, param_names, ...)` parallel-chain GPU HMC via Slang `bwd_diff()` + `to_posterior_dict()` / `to_arviz()`
-- `pahoe.gguf` — Zero-dependency `GGUFReader` (pure-NumPy GGUF v2/v3 header/metadata/tensor-info parser), `load_tensor()` (Slang dequant for F16/BF16/Q4_0/Q8_0), `load_quantized()` + `GGUFWeight` + `quantized_matmul` for Q4_0/Q8_0/F16, `load_gguf`, and zero-dep `save_gguf` writer (F32/F16/BF16/Q4_0/Q8_0) — format I/O only; use PyTorch/Transformers/llama.cpp/ExecuTorch for full LLM runtimes
-- `pahoe.safetensors` — Zero-dependency `save_safetensors`, `load_safetensors` (F32/F64/F16/BF16/ints/bool; BF16→float32, F16 upcast to float32 on GPU by default), `read_safetensors_metadata`
 - `pahoe.scipy_bridge` — zero-dep bridge callables for standard SciPy APIs: `scipy_objective` (`scipy.optimize.minimize(..., jac=True)`), `scipy_residuals` (`least_squares`), `linear_operator` (`scipy.sparse.linalg.LinearOperator`), `ode_rhs` (`scipy.integrate.solve_ivp`), plus `minimize_slang` / `least_squares_slang` / `solve_ivp_slang` shortcuts; also exported on top-level `pahoe` and `pahoe.scipy`
 - `pahoe.dlpack` — CPU-staged default (`(1, 0)`) + zero-copy `kDLVulkan = 7` (`dl_device=(7, idx)`, `export_vulkan_dlpack`, `import_vulkan_dlpack`, `empty_shareable`, `export_external_buffer`, `import_external_buffer`, `export_semaphore`, `import_semaphore`) via vendored `vkinterop`
 - `pahoe.testing` — `assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)`, `dispatch_and_download(kernel, **kwargs)`
-- Reference-only workloads (internal tests/optional CLI helpers, not recommended replacement APIs): `pahoe.mini_llama` (use PyTorch/Transformers/llama.cpp/ExecuTorch), `pahoe.photonic_fdtd` (use FDTDX/Tidy3D/Meep), and `pahoe.eda` (use Polars/DuckDB over Parquet)
+- **Reference / experimental workloads (repo-only, not shipped in the `pahoehoe` wheel):** `python/pahoe_workloads/` — import `pahoe_workloads.sklearn`, `pahoe_workloads.features`, `pahoe_workloads.eda`, `pahoe_workloads.mcmc`, `pahoe_workloads.mini_llama`, `pahoe_workloads.gguf`, `pahoe_workloads.safetensors`, `pahoe_workloads.photonics`; see `python/pahoe_workloads/README.md` for details and upstream alternatives (PyTorch/Transformers/llama.cpp, FDTDX/Meep, Polars/DuckDB, scikit-learn `array_api_dispatch=True`).
 - `apps/` — Plain-Python apps (no notebook runtime): one app per conformance surface (`array_api_app.py`, `numpy_app.py`, `arrow_app.py`, `dlpack_app.py`, `image_app.py`, `networkx_app.py`) + GPU-kernel/autodiff showcases in `apps/showcase/` (`nbody.py`, `gray_scott.py`, `power_plants_map.py`, `slang_studio.py`, `bayesian_hmc.py`); run headless (`--frames`, `--out`) or live with `--serve` (stdlib HTML + MJPEG viewer); shared helper `apps/_stream.py` (Pillow optional for JPEG/MJPEG)

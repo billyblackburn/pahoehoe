@@ -14,9 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
 import numpy as np
-
-from .array import Array, asarray, default_device
-from .runtime import Device
+from pahoe.array import Array, asarray, default_device
+from pahoe.runtime import Device
 
 _NP_TO_ST = {
     np.dtype(np.float32): "F32",

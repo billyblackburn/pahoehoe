@@ -50,18 +50,18 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   across `scipy.special`, `scipy.fft`, `scipy.linalg`, `scipy.ndimage`, `scipy.signal`, and
   `scipy.stats` + `scipy_bridge.py` + `examples/scipy_quickstart.py` (RADV + VVL and Lavapipe +
   VVL).
-- **sklearn / features** — `sklearn.py`, `features/`. Optional GPU estimators and leakage-safe
-  `FeaturePipeline` on top of `pahoe.Array`.
+- **Native scikit-learn Array API dispatch** — `examples/integrations/sklearn_array_api_example.py`.
+  Custom estimators and feature pipelines now live in repo-only `python/pahoe_workloads/` (see below).
 - **Dataframe / Arrow engines** — `arrow/interop.py`, `arrow/table.py`.
   Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis examples; already in the wider
   bridge lane, not conformance-critical.
 - **Scientific I/O & geo** — `examples/integrations/*`, `arrow/geo.py`.
   Xarray/Zarr/HDF5/Dask/Rasterio/Pillow/scikit-image/soundfile/laspy/trimesh/py-pde/PyVista/GeoStack.
   Mostly example/CI-tested bridge scripts, not new runtime promises.
-- **Custom-kernel apps & reference workloads** — `apps/`, `mcmc.py`, `photonics.py`, `mini_llama.py`, `gguf.py`.
+- **Custom-kernel apps & repo-only reference workloads** — `apps/`, `python/pahoe_workloads/` (`mcmc`, `photonics`, `mini_llama`, `gguf`, `safetensors`, `sklearn`, `features`, `eda`).
   Built directly on the core Vulkan/Slang custom-kernel ABI (`slang_kernel` / `compile_kernel`, reflection, `bwd_diff()` — see
   [`pahoe-programming-model.md`](pahoe-programming-model.md)) rather than the four array conformance surfaces;
-  intentionally reference demos, not competing domain runtimes (`gguf`/`safetensors` are I/O + kernels only).
+  intentionally reference demos, not competing domain runtimes, and excluded from the published `pahoehoe` wheel (`import pahoe_workloads` in a checkout; `gguf`/`safetensors` are I/O + kernels only).
 - **Native `pahoe` extensions** — `linalg`, `sparse`, `spatial`, `random`, `fft`, `ndimage`.
   Core library features beyond the Array API baseline; `linalg`/`fft` also surfaced through the
   namespace.
@@ -141,4 +141,4 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 
 ### P2 — Core & Reference Apps
 - [x] **Native `pahoe` extensions:** Synced `pahoe.linalg` / `pahoe.fft` namespace exports with Array API 2025.12 (including `matrix_transpose`, `outer`, `trace`, `vecdot` in `pahoe.linalg.__all__`; verified in `tests/test_vertical_smoke.py`).
-- [x] **Domain / reference apps:** Plain-Python surface apps (one per surface: Array API, NumPy, Arrow C Data, DLPack, `pahoe.Image`, NetworkX backend) and showcase apps (N-body, Gray-Scott, WRI power map, Bayesian HMC, Slang Studio) run headless with a stdlib HTML/MJPEG `--serve` viewer — no notebook runtime (`apps/README.md`, `tests/test_apps.py`, `tests/test_vertical_smoke.py`); `gguf`/`safetensors`/`mcmc`/`photonics`/`mini_llama` stay lean with NumPy only.
+- [x] **Domain / reference apps:** Plain-Python surface apps (one per surface: Array API, NumPy, Arrow C Data, DLPack, `pahoe.Image`, NetworkX backend) and showcase apps (N-body, Gray-Scott, WRI power map, Bayesian HMC, Slang Studio) run headless with a stdlib HTML/MJPEG `--serve` viewer — no notebook runtime (`apps/README.md`, `tests/test_apps.py`, `tests/test_vertical_smoke.py`); reference workloads (`pahoe_workloads`: `gguf`/`safetensors`/`mcmc`/`photonics`/`mini_llama`/`sklearn`/`features`/`eda`) stay outside the core wheel and lean with NumPy only.

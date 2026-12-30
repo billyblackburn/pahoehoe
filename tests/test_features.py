@@ -1,4 +1,4 @@
-"""Leakage-safety, cross-engine parity, and JSON serialization tests for pahoe.features."""
+"""Leakage-safety, cross-engine parity, and JSON serialization tests for pahoe_workloads.features."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 import pytest
-from pahoe import features as feat
+from pahoe_workloads import features as feat
 
 pa = pytest.importorskip("pyarrow")
 pl = pytest.importorskip("polars")

@@ -93,8 +93,6 @@ jobs:
           k(a=x.reshape(4), b=out, s=3.0)
           np.testing.assert_allclose(out.to_numpy(), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
           np.testing.assert_allclose(np.from_dlpack(out), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
-          st = pahoe.save_safetensors({"out": out}, "smoke.safetensors")
-          np.testing.assert_allclose(pahoe.load_safetensors(st)["out"].to_numpy(), [3.0, 6.0, 9.0, 12.0], atol=1e-5)
           print("Zero-pixi clean-venv wheel smoke test PASSED!")
           '
           rm -rf "$TMPV"

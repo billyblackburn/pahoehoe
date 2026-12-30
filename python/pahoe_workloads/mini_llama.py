@@ -19,11 +19,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
+from pahoe.array import Array, asarray, default_device, permute_dims, zeros
+from pahoe.cache import shader_path
+from pahoe.runtime import Device
 
-from .array import Array, asarray, default_device, permute_dims, zeros
-from .cache import shader_path
 from .gguf import GGUFReader, GGUFWeight, quantized_matmul, save_gguf
-from .runtime import Device
 from .safetensors import load_safetensors, read_safetensors_metadata, save_safetensors
 
 _LLAMA_SHADER = "nn/mini_llama.slang"

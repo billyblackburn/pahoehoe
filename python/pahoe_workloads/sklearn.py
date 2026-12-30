@@ -1,6 +1,6 @@
 """GPU-accelerated scikit-learn-protocol-compatible estimators (zero extra dependencies).
 
-Provides ``StandardScaler`` (dense 2D arrays; see ``pahoe.features.StandardScaler`` for
+Provides ``StandardScaler`` (dense 2D arrays; see ``pahoe_workloads.features.StandardScaler`` for
 Arrow tables), ``PCA``, ``TruncatedSVD``, ``LinearRegression``, ``Ridge``,
 ``LogisticRegression``, ``GaussianMixture``, and ``DBSCAN``, plus re-exports of
 ``KMeans``, ``NearestNeighbors``, ``pairwise_distances``, and
@@ -20,9 +20,8 @@ import math
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
-
-from . import linalg
-from .array import (
+from pahoe import linalg
+from pahoe.array import (
     Array,
     _require_float64,
     arange,
@@ -54,12 +53,12 @@ from .array import (
     where,
     zeros,
 )
-from .array import abs as gpu_abs
-from .array import max as gpu_max
-from .array import sum as gpu_sum
-from .random import default_rng
-from .runtime import Device
-from .spatial import (
+from pahoe.array import abs as gpu_abs
+from pahoe.array import max as gpu_max
+from pahoe.array import sum as gpu_sum
+from pahoe.random import default_rng
+from pahoe.runtime import Device
+from pahoe.spatial import (
     KMeans,
     NearestNeighbors,
     cdist,
@@ -297,7 +296,7 @@ def _as_alpha_vector(
 class StandardScaler(_BaseEstimator):
     """Standardize dense 2D arrays to zero mean and unit variance on GPU.
 
-    Note: for Arrow / DataFrame tables, use :class:`pahoe.features.StandardScaler`.
+    Note: for Arrow / DataFrame tables, use :class:`pahoe_workloads.features.StandardScaler`.
     """
 
     def __init__(

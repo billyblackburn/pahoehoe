@@ -1,4 +1,4 @@
-"""GPU-backed numeric and categorical Arrow transformers for pahoe.features."""
+"""GPU-backed numeric and categorical Arrow transformers for pahoe_workloads.features."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from pahoe.arrow import Column
+from pahoe.arrow import ops as arrow_ops
+from pahoe.arrow.schema import ArrowField, float32, float64, int32
+from pahoe.cache import shader_path
+from pahoe.runtime import Device
 
-from ..arrow import Column
-from ..arrow import ops as arrow_ops
-from ..arrow.schema import ArrowField, float32, float64, int32
-from ..cache import shader_path
 from ..eda.profiler import _profile_numeric_gpu
-from ..runtime import Device
 from .base import Transformer, _require_columns
 
 _FEATURES_SHADER = "arrow/features.slang"

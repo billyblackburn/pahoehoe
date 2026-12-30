@@ -16,10 +16,9 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
-
-from .array import Array, asarray, default_device, zeros
-from .cache import shader_path
-from .runtime import Buffer, Device
+from pahoe.array import Array, asarray, default_device, zeros
+from pahoe.cache import shader_path
+from pahoe.runtime import Buffer, Device
 
 GGUF_MAGIC = b"GGUF"
 GGUF_DEFAULT_ALIGNMENT = 32

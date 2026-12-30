@@ -452,7 +452,7 @@ Your Polars query planner, joins, filters, and I/O stay in Polars; only the colu
 `polars_expr` / `polars_batch_fn` run on Vulkan. Polars' native
 `collect(engine="gpu")` engine is CUDA/ROCm only (cuDF/hipDF), not Vulkan. EDA workflows
 (profiling, drift/PSI, derived capacity-factor columns, Parquet I/O) stay in Polars/DuckDB;
-`pahoe.eda` remains an optional internal reference helper, not a recommended EDA path.
+`pahoe_workloads.eda` remains a repo-only internal reference helper (not shipped in the wheel, not a recommended EDA path).
 
 ---
 
@@ -1021,7 +1021,7 @@ model = Ridge(alpha=0.1).fit(features, y)           # ordinary sklearn on CPU
 Or hand off a fitted Arrow/GPU `FeaturePipeline` as a 2D NumPy matrix:
 
 ```python
-from pahoe import features as feat
+from pahoe_workloads import features as feat
 
 pipe = feat.FeaturePipeline([
     feat.NumericImputer(["mw"], strategy="mean", add_indicator=True),
@@ -1036,17 +1036,17 @@ X_test = pipe.transform(test_df, as_type="numpy", device=dev)
 Runnable: [`sklearn_example.py`](sklearn_example.py) — GPU FFT/log feature prep followed by
 CPU `StandardScaler` + `Ridge`, verified against R².
 
-### `pahoe.features` — sklearn-style preprocessing without scikit-learn
+### `pahoe_workloads.features` — sklearn-style preprocessing without scikit-learn
 
 **Stepping in for:** `SimpleImputer(strategy="mean", add_indicator=True)`, `StandardScaler`,
 top-k `OneHotEncoder`-style category encoding, and `Pipeline` fit/transform usage. scikit-learn
-is optional and never imported; `pahoe.features` adds `as_type` output selection.
+is optional and never imported; `pahoe_workloads.features` adds `as_type` output selection.
 
-`pahoe.features` implements sklearn-style `fit` / `transform` / `get_params` / `set_params`
+`pahoe_workloads.features` implements sklearn-style `fit` / `transform` / `get_params` / `set_params`
 without importing scikit-learn. It reads/writes Polars, PyArrow, pandas, DuckDB, and NumPy.
 
 ```python
-from pahoe import features as feat
+from pahoe_workloads import features as feat
 
 pipe = feat.FeaturePipeline([
     feat.NumericImputer(["mw"], strategy="mean", add_indicator=True),
@@ -1147,7 +1147,7 @@ Requires `pip install arviz`.
 ```python
 import numpy as np
 import arviz as az
-from pahoe import mcmc
+from pahoe_workloads import mcmc
 
 x = np.linspace(-2.0, 2.0, 60).astype(np.float32)
 y = (2.2 * x - 0.7 + np.random.default_rng(0).normal(0.0, 0.45, 60)).astype(np.float32)
@@ -1160,7 +1160,7 @@ idata = res.to_arviz()
 print(az.summary(idata))
 ```
 
-For custom models, `pahoe.mcmc.sample_slang_hmc(logp_source, ["mu", "sigma"], data=obs, device=dev)`
+For custom models, `pahoe_workloads.mcmc.sample_slang_hmc(logp_source, ["mu", "sigma"], data=obs, device=dev)`
 accepts a `[Differentiable]` Slang `logp` function. `to_arviz()` uses `arviz.from_dict` exporting
 the posterior in ArviZ/`xarray` layout; no direct PyMC import is required.
 
@@ -1199,9 +1199,10 @@ PyTorch, JAX, or whatever library owns the model; no `safetensors`, `transformer
 
 ```python
 import pahoe
-path = pahoe.save_safetensors({"weight": gpu_array}, "model.safetensors", metadata={"format": "pt"})
-meta = pahoe.read_safetensors_metadata(path)
-loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
+from pahoe_workloads import safetensors as pahoe_safetensors
+path = pahoe_safetensors.save_safetensors({"weight": gpu_array}, "model.safetensors", metadata={"format": "pt"})
+meta = pahoe_safetensors.read_safetensors_metadata(path)
+loaded = pahoe_safetensors.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
 ```
 
 ---
@@ -1228,6 +1229,6 @@ loaded = pahoe.load_safetensors(path, device=dev)  # dict[str, pahoe.Array]
   required dependencies.
 - **Out-of-scope domain runtimes** are left to upstream tools: use FDTDX/Tidy3D/Meep for
   photonics FDTD, PyTorch/Transformers, llama.cpp, or ExecuTorch for LLM training/inference,
-  and Polars/DuckDB over Parquet for EDA. `pahoe.mini_llama`, `pahoe.photonic_fdtd`, and
-  `pahoe.eda` remain internal reference workloads for kernel/bridge tests, not recommended
+  and Polars/DuckDB over Parquet for EDA. `pahoe_workloads.mini_llama`, `pahoe_workloads.photonics.photonic_fdtd`, and
+  `pahoe_workloads.eda` remain internal reference workloads for kernel/bridge tests, not recommended
   replacement APIs.

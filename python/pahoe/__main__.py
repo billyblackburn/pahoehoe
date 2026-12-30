@@ -1,9 +1,8 @@
-"""CLI entrypoint: ``pahoe doctor``, ``pahoe profile``, ``pahoe compare``, ``pahoe run``, and ``pahoe cache-clear``."""
+"""CLI entrypoint: ``pahoe doctor``, ``pahoe run``, and ``pahoe cache-clear``."""
 
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import sys
 import time
@@ -189,119 +188,6 @@ def _cmd_doctor(device_index: int, *, list_devices: bool = False, as_json: bool 
     return rc
 
 
-def _load_table_file(path_str: str) -> Any:
-    """Load a tabular dataset (.parquet, .csv, .ipc/.arrow/.feather, .ndjson/.jsonl) for CLI EDA."""
-    p = Path(path_str)
-    if not p.exists():
-        raise FileNotFoundError(f"Input dataset not found: {p}")
-    ext = p.suffix.lower()
-
-    # Prefer Polars if installed (handles Parquet, CSV, IPC, NDJSON cleanly via Arrow)
-    try:
-        import polars as pl
-
-        if ext in (".parquet", ".pq"):
-            return pl.read_parquet(p)
-        if ext == ".csv":
-            return pl.read_csv(p, infer_schema_length=10_000)
-        if ext in (".ipc", ".arrow", ".feather"):
-            return pl.read_ipc(p)
-        if ext in (".ndjson", ".jsonl"):
-            return pl.read_ndjson(p)
-    except ImportError:
-        pass
-
-    # Fallback to PyArrow if installed
-    try:
-        import pyarrow.csv as pacsv
-        import pyarrow.feather as pafeather
-        import pyarrow.parquet as pq
-
-        if ext in (".parquet", ".pq"):
-            return pq.read_table(p)
-        if ext == ".csv":
-            return pacsv.read_csv(p)
-        if ext in (".ipc", ".arrow", ".feather"):
-            return pafeather.read_table(p)
-    except ImportError:
-        pass
-
-    # Zero-dependency stdlib CSV fallback -> dict[str, pahoe.arrow.Column]
-    if ext == ".csv":
-        with p.open("r", encoding="utf-8", newline="") as f:
-            reader = csv.DictReader(f)
-            rows = list(reader)
-        if not rows or not reader.fieldnames:
-            raise ValueError(f"CSV file {p} is empty or missing a header row")
-        cols: dict[str, Any] = {}
-        for col_name in reader.fieldnames:
-            raw_vals = [r.get(col_name, "") for r in rows]
-            parsed: list[float] = []
-            is_num = True
-            for v in raw_vals:
-                if v == "" or v is None:
-                    parsed.append(float("nan"))
-                else:
-                    try:
-                        parsed.append(float(v))
-                    except ValueError:
-                        is_num = False
-                        break
-            if is_num:
-                arr = np.asarray(parsed, dtype=np.float64)
-                cols[col_name] = pahoe.arrow.from_numpy(arr, name=col_name)
-        if not cols:
-            raise ValueError(
-                f"No numeric columns parsed in {p} via stdlib CSV fallback; install 'polars' or 'pyarrow' for full schema support."
-            )
-        return cols
-
-    raise ImportError(
-        f"Reading {ext!r} files requires optional dependency 'polars' or 'pyarrow'. "
-        "Install with: pip install 'pahoehoe[arrow]'"
-    )
-
-
-def _cmd_profile(
-    path: str,
-    *,
-    device_index: int = 0,
-    num_bins: int = 16,
-    correlations: bool = True,
-    as_json: bool = False,
-) -> int:
-    data = _load_table_file(path)
-    with pahoe.Device(device_index) as dev:
-        prof = pahoe.eda.profile(data, num_bins=num_bins, correlations=correlations, device=dev)
-    if as_json:
-        print(prof.to_json())
-    else:
-        print(prof.to_markdown())
-    return 0
-
-
-def _cmd_compare(
-    baseline: str,
-    current: str,
-    *,
-    device_index: int = 0,
-    psi_threshold: float = 0.2,
-    fail_on_drift: bool = False,
-    as_json: bool = False,
-) -> int:
-    base_data = _load_table_file(baseline)
-    cur_data = _load_table_file(current)
-    with pahoe.Device(device_index) as dev:
-        rep = pahoe.eda.compare(base_data, cur_data, psi_threshold=psi_threshold, device=dev)
-    if as_json:
-        print(rep.to_json())
-    else:
-        print(rep.to_markdown())
-    if fail_on_drift and not rep.passed:
-        return 2
-    return 0
-
-
 def _parse_kv(items: list[str]) -> dict[str, str]:
     out: dict[str, str] = {}
     for item in items:
@@ -450,21 +336,6 @@ def main(argv: list[str] | None = None) -> int:
     p_doc.add_argument("--list", action="store_true", help="List all available Vulkan physical devices")
     p_doc.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output")
 
-    p_prof = sub.add_parser("profile", help="Run GPU EDA profiling on a Parquet/CSV/IPC dataset")
-    p_prof.add_argument("path", help="Path to .parquet, .csv, .ipc/.arrow, or .ndjson dataset")
-    p_prof.add_argument("--device", type=int, default=0, help="Vulkan physical device index (default: 0)")
-    p_prof.add_argument("--bins", type=int, default=16, help="Histogram bin count (default: 16)")
-    p_prof.add_argument("--no-corr", action="store_true", help="Skip pairwise Pearson correlations")
-    p_prof.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output")
-
-    p_cmp = sub.add_parser("compare", help="Run GPU EDA drift comparison between baseline and current datasets")
-    p_cmp.add_argument("baseline", help="Baseline dataset path (.parquet, .csv, .ipc)")
-    p_cmp.add_argument("current", help="Current dataset path (.parquet, .csv, .ipc)")
-    p_cmp.add_argument("--device", type=int, default=0, help="Vulkan physical device index (default: 0)")
-    p_cmp.add_argument("--psi-threshold", type=float, default=0.2, help="PSI drift threshold (default: 0.2)")
-    p_cmp.add_argument("--fail-on-drift", action="store_true", help="Exit with code 2 if drift is detected")
-    p_cmp.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output")
-
     p_run = sub.add_parser("run", help="Compile, reflect, and optionally dispatch a .slang compute shader")
     p_run.add_argument("shader", help="Path to a .slang compute shader file")
     p_run.add_argument("--entry", default=None, help="Entry-point function name (auto-detected if single)")
@@ -484,23 +355,6 @@ def main(argv: list[str] | None = None) -> int:
             getattr(args, "device", 0),
             list_devices=getattr(args, "list", False),
             as_json=getattr(args, "as_json", False),
-        )
-    if args.cmd == "profile":
-        return _cmd_profile(
-            args.path,
-            device_index=args.device,
-            num_bins=args.bins,
-            correlations=not args.no_corr,
-            as_json=args.as_json,
-        )
-    if args.cmd == "compare":
-        return _cmd_compare(
-            args.baseline,
-            args.current,
-            device_index=args.device,
-            psi_threshold=args.psi_threshold,
-            fail_on_drift=args.fail_on_drift,
-            as_json=args.as_json,
         )
     if args.cmd == "run":
         return _cmd_run(
