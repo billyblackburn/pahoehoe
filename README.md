@@ -140,27 +140,33 @@ Full matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/READM
 
 ## Write a custom Slang kernel
 
-`pahoe.slang_kernel(...)` compiles pure Slang to a reflected, disk-cached `pahoe.Kernel` (in-process Slang with `slangc` fallback):
+`pahoe.slang_kernel(...)` compiles pure Slang to a reflected, disk-cached `pahoe.Kernel` (in-process Slang with `slangc` fallback). Keep the shader in its own `.slang` file so editors and GitHub highlight it as Slang, and pass its source to `slang_kernel`:
+
+```slang
+// shaders/examples/scale.slang
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> out_buf;
+struct Params { uint n; float scale; };
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+
+[shader("compute")] [numthreads(64, 1, 1)]
+void scale_kernel(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= pc.n) return;
+    out_buf[tid.x] = x[tid.x] * pc.scale;
+}
+```
 
 ```python
-kern = pahoe.slang_kernel(
-    r"""
-    [[vk::binding(0, 0)]] StructuredBuffer<float> x;
-    [[vk::binding(1, 0)]] RWStructuredBuffer<float> out_buf;
-    struct Params { uint n; float scale; };
-    [[vk::push_constant]] ConstantBuffer<Params> pc;
+from pathlib import Path
+import pahoe
 
-    [shader("compute")] [numthreads(64, 1, 1)]
-    void scale_kernel(uint3 tid : SV_DispatchThreadID) {
-        if (tid.x >= pc.n) return;
-        out_buf[tid.x] = x[tid.x] * pc.scale;
-    }
-    """,
-    entry="scale_kernel",
-)
+source = Path("shaders/examples/scale.slang").read_text()
+kern = pahoe.slang_kernel(source, entry="scale_kernel")
 kern(x=x, out_buf=out, scale=1.75)   # grid and n inferred from out's shape
 pahoe.show(kern)
 ```
+
+*(Inline raw-string shaders still work; a separate `.slang` file avoids Python string-blob highlighting and keeps shader tooling/LSP happy.)*
 
 `pahoe.elementwise(...)` is a shorthand over the same API — see [`shaders/README.md`](shaders/README.md) for `module=`, `buffers=`, and raw `push=<bytes>`:
 
