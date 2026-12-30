@@ -190,10 +190,12 @@ OpenCV window/codec boundary is deliberately left to OpenCV.
   through `vkinterop` with its own explicit DRM syncobj synchronization. The
   pinned `vkinterop 0.3.0` (`view_formats` support included) is the same C
   layer used by `pahoe.Image` M1/M2. A runnable zero-copy demo
-  (`obs-vkinterop/examples/pahoe_vulkan_gyro_obs.py`) exports two
-  `pahoe.Image` DMA-BUF slots directly through `ExternalSender` (no host
-  downloads; 60 FPS 1080p stage + transparent raymarched gyroscope channels on
-  Steam Deck RADV, `uploads=0 downloads=0`, explicit DRM timeline sync).
+  (`examples/integrations/numpy_gpu_demo.py --obs-channel numpy`) evaluates
+  ordinary NumPy expressions on `pahoe.Array`, colorizes the wave field into
+  `pahoe.Image` RGBA8 storage slots with a Slang kernel, and exports those
+  DMA-BUF slots directly through `obs-vkinterop`'s `ExternalSender` (no host
+  downloads; 60 FPS 1080p on Steam Deck RADV, `uploads=0 downloads=0`,
+  explicit DRM timeline sync, NumPy parity max diff `5.36e-06`).
 
 ## ROS 2 recipe
 
