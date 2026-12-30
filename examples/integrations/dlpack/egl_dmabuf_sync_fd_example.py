@@ -26,6 +26,7 @@ import ctypes
 import os
 import select
 import sys
+from pathlib import Path
 
 import numpy as np
 import pahoe
@@ -60,15 +61,8 @@ GL_HANDLE_TYPE_OPAQUE_FD_EXT = 0x9586
 GL_DEDICATED_MEMORY_OBJECT_EXT = 0x9581
 GL_SHADER_STORAGE_BUFFER = 0x90D2
 
-AFFINE_SHADER = """
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
-struct P { uint n; uint mult; uint add; };
-[[vk::push_constant]] ConstantBuffer<P> pc;
-[shader("compute")] [numthreads(64, 1, 1)]
-void affine(uint3 tid : SV_DispatchThreadID) {
-    if (tid.x < pc.n) buf[tid.x] = buf[tid.x] * pc.mult + pc.add;
-}
-"""
+_SHADERS_DIR = Path(__file__).resolve().parent / "shaders"
+AFFINE_SHADER = (_SHADERS_DIR / "affine_u32.slang").read_text(encoding="utf-8")
 
 
 def _load_egl_gl():

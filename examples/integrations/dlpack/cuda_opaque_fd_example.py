@@ -24,6 +24,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import pahoe
@@ -35,15 +36,8 @@ CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD = 1
 CUDA_EXTERNAL_MEMORY_DEDICATED = 1
 CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_FD = 9
 
-AFFINE_SHADER = """
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
-struct P { uint n; uint mult; uint add; };
-[[vk::push_constant]] ConstantBuffer<P> pc;
-[shader("compute")] [numthreads(64, 1, 1)]
-void affine(uint3 tid : SV_DispatchThreadID) {
-    if (tid.x < pc.n) buf[tid.x] = buf[tid.x] * pc.mult + pc.add;
-}
-"""
+_SHADERS_DIR = Path(__file__).resolve().parent / "shaders"
+AFFINE_SHADER = (_SHADERS_DIR / "affine_u32.slang").read_text(encoding="utf-8")
 
 
 class _CUuuid(ctypes.Structure):

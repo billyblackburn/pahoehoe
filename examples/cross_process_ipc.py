@@ -18,20 +18,14 @@ import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pahoe
 from pahoe import dlpack
 
-AFFINE_SHADER = """
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint> buf;
-struct P { uint n; uint mult; uint add; };
-[[vk::push_constant]] ConstantBuffer<P> pc;
-[shader("compute")] [numthreads(64, 1, 1)]
-void affine(uint3 tid : SV_DispatchThreadID) {
-    if (tid.x < pc.n) buf[tid.x] = buf[tid.x] * pc.mult + pc.add;
-}
-"""
+_SHADERS_DIR = Path(__file__).resolve().parent / "shaders"
+AFFINE_SHADER = (_SHADERS_DIR / "affine_u32.slang").read_text(encoding="utf-8")
 
 
 def _send_msg(sock: socket.socket, meta: dict, fds: list[int]) -> None:
