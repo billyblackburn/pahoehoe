@@ -50,6 +50,7 @@ tools, NVIDIA neural SDKs) and when to use them instead of our in-tree bridge, s
 
 ### NumPy NEP-13 / NEP-18 (`__array_ufunc__` / `__array_function__`)
 - [`numpy_example.py`](numpy_example.py) — NumPy ufuncs, `np.fft`, sort, cumsum, quantile
+- [`numpy_gpu_demo.py`](numpy_gpu_demo.py) — “NumPy on Vulkan”: `np.sqrt`/`np.sin`/`np.exp` on `pahoe.Array` with parity/timing check and optional zero-copy OBS stream (Demo 3 code-card video)
 - [`pint_example.py`](pint_example.py) — Pint unit-aware physics arrays (`pahoe.Array` magnitudes, conversions, ufuncs/reductions, zero host transfers)
 - [`emcee_example.py`](emcee_example.py) — vectorized `emcee.EnsembleSampler(..., vectorize=True)` evaluating all walkers' log-posterior in one GPU broadcast pass
 - [`optuna_example.py`](optuna_example.py) — Optuna TPE curve-fit/hyperparameter search over a GPU-resident dataset with zero dataset re-uploads
