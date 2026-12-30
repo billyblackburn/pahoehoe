@@ -3,7 +3,7 @@
 Covers P1/P2 roadmap invariants without adding any runtime dependencies beyond NumPy:
 - Zero eager imports of optional verticals on ``import pahoe*``.
 - Arrow / DataFrame / GeoArrow roundtrips across installed optional engines.
-- Syntax verification of all ``examples/integrations/*.py`` scripts and live execution
+- Syntax verification of all ``examples/integrations/**/*.py`` scripts and live execution
   of scripts whose optional dependencies are installed.
 - Full Array API 2025.12 parity between ``pahoe.{linalg,fft}`` and ``pahoe.array_api.{linalg,fft}``.
 - Syntax and lean-import checks for ``apps/[!_]*.py`` and reference modules.
@@ -107,27 +107,27 @@ ARRAY_API_2025_12_FFT = (
 )
 
 RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
-    "numpy_example.py": (),
-    "dlpack_example.py": (),
-    "all_in_one_interop_showcase.py": (),
-    "safetensors_example.py": (),
-    "pyarrow_example.py": ("pyarrow",),
-    "arrow_stream_example.py": ("pyarrow",),
-    "polars_example.py": ("polars", "pyarrow"),
-    "duckdb_example.py": ("duckdb", "pyarrow"),
-    "narwhals_example.py": ("narwhals", "polars", "pyarrow"),
-    "geoarrow_example.py": ("pyarrow",),
-    "pillow_example.py": ("PIL",),
-    "sklearn_array_api_example.py": ("sklearn", "scipy"),
-    "einops_example.py": ("einops",),
-    "array_api_extra_example.py": ("array_api_extra",),
-    "torch_slang_autograd_example.py": ("torch",),
-    "networkx_backend_example.py": ("networkx",),
-    "zarr_example.py": ("zarr",),
-    "awkward_example.py": ("awkward",),
-    "pint_example.py": ("pint",),
-    "emcee_example.py": ("emcee",),
-    "optuna_example.py": ("optuna",),
+    "numpy/numpy_example.py": (),
+    "dlpack/dlpack_example.py": (),
+    "dlpack/all_in_one_interop_showcase.py": (),
+    "numpy/safetensors_example.py": (),
+    "arrow/pyarrow_example.py": ("pyarrow",),
+    "arrow/arrow_stream_example.py": ("pyarrow",),
+    "arrow/polars_example.py": ("polars", "pyarrow"),
+    "arrow/duckdb_example.py": ("duckdb", "pyarrow"),
+    "arrow/narwhals_example.py": ("narwhals", "polars", "pyarrow"),
+    "arrow/geoarrow_example.py": ("pyarrow",),
+    "numpy/pillow_example.py": ("PIL",),
+    "array_api/sklearn_array_api_example.py": ("sklearn", "scipy"),
+    "array_api/einops_example.py": ("einops",),
+    "array_api/array_api_extra_example.py": ("array_api_extra",),
+    "dlpack/torch_slang_autograd_example.py": ("torch",),
+    "plugins/networkx_backend_example.py": ("networkx",),
+    "plugins/zarr_example.py": ("zarr",),
+    "plugins/awkward_example.py": ("awkward",),
+    "numpy/pint_example.py": ("pint",),
+    "numpy/emcee_example.py": ("emcee",),
+    "numpy/optuna_example.py": ("optuna",),
 }
 
 
@@ -239,8 +239,8 @@ def test_dataframe_and_geo_arrow_smoke(device) -> None:
 
 
 def test_integration_scripts_syntax() -> None:
-    """Every integration script in examples/integrations/*.py must parse cleanly."""
-    scripts = sorted(INTEGRATIONS_DIR.glob("*.py"))
+    """Every integration script in examples/integrations/**/*.py must parse cleanly."""
+    scripts = sorted(INTEGRATIONS_DIR.rglob("*.py"))
     assert len(scripts) >= 25
     for script in scripts:
         ast.parse(script.read_text(encoding="utf-8"), filename=str(script))

@@ -50,7 +50,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   across `scipy.special`, `scipy.fft`, `scipy.linalg`, `scipy.ndimage`, `scipy.signal`, and
   `scipy.stats` + `scipy_bridge.py` + `examples/scipy_quickstart.py` (RADV + VVL and Lavapipe +
   VVL).
-- **Native scikit-learn Array API dispatch** — `examples/integrations/sklearn_array_api_example.py`.
+- **Native scikit-learn Array API dispatch** — `examples/integrations/array_api/sklearn_array_api_example.py`.
   Custom estimators and feature pipelines now live in repo-only `python/pahoe_workloads/` (see below).
 - **Dataframe / Arrow engines** — `arrow/interop.py`, `arrow/table.py`.
   Polars/DuckDB/pandas/PyArrow/DataFusion/Lance/Narwhals/Ibis examples; already in the wider
@@ -69,7 +69,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   imported only when invoked) exposes `pahoe.torch_slang_op(forward_fn, backward_fn)` as a
   `torch.autograd.Function` for custom `[Differentiable]` + `bwd_diff()` Vulkan kernels.
   Milestone 1 stages tensors through CPU DLPack; the zero-copy CUDA/ROCm `vkinterop` transfer
-  path is next. Runnable: [`examples/integrations/torch_slang_autograd_example.py`](../../examples/integrations/torch_slang_autograd_example.py).
+  path is next. Runnable: [`examples/integrations/dlpack/torch_slang_autograd_example.py`](../../examples/integrations/dlpack/torch_slang_autograd_example.py).
 - **Public C/C++ SDK & Rust FFI** — standalone CMake builds install `<pahoe/pahoe.h>`, the
   header-only C++20 RAII wrapper `<pahoe/pahoe.hpp>`, shared libraries, a CMake package
   (`pahoe::pahoe`, `pahoe::pahoe_cpp`, `pahoe::pahoe_slang`), and a pkg-config file; native
@@ -96,7 +96,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   `pahoe_c_smoke` image + image-kernel roundtrips included; M3 verified FFmpeg/GStreamer
   NV12 pipelines, Wayland/EGL display path, and DMA-BUF/PyAV/OpenCV/PipeWire/ROS 2/
   `obs-vkinterop` recipes live in
-  [`examples/integrations/m3_video_display.md`](../../examples/integrations/m3_video_display.md)
+  [`examples/integrations/media/m3_video_display.md`](../../examples/integrations/media/m3_video_display.md)
   (design: [`docs/design/pahoe-image.md`](../design/pahoe-image.md)).
 - **NetworkX backend plugin (`pahoe.networkx_backend`)** — official ``networkx.backends`` entry point
   (`backend="pahoe"` or ``nx.config.backend_priority.algos = ["pahoe"]``): converts
@@ -105,7 +105,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   weighted shortest paths (GPU fixed-point relaxation), and connected/weak/strong components
   on Vulkan via cached Slang kernels; import stays lazy (importing NetworkX does not import
   ``pahoe``) and ``networkx`` stays an optional extra. Runnable:
-  [`examples/integrations/networkx_backend_example.py`](../../examples/integrations/networkx_backend_example.py).
+  [`examples/integrations/plugins/networkx_backend_example.py`](../../examples/integrations/plugins/networkx_backend_example.py).
 - **Zarr v3 GPU codec plugin (`pahoe.zarr_codecs`)** — official ``zarr.codecs`` entry points
   (``pahoe.bitround``, ``pahoe.fixed_scale_offset``, ``pahoe.delta``, ``pahoe.byte_shuffle``)
   implementing ``ArrayArrayCodec`` / ``BytesBytesCodec`` + ``SupportsSyncCodec`` on Vulkan via
@@ -114,7 +114,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   Bidirectionally lazy (importing ``pahoe`` / ``pahoe.zarr_codecs`` never imports ``zarr``;
   importing ``zarr`` never imports ``pahoe`` until a ``pahoe.*`` codec resolves); ``zarr>=3.0``
   stays an optional extra. Runnable:
-  [`examples/integrations/zarr_example.py`](../../examples/integrations/zarr_example.py).
+  [`examples/integrations/plugins/zarr_example.py`](../../examples/integrations/plugins/zarr_example.py).
 - **Awkward Array 2.x ragged GPU bridge (`pahoe.awkward`)** — lazy bridge over Arrow C Data
   (``from_awkward``/``to_awkward``) plus segmented Vulkan Slang kernels for ``list``,
   ``large_list``, and ``fixed_size_list`` layouts (``list_counts``, ``list_sum``, ``list_mean``,
@@ -122,7 +122,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   ``list_broadcast``, ``list_softmax``, ``list_cumsum``), ``map_leaves`` via ``ak.transform``,
   and ``make_behavior()``; stays 100% GPU-resident on ``pahoe.arrow.Column`` with zero host
   transfers and keeps ``awkward>=2.6`` optional. Runnable:
-  [`examples/integrations/awkward_example.py`](../../examples/integrations/awkward_example.py).
+  [`examples/integrations/plugins/awkward_example.py`](../../examples/integrations/plugins/awkward_example.py).
 
 ## Roadmap TODOs
 

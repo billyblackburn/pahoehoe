@@ -30,7 +30,7 @@ def _run_script(name: str, *, timeout: float = 180.0) -> str:
 def test_ffmpeg_nv12_demo():
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         pytest.skip("ffmpeg/ffprobe CLI not available")
-    out = _run_script("ffmpeg_nv12_example.py")
+    out = _run_script("media/ffmpeg_nv12_example.py")
     assert "FFmpeg NV12 pipeline OK" in out
     assert "zero host transfers in image stage" in out
     assert "FFV1 lossless bit-exact" in out
@@ -40,7 +40,7 @@ def test_ffmpeg_nv12_demo():
 def test_gstreamer_nv12_demo():
     if shutil.which("gst-launch-1.0") is None:
         pytest.skip("gst-launch-1.0 not available")
-    out = _run_script("gstreamer_nv12_example.py")
+    out = _run_script("media/gstreamer_nv12_example.py")
     assert "GStreamer NV12 pipeline OK" in out
     assert "zero host transfers in image stage" in out
     assert "raw NV12 roundtrip bit-exact" in out
@@ -48,10 +48,10 @@ def test_gstreamer_nv12_demo():
 
 
 def test_wayland_nv12_presenter_demo():
-    out = _run_script("wayland_nv12_presenter_example.py")
+    out = _run_script("media/wayland_nv12_presenter_example.py")
     assert ("Wayland presenter OK" in out) or ("SKIP:" in out)
 
 
 def test_egl_zero_copy_display_demo():
-    out = _run_script("vulkan_compute_to_egl_texture.py", timeout=120.0)
+    out = _run_script("dlpack/vulkan_compute_to_egl_texture.py", timeout=120.0)
     assert ("vulkan_compute_to_egl_texture.py OK" in out) or ("[skip]" in out)

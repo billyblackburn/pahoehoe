@@ -125,8 +125,8 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbin
 | [**Arrow C Data**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — Arrow capsules, Kleene nulls (`tests/conformance/arrow/`) |
 | [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — GPU hot paths (`tests/conformance/numpy_protocol/`) |
 
-- **Core 2D primitive:** [`pahoe.Image`](docs/design/pahoe-image.md) — `DMA_BUF`/`OPAQUE_FD` 2D & NV12 images, Slang image/sampler kernels, GPU color/resize conversions, and [FFmpeg · GStreamer · Wayland · EGL](examples/integrations/m3_video_display.md).
-- **Optional lazy plugins:** [NetworkX](examples/integrations/networkx_backend_example.py) (`backend="pahoe"`), [Zarr v3 codecs](examples/integrations/zarr_example.py), and [Awkward Array 2.x](examples/integrations/awkward_example.py).
+- **Core 2D primitive:** [`pahoe.Image`](docs/design/pahoe-image.md) — `DMA_BUF`/`OPAQUE_FD` 2D & NV12 images, Slang image/sampler kernels, GPU color/resize conversions, and [FFmpeg · GStreamer · Wayland · EGL](examples/integrations/media/m3_video_display.md).
+- **Optional lazy plugins:** [NetworkX](examples/integrations/plugins/networkx_backend_example.py) (`backend="pahoe"`), [Zarr v3 codecs](examples/integrations/plugins/zarr_example.py), and [Awkward Array 2.x](examples/integrations/plugins/awkward_example.py).
 
 Full matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/README.md) · Stability & module scope: [`docs/README.md#api-stability--module-scope`](docs/README.md#api-stability--module-scope) · Tests: `pytest tests/conformance/`.
 
@@ -298,14 +298,14 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 ## Explore more
 
 **Flagship paths**
-- **NumPy & Array API:** [`examples/quickstart.py`](examples/quickstart.py) · [`numpy_gpu_demo.py`](examples/integrations/numpy_gpu_demo.py) (NumPy API → `pahoe.Array` → Slang → OBS)
-- **SciPy & scikit-learn:** [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) · [`sklearn_array_api_example.py`](examples/integrations/sklearn_array_api_example.py) (native `array_api_dispatch=True`)
-- **Arrow & data engines:** [`pyarrow_example.py`](examples/integrations/pyarrow_example.py) · [`polars_example.py`](examples/integrations/polars_example.py) · [`duckdb_example.py`](examples/integrations/duckdb_example.py)
-- **PyTorch & Slang autograd:** [`torch_slang_autograd_example.py`](examples/integrations/torch_slang_autograd_example.py)
-- **2D images, media & zero-copy interop:** [`docs/design/pahoe-image.md`](docs/design/pahoe-image.md) · [`m3_video_display.md`](examples/integrations/m3_video_display.md) · [`all_in_one_interop_showcase.py`](examples/integrations/all_in_one_interop_showcase.py) · sister repos [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) / [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe)
+- **NumPy & Array API:** [`examples/quickstart.py`](examples/quickstart.py) · [`numpy_gpu_demo.py`](examples/integrations/numpy/numpy_gpu_demo.py) (NumPy API → `pahoe.Array` → Slang → OBS)
+- **SciPy & scikit-learn:** [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) · [`sklearn_array_api_example.py`](examples/integrations/array_api/sklearn_array_api_example.py) (native `array_api_dispatch=True`)
+- **Arrow & data engines:** [`pyarrow_example.py`](examples/integrations/arrow/pyarrow_example.py) · [`polars_example.py`](examples/integrations/arrow/polars_example.py) · [`duckdb_example.py`](examples/integrations/arrow/duckdb_example.py)
+- **PyTorch & Slang autograd:** [`torch_slang_autograd_example.py`](examples/integrations/dlpack/torch_slang_autograd_example.py)
+- **2D images, media & zero-copy interop:** [`docs/design/pahoe-image.md`](docs/design/pahoe-image.md) · [`m3_video_display.md`](examples/integrations/media/m3_video_display.md) · [`all_in_one_interop_showcase.py`](examples/integrations/dlpack/all_in_one_interop_showcase.py) · sister repos [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) / [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe)
 
 **Reference**
-- **Full integration catalogue (rest of the 51 tools):** [`examples/integrations/README.md`](examples/integrations/README.md) · [`ecosystem_guide.md`](examples/integrations/ecosystem_guide.md)
+- **Full integration catalogue (by surface):** [`examples/integrations/README.md`](examples/integrations/README.md) · [`ecosystem_guide.md`](examples/integrations/ecosystem_guide.md)
 - **Docs, repo layout & env vars:** [`docs/README.md`](docs/README.md) · [`docs/standards/README.md`](docs/standards/README.md) · [`benchmarks/README.md`](benchmarks/README.md)
 - **Native SDKs & apps:** [`csrc/README.md`](csrc/README.md) (C11 / C++20 / [Rust](examples/rust/README.md)) · [`apps/README.md`](apps/README.md)
 

@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
             f"<code>SamplerState</code> → <code>RWTexture2D</code> swirl/vignette kernel → RGBA8.</p>"
             f"<p>Image graph stats per frame: <code>uploads=0</code>, <code>downloads=1</code> (final display copy), "
             f"zero custom host transfers. For native Wayland/EGL presentation see "
-            f"<code>examples/integrations/wayland_nv12_presenter_example.py</code> and "
+            f"<code>examples/integrations/media/wayland_nv12_presenter_example.py</code> and "
             f"<code>vulkan_compute_to_egl_texture.py</code>.</p>"
         )
         controls = (
