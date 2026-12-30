@@ -117,8 +117,6 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "arrow/geoarrow_example.py": ("pyarrow",),
     "numpy/pillow_example.py": ("PIL",),
     "array_api/sklearn_array_api_example.py": ("sklearn", "scipy"),
-    "array_api/einops_example.py": ("einops",),
-    "array_api/array_api_extra_example.py": ("array_api_extra",),
     "dlpack/torch_slang_autograd_example.py": ("torch",),
     "plugins/networkx_backend_example.py": ("networkx",),
     "plugins/zarr_example.py": ("zarr",),

@@ -23,7 +23,7 @@ with sklearn.config_context(array_api_dispatch=True):
     pred = model.predict(X_gpu)  # stays a pahoe.Array on GPU
 ```
 
-## Runnable scripts
+## Flagship scripts
 
 | Script | What it shows | Optional dep |
 | --- | --- | --- |
@@ -31,6 +31,5 @@ with sklearn.config_context(array_api_dispatch=True):
 | [`sklearn_array_api_example.py`](sklearn_array_api_example.py) | Native `array_api_dispatch=True` (`StandardScaler`, `Ridge`, `PCA`, `GaussianNB`, `r2_score`) | `scikit-learn`, `scipy` |
 | [`xarray_example.py`](xarray_example.py) | Labeled `DataArray` compute, `apply_ufunc` FFT, NetCDF round-trip | `xarray` |
 | [`dask_example.py`](dask_example.py) | `map_blocks` chunk-by-chunk Vulkan compute | `dask` |
-| [`einops_example.py`](einops_example.py) | `rearrange` / `reduce` / `repeat` on `pahoe.Array` via a tiny backend shim | `einops` |
-| [`array_api_extra_example.py`](array_api_extra_example.py) | `one_hot`, `pad`, `cov`, `atleast_nd`, `isclose` | `array-api-extra` |
-| [`pypde_example.py`](pypde_example.py) | Periodic diffusion parity vs GPU finite differences | `py-pde` |
+
+Any other Array API-compatible library (e.g. `array-api-extra`, `einops` via backend shim, PDE/stats solvers) works over the same `pahoe.array_api` namespace — see [`../ecosystem_guide.md`](../ecosystem_guide.md).

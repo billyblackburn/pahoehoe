@@ -84,7 +84,14 @@ if(SKBUILD)
     if(TARGET pahoe_slang)
         install(TARGETS pahoe_slang LIBRARY DESTINATION pahoe)
     endif()
-    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/" DESTINATION pahoe/_shaders)
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/"
+        DESTINATION pahoe/_shaders
+        PATTERN "domains" EXCLUDE
+        PATTERN "domains/*" EXCLUDE
+        PATTERN "mini_llama.slang" EXCLUDE
+        PATTERN "gguf_quant.slang" EXCLUDE
+        PATTERN "hmc.slang" EXCLUDE
+    )
 elseif(PAHOE_BUILD_C_SDK)
     install(TARGETS pahoe EXPORT pahoeTargets
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
