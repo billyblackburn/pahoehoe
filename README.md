@@ -96,20 +96,20 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 **pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
 
-- **Linux + Vulkan, RADV primary.** Linux already has Python and `libvulkan`; on AMD systems Mesa/RADV ships with the OS (Steam Deck/SteamOS, Linux desktops), so there is no CUDA toolkit or vendor SDK to install. RADV is the reference target; the same wheel runs on Intel ANV, NVIDIA drivers, and CPU Lavapipe. Windows and macOS are out of scope.
-- **Python as thin orchestrator, `numpy` as the only contract.** Hot loops compile to Slang/SPIR-V; Python handles arrays, orchestration, glue, and existing libraries. `numpy` is the universal array/semantics contract on this stack; everything else is opt-in/lazy or reached through a standard protocol — no CUDA/ROCm/LLVM stack in the core wheel.
-- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 let existing array code and libraries target `pahoe.Array`; DLPack moves tensors to/from framework and GPU memory; Arrow C Data meets columnar engines at zero-copy boundaries; `pahoe.Image` DMA-BUF/DRM sync meets FFmpeg, GStreamer, OBS, Wayland, and EGL. Without conformance it would be another GPU array silo; conformance tests make the claim falsifiable.
+- **Linux + Vulkan, RADV primary.** Linux Mesa ships both **RADV** (AMD, primary reference target on SteamOS/Steam Deck and Linux desktops) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA drivers and CPU Lavapipe. Slang is bundled in-process, so no vendor compute toolkit or C/shader toolchain install is required.
+- **Python as thin orchestrator, `numpy` as the only contract.** Hot loops compile to Slang/SPIR-V; Python handles arrays, orchestration, glue, and existing libraries. `numpy` is the universal array/semantics contract on this stack; everything else is opt-in/lazy or reached through a standard protocol — no CUDA, ROCm, PyTorch, or JAX runtime in the core wheel.
+- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 let existing array code and libraries target `pahoe.Array`; DLPack moves tensors to/from framework and GPU memory; Arrow C Data meets columnar engines at zero-copy boundaries; Linux DMA-BUF/DRM sync (`pahoe.Image`) meets FFmpeg, GStreamer, OBS, Wayland, and EGL. Without conformance it would be another GPU array silo; conformance tests make the claim falsifiable.
 - **Familiar syntax, explicit ownership, honest fallbacks.** Standard `np.*` / Array API calls dispatch to Slang kernels; one `pahoe.Device` per array; unported ops stage via NumPy, stay on the same device, and show up in `device.stats()`; `pahoe.show(kern)` reflects the actual ABI and SHA-256 SPIR-V cache.
 
 ### How it differs
 
 | Project | Primary shape | Where pahoehoe differs |
 | --- | --- | --- |
-| **CuPy** | NumPy-compatible array library on CUDA/ROCm | Vendor-GPU/toolkit-first; pahoehoe is a Vulkan/Linux bridge with Array API / NEP-13/18 plus Arrow and media DMA-BUF handoff |
-| **JAX / PyTorch** | Full array/ML frameworks and compilers | You opt into their runtime and large dependency stack; pahoehoe stays thin and lets upstream libraries own the framework while offloading kernels and handoffs |
-| **Numba / Triton** | JIT/DSL kernel compilers | Triton is CUDA/ROCm-focused; Numba spans CPU/CUDA with its own JIT; pahoehoe ships a prebuilt Slang/Vulkan runtime with standard array, data, and media interfaces |
-| **wgpu-py / raw Vulkan bindings** | Low-level GPU API access | They expose the API; pahoehoe supplies NumPy/Array API semantics, DLPack/Arrow bridges, and `pahoe.Image` external-memory plumbing |
-| **Taichi** | Embedded DSL with its own compiler/runtime | DSL-centric; pahoehoe is standards-first and drop-in for existing Python libraries |
+| **CuPy** | NumPy-compatible array library on CUDA/ROCm | Cross-vendor Vulkan/Linux bridge with Arrow and DMA-BUF handoff |
+| **JAX / PyTorch** | Full array/ML frameworks and compilers | Thin runtime; upstream libraries own the framework |
+| **Numba / Triton** | JIT/DSL kernel compilers | Prebuilt Slang/Vulkan runtime with array, data, and media ports |
+| **wgpu-py / raw Vulkan** | Low-level GPU API access | Adds NumPy/Array API semantics, DLPack/Arrow, and `pahoe.Image` |
+| **Taichi** | Embedded DSL with its own compiler/runtime | Standards-first; plugs into existing Python libraries |
 
 > *Built for humans and coding agents — [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
