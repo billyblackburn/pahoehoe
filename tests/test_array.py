@@ -1021,3 +1021,33 @@ def test_complex_predicates_shape_and_concat(dev):
 
     with pytest.raises(ValueError, match="at least one dimension"):
         pahoe.nonzero(pahoe.asarray(1, dtype=pahoe.int32, device=dev))
+
+
+def test_array_internal_modules_private_one_way_dag():
+    """Enforce that split array modules stay private (`_array_*`) with zero imports from `pahoe.array`."""
+    import ast
+    from pathlib import Path
+
+    pkg_dir = Path(__file__).resolve().parent.parent / "python" / "pahoe"
+    public_splits = sorted(p.name for p in pkg_dir.glob("array_*.py"))
+    assert public_splits == [], f"Internal split modules must be underscore-prefixed: {public_splits}"
+
+    private_splits = sorted(pkg_dir.glob("_array_*.py"))
+    expected = {
+        "_array_core.py",
+        "_array_ufuncs.py",
+        "_array_indexing.py",
+        "_array_order.py",
+        "_array_numpy_protocol.py",
+        "_array_api_namespace.py",
+    }
+    assert {p.name for p in private_splits} == expected
+
+    for path in private_splits:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "array":
+                raise AssertionError(f"{path.name}:{node.lineno} imports from façade `array` (breaks one-way DAG)")
+            if isinstance(node, ast.Import) and any(a.name in ("pahoe.array", "array") for a in node.names):
+                raise AssertionError(f"{path.name}:{node.lineno} imports `array` (breaks one-way DAG)")
+

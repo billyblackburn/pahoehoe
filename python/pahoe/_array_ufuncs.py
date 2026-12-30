@@ -1,4 +1,4 @@
-"""array_ufuncs — elementwise unary/binary ops split out of pahoe.array (internal module)."""
+"""_array_ufuncs — elementwise unary/binary ops split out of pahoe.array (internal module)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
-from .array import (
+from ._array_core import (
     _ALL_INT_DTYPES,
     _DTYPE_CODES,
     _INT_OP_CODES,
@@ -546,7 +546,7 @@ def nan_to_num(
     posinf: Optional[float] = None,
     neginf: Optional[float] = None,
 ) -> Array:
-    from .array_indexing import where
+    from ._array_indexing import where
     x = _as_gpu(x)
     if x.dtype == float64:
         fi = np.finfo(np.float64)

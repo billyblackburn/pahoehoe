@@ -1,4 +1,4 @@
-"""order — split out of pahoe.array (internal module)."""
+"""_array_order — split out of pahoe.array (internal module)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .array import (
+from ._array_core import (
     _SCAN_TILE,
     Array,
     _alloc_out,
@@ -31,31 +31,35 @@ from .array import (
     any,
     arange,
     asarray,
-    bitwise_invert,
     bool_,
-    concat,
     cumsum,
     default_device,
     diff,
-    equal,
     expand_dims,
     flip,
     float32,
     float64,
     full,
     int32,
-    isnan,
-    less,
     linspace,
-    logical_not,
     max,
     min,
-    minimum,
-    negative,
     permute_dims,
     sum,
-    where,
     zeros,
+)
+from ._array_indexing import (
+    concat,
+    where,
+)
+from ._array_ufuncs import (
+    bitwise_invert,
+    equal,
+    isnan,
+    less,
+    logical_not,
+    minimum,
+    negative,
 )
 from .runtime import Buffer, Device
 

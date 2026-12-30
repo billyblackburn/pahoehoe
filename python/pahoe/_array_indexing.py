@@ -1,4 +1,4 @@
-"""indexing — split out of pahoe.array (internal module)."""
+"""_array_indexing — split out of pahoe.array (internal module)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .array import (
+from ._array_core import (
     _ALL_INT_DTYPES,
     _INT_OP_CODES,
     _NO_VALUE,
@@ -19,9 +19,6 @@ from .array import (
     _as_gpu,
     _broadcast_shapes,
     _broadcast_strides,
-    _c64_dispatch,
-    _c128_shape_kernel,
-    _c128_shape_push,
     _can_gpu_int,
     _cast,
     _copy_buffer_gpu,
@@ -44,7 +41,6 @@ from .array import (
     _require_float64,
     _row_major_strides,
     _scalar_dtype,
-    abs,
     all,
     any,
     arange,
@@ -52,7 +48,6 @@ from .array import (
     astype,
     bool_,
     broadcast_to,
-    clip,
     complex64,
     complex128,
     copy,
@@ -62,22 +57,29 @@ from .array import (
     float32,
     float64,
     full,
-    hypot,
-    imag,
     int32,
     int64,
+    ravel,
+    uint32,
+    uint64,
+    zeros,
+)
+from ._array_ufuncs import (
+    _c64_dispatch,
+    _c128_shape_kernel,
+    _c128_shape_push,
+    abs,
+    clip,
+    hypot,
+    imag,
     isfinite,
     isinf,
     isnan,
     logical_and,
     logical_not,
     logical_or,
-    ravel,
     real,
     remainder,
-    uint32,
-    uint64,
-    zeros,
 )
 from .runtime import Buffer, Device
 
@@ -621,7 +623,7 @@ def scatter_add(
             v_exp = v_b.reshape((m,))
             dst_n = out.size
 
-        from .array_order import argsort, searchsorted
+        from ._array_order import argsort, searchsorted
         order = argsort(idx_norm)
         s_idx = take(idx_norm, order, axis=None, mode="wrap")
         s_val = take(v_exp, order, axis=None, mode="wrap")
