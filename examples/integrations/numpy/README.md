@@ -16,9 +16,7 @@ s = np.cumsum(y)            # NEP-18 array function stays on GPU
 result = s.to_numpy()       # explicit host transfer only when needed
 ```
 
-## Runnable scripts
-
-**Core & scientific computing**
+## Flagship scripts
 
 | Script | What it shows | Optional dep |
 | --- | --- | --- |
@@ -27,22 +25,6 @@ result = s.to_numpy()       # explicit host transfer only when needed
 | [`pint_example.py`](pint_example.py) | Unit-aware `pint.Quantity` arrays directly over `pahoe.Array` (zero host transfers) | `pint` |
 | [`emcee_example.py`](emcee_example.py) | Vectorized `emcee.EnsembleSampler` GPU log-posterior | `emcee` |
 | [`optuna_example.py`](optuna_example.py) | Optuna TPE curve-fit over a GPU-resident dataset | `optuna` |
-
-**Scientific I/O, imaging, geometry & reference helpers**
-
-| Script | What it shows | Optional dep |
-| --- | --- | --- |
-| [`h5py_example.py`](h5py_example.py) | Windowed HDF5 read, GPU transform, windowed write | `h5py` |
-| [`rasterio_example.py`](rasterio_example.py) | Windowed GeoTIFF read, GPU NDVI, COG output | `rasterio` |
 | [`pillow_example.py`](pillow_example.py) | PNG load/save with GPU luminance, FFT blur, Sobel edges | `pillow` |
-| [`skimage_example.py`](skimage_example.py) | Otsu/labeling + GPU FFT blur and Sobel edges | `scikit-image` |
-| [`soundfile_example.py`](soundfile_example.py) | WAV I/O with GPU FFT low-pass filtering | `soundfile` |
-| [`laspy_example.py`](laspy_example.py) | LAS point-cloud radial math on GPU | `laspy` |
-| [`trimesh_example.py`](trimesh_example.py) | GPU vertex normalization + PLY round-trip | `trimesh` |
-| [`pyvista_example.py`](pyvista_example.py) | GPU height field + PyVista offscreen render | `pyvista` |
-| [`sklearn_example.py`](sklearn_example.py) | GPU FFT features → NumPy handoff → native sklearn | `scikit-learn` |
-| [`sklearn_style_example.py`](sklearn_style_example.py) | Repo-only `pahoe_workloads.features` `FeaturePipeline` | `polars`, `pyarrow` |
-| [`arviz_example.py`](arviz_example.py) | Repo-only `pahoe_workloads.mcmc` → `to_arviz()` | `arviz` |
-| [`safetensors_example.py`](safetensors_example.py) | Repo-only `pahoe_workloads.safetensors` save/load/metadata | NumPy only |
 
-Also see [`ipython_magic.md`](ipython_magic.md) for optional Jupyter/IPython helpers.
+Scientific I/O libraries (HDF5/h5py, Rasterio, scikit-image, soundfile, laspy, trimesh, PyVista) follow the same `pahoe.asarray` chunk/window pattern — see [`../ecosystem_guide.md`](../ecosystem_guide.md). For optional Jupyter/IPython helpers, see [`ipython_magic.md`](ipython_magic.md).

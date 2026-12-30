@@ -1,6 +1,6 @@
 """Native scikit-learn Array API dispatch on pahoe.Array (GPU-resident estimators).
 
-Stepping in for: the NumPy handoff used by ``sklearn_example.py`` for the subset of
+Stepping in for: manual NumPy CPU handoff for the subset of
 scikit-learn estimators and metrics tagged for ``array_api_dispatch=True``. With
 ``SCIPY_ARRAY_API=1`` set before importing SciPy/scikit-learn and
 ``sklearn.config_context(array_api_dispatch=True)``, estimators receive

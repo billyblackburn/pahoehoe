@@ -4,7 +4,7 @@
 
 Dataframe and SQL engines exchange nullable columns and multi-chunk streams with `pahoe.arrow` via the Arrow C Data Interface (`__arrow_c_array__` / `__arrow_c_stream__`) with Kleene null propagation.
 
-## Quick start (PyArrow / Polars / DuckDB)
+## Quick start (Polars + `pahoe.arrow`)
 
 ```python
 import pahoe
@@ -18,7 +18,7 @@ out = df.with_columns(
 ).collect()
 ```
 
-## Runnable scripts
+## Flagship scripts
 
 | Script | What it shows | Optional dep |
 | --- | --- | --- |
@@ -26,11 +26,6 @@ out = df.with_columns(
 | [`polars_example.py`](polars_example.py) | `polars_expr` inline GPU expression in a `LazyFrame` | `polars`, `pyarrow` |
 | [`duckdb_example.py`](duckdb_example.py) | `register_duckdb_udf` called directly from SQL | `duckdb`, `pyarrow` |
 | [`arrow_stream_example.py`](arrow_stream_example.py) | Custom `__arrow_c_array__` / multi-chunk `__arrow_c_stream__` producers | `pyarrow` |
-| [`pandas_example.py`](pandas_example.py) | `pandas_apply`, `Column.from_pandas` / `to_pandas` | `pandas`, `pyarrow` |
-| [`narwhals_example.py`](narwhals_example.py) | Dataframe-agnostic GPU pipeline across pandas / Polars / PyArrow | `narwhals`, `polars`, `pyarrow` |
-| [`ibis_example.py`](ibis_example.py) | Ibis join/group_by on DuckDB + GPU Arrow math + Parquet | `ibis-framework`, `duckdb`, `pyarrow` |
-| [`datafusion_example.py`](datafusion_example.py) | DataFusion SQL plans over Arrow + GPU math + Parquet | `datafusion`, `pyarrow` |
-| [`lance_example.py`](lance_example.py) | Versioned Lance dataset scan + GPU math + time travel | `pylance`, `pyarrow` |
 | [`geoarrow_example.py`](geoarrow_example.py) | GeoArrow points and GeoParquet export | `pyarrow` |
-| [`geopandas_example.py`](geopandas_example.py) | `to_geopandas` GeoDataFrame bridge | `geopandas`, `pyarrow` |
-| [`lonboard_example.py`](lonboard_example.py) | `to_lonboard_layer` map layer bridge | `lonboard`, `pyarrow` |
+
+Other Arrow-compatible engines (pandas, Narwhals, Ibis, DataFusion, Lance, GeoPandas, Lonboard) share this exact same C Data / GeoArrow boundary — see [`../ecosystem_guide.md`](../ecosystem_guide.md).

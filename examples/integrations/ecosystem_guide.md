@@ -23,7 +23,7 @@ C library — including apps and runtimes that do not fit neatly under one surfa
 
 | Ecosystem | Best fit | Status / entry point |
 | --- | --- | --- |
-| **scikit-learn** (`array_api_dispatch=True`) | `pahoe.array_api` | **Runnable** — [`sklearn_array_api_example.py`](array_api/sklearn_array_api_example.py); CPU handoff for all estimators in [`sklearn_example.py`](numpy/sklearn_example.py) |
+| **scikit-learn** (`array_api_dispatch=True`) | `pahoe.array_api` | **Runnable** — [`sklearn_array_api_example.py`](array_api/sklearn_array_api_example.py) (native Array API dispatch on `pahoe.Array`) |
 | **einops** (`rearrange`/`reduce`/`repeat`) | `pahoe.array_api` / Array methods | **Runnable** — [`einops_example.py`](array_api/einops_example.py) with a tiny backend shim for einops 0.8.x |
 | **array-api-extra** | `pahoe.array_api` | **Runnable** — [`array_api_extra_example.py`](array_api/array_api_extra_example.py) |
 | **Awkward Array 2.x** | `pahoe.awkward` (Arrow C Data + segmented ragged kernels) | **Runnable** — [`awkward_example.py`](plugins/awkward_example.py) |
@@ -65,7 +65,7 @@ SCIPY_ARRAY_API=1 python examples/integrations/array_api/sklearn_array_api_examp
 `Ridge`, `PCA`, `GaussianNB`, and `r2_score` on `pahoe.Array` inputs and verifies parity
 against CPU scikit-learn. For untagged estimators, or when a library path still needs
 NumPy-only ops, use the explicit GPU-feature-prep → `to_numpy()` handoff in
-[`sklearn_example.py`](numpy/sklearn_example.py) and `pahoe_workloads.features.FeaturePipeline`.
+repo-only `pahoe_workloads.features.FeaturePipeline`.
 
 ### einops
 
