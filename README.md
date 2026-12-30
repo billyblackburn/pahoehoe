@@ -291,8 +291,16 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ## Explore more
 
+**Flagship paths**
+- **NumPy & Array API:** [`examples/quickstart.py`](examples/quickstart.py) · [`numpy_gpu_demo.py`](examples/integrations/numpy_gpu_demo.py) (NumPy API → `pahoe.Array` → Slang → OBS)
+- **SciPy & scikit-learn:** [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) · [`sklearn_array_api_example.py`](examples/integrations/sklearn_array_api_example.py) (native `array_api_dispatch=True`)
+- **Arrow & data engines:** [`pyarrow_example.py`](examples/integrations/pyarrow_example.py) · [`polars_example.py`](examples/integrations/polars_example.py) · [`duckdb_example.py`](examples/integrations/duckdb_example.py)
+- **PyTorch & Slang autograd:** [`torch_slang_autograd_example.py`](examples/integrations/torch_slang_autograd_example.py)
+- **2D images, media & zero-copy interop:** [`m3_video_display.md`](examples/integrations/m3_video_display.md) · [`all_in_one_interop_showcase.py`](examples/integrations/all_in_one_interop_showcase.py) · sister repos [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) / [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe)
+
+**Reference**
+- **Full integration catalogue (rest of the 51 tools):** [`examples/integrations/README.md`](examples/integrations/README.md) · [`ecosystem_guide.md`](examples/integrations/ecosystem_guide.md)
 - **Docs, repo layout & env vars:** [`docs/README.md`](docs/README.md) · [`docs/standards/README.md`](docs/standards/README.md) · [`benchmarks/README.md`](benchmarks/README.md)
-- **Integrations & zero-copy interop (51 tools):** [`examples/integrations/README.md`](examples/integrations/README.md) · [All-in-One Interop Showcase](examples/integrations/all_in_one_interop_showcase.py) · [Ecosystem guide](examples/integrations/ecosystem_guide.md)
 - **2D images (`pahoe.Image`), native SDKs & apps:** [`docs/design/pahoe-image.md`](docs/design/pahoe-image.md) · [`csrc/README.md`](csrc/README.md) (C11 / C++20 / [Rust](examples/rust/README.md)) · [`apps/README.md`](apps/README.md)
 
 *Scope: `pahoehoe` stays a lean GPU kernel and interop bridge — full solvers, training/inference frameworks, and dataframe engines stay upstream.*
