@@ -1135,7 +1135,7 @@ def _np_array_split(ary, indices_or_sections, axis=0):
         sizes = [0] + extras * [neach + 1] + (nsections - extras) * [neach]
         div_points = np.cumsum(sizes, dtype=np.int64).tolist()
     else:
-        div_points = [0] + [int(x) for x in indices_or_sections] + [ntotal]
+        div_points = [0] + [int(x) + ntotal if int(x) < 0 else int(x) for x in indices_or_sections] + [ntotal]
     out = []
     for i in range(len(div_points) - 1):
         start = builtins.max(0, builtins.min(ntotal, div_points[i]))
@@ -1443,7 +1443,8 @@ def _np_cov(m, y=None, rowvar=True, bias=False, ddof=None, fweights=None, aweigh
         w = aw_t if w is None else w * aw_t
 
     if w is None:
-        avg = mean(x, axis=1, keepdims=True)
+        # Use sum / N rather than mean so constant float32 rows yield exact 0.0 variance.
+        avg = sum(x, axis=1, keepdims=True) / float(x.shape[1])
         fact = x.shape[1] - ddof
         if fact <= 0:
             fact = 0
@@ -1454,15 +1455,18 @@ def _np_cov(m, y=None, rowvar=True, bias=False, ddof=None, fweights=None, aweigh
     else:
         w_sum = sum(w)
         avg = sum(x * reshape(w, (1, -1)), axis=1, keepdims=True) / w_sum
-        if fweights is None:
-            w_sum2 = sum(w * w)
-            fact = w_sum - (w_sum2 / w_sum) * ddof
-        else:
+        if aweights is None:
             fact = w_sum - ddof
+        elif ddof == 0:
+            fact = w_sum
+        else:
+            w_sum2 = sum(w * aw_t)
+            fact = w_sum - (w_sum2 / w_sum) * ddof
         xm = x - avg
         xmt = xm * reshape(w, (1, -1))
         xt = permute_dims(conj(xm), (1, 0)) if _is_complex_dtype(xm.dtype) else permute_dims(xm, (1, 0))
-        c = matmul(xmt, xt) / fact
+        raw_c = matmul(xmt, xt) / fact
+        c = where(fact <= 0, full_like(raw_c, math.nan), raw_c)
 
     if c.shape == (1, 1):
         return reshape(c, ())
@@ -1777,6 +1781,12 @@ def _np_einsum(*operands, out=None, casting="safe", optimize=False, **kwargs):
         ell_out = [f"__e{i}" for i in range(ell_len)]
         non_ell = sorted(c for c, cnt in counts.items() if cnt == 1 and not c.startswith("__e"))
         out_labels = ell_out + non_ell
+
+    if len(set(out_labels)) != len(out_labels):
+        raise ValueError("einstein sum subscripts string includes output subscript multiple times")
+    input_label_set = {c for lbls in in_labels for c in lbls}
+    if not set(out_labels).issubset(input_label_set):
+        raise ValueError("einstein sum subscripts string included output subscript which never appeared in an input")
 
     # Broadcast size-1 dims across shared ellipsis/explicit labels where needed.
     label_dims: dict[str, int] = {}

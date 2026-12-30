@@ -451,3 +451,145 @@ def test_kron_cov_corrcoef_pad_einsum(dev):
     res = np.einsum("ij,jk->ik", a, b, out=out)
     assert res is out
     np.testing.assert_allclose(out.to_numpy(), np.einsum("ij,jk->ik", a_np, b_np), rtol=1e-5, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# 4. Guardrail regressions: direct dunders, foreign deferral, strict edge cases
+# ---------------------------------------------------------------------------
+
+class _ForeignArrayFuncObj:
+    """Minimal NEP-18 wrapper verifying pahoe.Array defers on mixed inputs."""
+
+    def __array_function__(self, func, types, args, kwargs):
+        return ("foreign", func.__name__)
+
+
+def test_direct_dunder_not_implemented_on_unimplemented_ops(dev):
+    a = pahoe.asarray(np.array([1.0, 2.0, 3.0], dtype=np.float32), device=dev)
+    for name in sorted(EXPLICIT_NOT_IMPLEMENTED_NP_NEP18):
+        func = getattr(np, name)
+        assert a.__array_function__(func, (type(a),), (a,), {}) is NotImplemented, f"np.{name}"
+    for name in sorted(EXPLICIT_NOT_IMPLEMENTED_LINALG_NEP18):
+        func = getattr(np.linalg, name)
+        assert a.__array_function__(func, (type(a),), (a,), {}) is NotImplemented, f"np.linalg.{name}"
+    assert a.__array_ufunc__(np.isnat, "__call__", a) is NotImplemented
+
+
+def test_foreign_deferral_on_new_nep18_handlers(dev):
+    a = pahoe.asarray(np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), device=dev)
+    foreign = _ForeignArrayFuncObj()
+    ma = np.ma.array(np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32), mask=[[True, False], [False, False]])
+
+    for func, args, kwargs in (
+        (np.einsum, ("ij,jk->ik", a, foreign), {}),
+        (np.pad, (a, 1), {"mode": "constant"}),
+        (np.cov, (a, foreign), {}),
+        (np.kron, (a, foreign), {}),
+        (np.average, (a,), {"weights": foreign}),
+        (np.shape, (foreign,), {}),
+        (np.union1d, (a, foreign), {}),
+    ):
+        assert a.__array_function__(func, (type(a), _ForeignArrayFuncObj), args, kwargs) is NotImplemented
+        assert a.__array_function__(func, (type(a), np.ma.MaskedArray), args, kwargs) is NotImplemented
+
+    assert np.einsum("ij,jk->ik", a, foreign) == ("foreign", "einsum")
+    assert np.cov(a, foreign) == ("foreign", "cov")
+    assert np.kron(a, foreign) == ("foreign", "kron")
+    assert np.union1d(a, foreign) == ("foreign", "union1d")
+    assert np.average(a, weights=foreign) == ("foreign", "average")
+    with pytest.raises(TypeError):
+        np.cov(a, ma)
+
+
+def test_strict_guardrail_edge_cases(dev):
+    a_np = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+
+    # Exact Python return types (not pahoe.Array or np.bool_)
+    assert type(np.shape(a)) is tuple
+    assert type(np.ndim(a)) is int
+    assert type(np.size(a)) is int
+    assert type(np.iscomplexobj(a)) is bool
+    assert type(np.isrealobj(a)) is bool
+    assert type(np.array_equiv(a, a)) is bool
+
+    # einsum strictness: unsupported kwargs/forms -> TypeError (NotImplemented); invalid output labels -> ValueError
+    for call in (
+        lambda: np.einsum("ij->i", a, dtype=np.float64),
+        lambda: np.einsum("ij->ji", a, order="C"),
+        lambda: np.einsum("ij->ji", a, subok=False),
+        lambda: np.einsum(a, [0, 1], a, [1, 0]),
+    ):
+        with pytest.raises(TypeError):
+            call()
+    with pytest.raises(ValueError, match="multiple times"):
+        np.einsum("ij->ii", a)
+    with pytest.raises(ValueError, match="never appeared"):
+        np.einsum("ij->ijk", a)
+    np.testing.assert_allclose(
+        np.einsum("i,i->", a[0], a[0]).to_numpy(), np.einsum("i,i->", a_np[0], a_np[0]), rtol=1e-5
+    )
+    t3_np = np.arange(8, dtype=np.float32).reshape(2, 2, 2)
+    np.testing.assert_allclose(
+        np.einsum("iii->i", pahoe.asarray(t3_np, device=dev)).to_numpy(), np.einsum("iii->i", t3_np)
+    )
+
+    # pad strictness: unsupported modes / reflect_type / callable / extra kwargs -> TypeError (NotImplemented)
+    for call in (
+        lambda: np.pad(a, 1, mode="linear_ramp"),
+        lambda: np.pad(a, 1, mode="reflect", reflect_type="odd"),
+        lambda: np.pad(a, 1, mode=lambda v, pw, ia, kw: None),
+        lambda: np.pad(a, 1, mode="constant", bogus=1),
+    ):
+        with pytest.raises(TypeError):
+            call()
+    assert np.pad(pahoe.asarray(np.float32(5.0), device=dev), 1).shape == ()
+
+    # cov / corrcoef edge cases: complex, rowvar=False, bias=True, ddof=0, fweights + aweights, zero-variance
+    c_np = np.array([[1 + 1j, 2 + 3j, 4 + 0j], [2 - 1j, 1 + 2j, 3 + 1j]], dtype=np.complex64)
+    c = pahoe.asarray(c_np, device=dev)
+    np.testing.assert_allclose(np.cov(c).to_numpy(), np.cov(c_np), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.corrcoef(c).to_numpy(), np.corrcoef(c_np), rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(np.cov(a, rowvar=False).to_numpy(), np.cov(a_np, rowvar=False), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(np.cov(a, bias=True).to_numpy(), np.cov(a_np, bias=True), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(np.cov(a, ddof=0).to_numpy(), np.cov(a_np, ddof=0), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(
+        np.cov(a, fweights=[1, 2, 1]).to_numpy(), np.cov(a_np, fweights=[1, 2, 1]), rtol=1e-5, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        np.cov(a, aweights=[0.5, 1.0, 0.5]).to_numpy(), np.cov(a_np, aweights=[0.5, 1.0, 0.5]), rtol=1e-5, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        np.cov(a, fweights=[1, 2, 1], aweights=[0.5, 1.0, 0.5]).to_numpy(),
+        np.cov(a_np, fweights=[1, 2, 1], aweights=[0.5, 1.0, 0.5]),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(np.cov(a[0], a[1]).to_numpy(), np.cov(a_np[0], a_np[1]), rtol=1e-5, atol=1e-5)
+    zv_np = np.array([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0]], dtype=np.float32)
+    zv = pahoe.asarray(zv_np, device=dev)
+    with np.errstate(invalid="ignore"):
+        cc_ref = np.corrcoef(zv_np)
+    np.testing.assert_allclose(np.corrcoef(zv).to_numpy(), cc_ref, rtol=1e-5, atol=1e-5, equal_nan=True)
+
+    # nanargmax / nanargmin keepdims & complex deferral
+    xn_np = np.array([[np.nan, 2.0, 5.0], [3.0, np.nan, 1.0]], dtype=np.float32)
+    xn = pahoe.asarray(xn_np, device=dev)
+    np.testing.assert_array_equal(
+        np.nanargmax(xn, axis=1, keepdims=True).to_numpy(), np.nanargmax(xn_np, axis=1, keepdims=True)
+    )
+    np.testing.assert_array_equal(
+        np.nanargmin(xn, axis=1, keepdims=True).to_numpy(), np.nanargmin(xn_np, axis=1, keepdims=True)
+    )
+    with pytest.raises(TypeError):
+        np.nanargmax(c)
+
+    # array_split with duplicate and negative index-array split points
+    v10_np = np.arange(10, dtype=np.float32)
+    v10 = pahoe.asarray(v10_np, device=dev)
+    for idx in ([2, 5], [3, 3, 8], [-2]):
+        got = [p.to_numpy() for p in np.array_split(v10, idx)]
+        ref = np.array_split(v10_np, idx)
+        assert len(got) == len(ref)
+        for g, r in zip(got, ref):
+            np.testing.assert_array_equal(g, r)

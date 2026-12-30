@@ -6,7 +6,7 @@
 
 - **Non-`ndarray` subclass & NumPy 2.0 `__array__`:** `isinstance(x, np.ndarray)` is `False`. Explicit host conversion uses `.to_numpy()` or `np.asarray(x)`. `__array__(dtype=..., copy=...)` honors NumPy 2.0 semantics (`copy=False` raises `ValueError` loudly because device buffers cannot be aliased as host NumPy memory).
 - **NEP-13 (`__array_ufunc__`):**
-  - Covers **105 / 105 numeric top-level NumPy 2.5.5 ufuncs** (the sole excluded ufunc is datetime-only `np.isnat`).
+  - Covers **105 / 105 numeric top-level NumPy 2.5.5 ufuncs** (**100 / 105 execute natively on Vulkan**, including GPU-resident `spacing`; **5 niche ufuncs — `bitwise_count`, `frexp`, `ldexp`, `gcd`, and `lcm` — are host-staged via NumPy** for exact multi-width integer/subnormal parity and appear in `device.stats()`). The sole excluded ufunc is datetime-only `np.isnat`.
   - Dispatches unary/binary ufuncs (including scalar-on-left expressions, `deg2rad`/`radians`, `rad2deg`/`degrees`, `fabs`, `logaddexp2`, `heaviside`, `divmod`, `modf`, `float_power`, `spacing`, `bitwise_count`, `frexp`, `ldexp`, `gcd`, `lcm`, `matvec`, and `vecmat` with complex conjugation).
   - Supports `reduce` (`np.add`, `np.multiply`, `np.maximum`, `np.minimum`, `np.logical_and`, `np.logical_or`, default `axis=0`), `accumulate` (`np.add`, `np.multiply`, `np.maximum`, `np.minimum`), and `outer` across binary ufuncs.
   - Supports GPU `out=` (including self-aliasing, broadcasting, `casting=` validation, `where=` paired with `out=`, and multi-output `out=(q, r)` / `(q, None)`).
