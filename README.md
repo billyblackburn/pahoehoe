@@ -65,7 +65,7 @@ void exp_f32(uint3 tid : SV_DispatchThreadID) {
 
 ## Install
 
-Requires **Python ≥ 3.10**, **Linux `x86_64` or `aarch64`**, a **Vulkan 1.2+ driver** (`libvulkan.so.1`), and **`numpy>=1.24`**.
+Requires **Python ≥ 3.10**, **Linux `x86_64` or `aarch64`** *(Linux-only; Windows/macOS out of scope)*, a **Vulkan 1.2+ driver** (`libvulkan.so.1`), and **`numpy>=1.24`**.
 
 ```bash
 pip install pahoehoe           # prebuilt Linux x86_64 + aarch64 wheels (bundles Slang)
@@ -102,6 +102,18 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 > *Built for humans and coding agents — [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
+## Performance snapshot (GPU vs CPU NumPy)
+
+Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/results/`](benchmarks/results/):
+
+| Workload | Steam Deck (RDNA 2) | AMD R9700 (RDNA 4) | Intel Arc Pro B70 | NVIDIA RTX 5090 |
+| --- | ---: | ---: | ---: | ---: |
+| `axpby_silu_1M` (`1M` f32) | 0.32 ms (**25×**) | 0.12 ms (**13×**) | 0.11 ms (**42×**) | 0.04 ms (**65×**) |
+| `matmul_2048` (`2048²` f32) | 24.5 ms (**2.8×**) | 2.46 ms (**18×**) | 2.24 ms (**13×**) | 0.53 ms (**33×**) |
+| `fused_attention_4h_256x64` | 1.08 ms (**8.6×**) | 0.26 ms (**16×**) | 1.06 ms (**3.3×**) | 0.12 ms (**12×**) |
+
+*Breakeven caveat:* each flushed dispatch+sync adds ~0.05–0.3 ms overhead — tiny arrays (< ~10k elements) or single-op upload→compute→download roundtrips are faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
+
 ## Core primitives, four open standards
 
 One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbing — exposes two sibling core primitives: `pahoe.Array` (`VkBuffer` tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers).
@@ -116,7 +128,7 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbin
 - **Core 2D primitive:** [`pahoe.Image`](docs/design/pahoe-image.md) — `DMA_BUF`/`OPAQUE_FD` 2D & NV12 images, Slang image/sampler kernels, GPU color/resize conversions, and [FFmpeg · GStreamer · Wayland · EGL](examples/integrations/m3_video_display.md).
 - **Optional lazy plugins:** [NetworkX](examples/integrations/networkx_backend_example.py) (`backend="pahoe"`), [Zarr v3 codecs](examples/integrations/zarr_example.py), and [Awkward Array 2.x](examples/integrations/awkward_example.py).
 
-Full matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/README.md) · Run conformance tests: `pytest tests/conformance/`.
+Full matrix & 3-layer diagram: [`docs/standards/README.md`](docs/standards/README.md) · Stability & module scope: [`docs/README.md#api-stability--module-scope`](docs/README.md#api-stability--module-scope) · Tests: `pytest tests/conformance/`.
 
 <details>
 <summary>Roadmap &amp; conformance snapshot (11 / 11 done — expand visual)</summary>

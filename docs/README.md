@@ -12,6 +12,19 @@
 - **Benchmarks & verified hardware:** [`../benchmarks/README.md`](../benchmarks/README.md) (hardware matrix, cross-API interop evidence, JSON results)
 - **Sister repos:** [`vkinterop`](https://github.com/billyblackburn/vkinterop) (pure-C Vulkan external memory/semaphore layer) · [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) (OBS Studio plugin) · [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe) (GStreamer 1.24+ Vulkan + Slang DMA-BUF filter plugin)
 
+## API stability & module scope
+
+`pahoehoe` is pre-1.0 (`v0.5.0`). The modules below have different stability expectations:
+
+| Tier | Modules / APIs | Role |
+| --- | --- | --- |
+| **Core runtime** *(primary API)* | `Device`, `Buffer`, `Array`, `Image`, `Sampler`, `slang_kernel` / `elementwise`, `show`, `advised`, C11/C++20 SDK (`<pahoe/pahoe.h>`, `<pahoe/pahoe.hpp>`) | Stable focus — Vulkan compute, 2D/NV12 images, Slang compile/reflect/cache, and native interop |
+| **Open-standard surfaces & lazy plugins** | `array_api`, NumPy NEP-13/18, `dlpack`, `arrow`, `scipy_bridge`, `torch_bridge`, `networkx_backend`, `zarr_codecs`, `awkward` | Protocol adapters; optional upstream deps are imported lazily on use only |
+| **Native GPU math extensions** | `linalg`, `fft`, `sparse`, `spatial`, `random`, `ndimage`, `nn` | Reusable Vulkan kernels supporting the core & adapters |
+| **Reference / experimental workloads** | `sklearn` *(prefer native `scikit-learn` with `array_api_dispatch=True`)*, `features`, `mini_llama`, `photonics`, `mcmc`, `eda`, `gguf`, `safetensors` | Reference demos, not production framework replacements; subject to deprecation/relocation in a future minor release |
+
+**Platform scope:** Linux `x86_64` and `aarch64` only (Vulkan 1.2+ and Linux `DMA_BUF` / `OPAQUE_FD` / `SYNC_FD` external handles). Windows and macOS/MoltenVK are currently out of scope.
+
 ## Repository layout
 
 ```text
