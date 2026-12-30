@@ -788,6 +788,71 @@ def _ufunc_float_power(a: Any, b: Any) -> "Array":
     return pow(_cast(ga, target), _cast(gb, target))
 
 
+def _ufunc_spacing(x: Any) -> "Array":
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        raise TypeError("ufunc 'spacing' not supported for complex input types")
+    xf = _ensure_float_gpu(arr)
+    # Use xf < 0.0 (not copysign) and explicit smallest_subnormal at ±0.0 so RADV FTZ
+    # on subtraction doesn't flush spacing(±0.0) to 0.0.
+    sub = float(np.finfo(xf.dtype).smallest_subnormal)
+    target = where(xf < 0.0, full_like(xf, -math.inf), full_like(xf, math.inf))
+    delta = where(xf == 0.0, full_like(xf, sub), nextafter(xf, target) - xf)
+    return where(isfinite(xf), delta, full_like(xf, math.nan))
+
+
+def _ufunc_bitwise_count(x: Any) -> "Array":
+    arr = _as_gpu(x)
+    if not np.issubdtype(arr.dtype, np.integer):
+        raise TypeError("ufunc 'bitwise_count' not supported for the input types")
+    return asarray(np.bitwise_count(arr.to_numpy()), dtype=uint8, device=arr.device)
+
+
+def _ufunc_frexp(x: Any) -> Tuple["Array", "Array"]:
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        raise TypeError("ufunc 'frexp' not supported for complex input types")
+    xf = _ensure_float_gpu(arr)
+    mantissa, exp = np.frexp(xf.to_numpy())
+    return (
+        asarray(mantissa, dtype=xf.dtype, device=xf.device),
+        asarray(exp, dtype=int32, device=xf.device),
+    )
+
+
+def _ufunc_ldexp(x1: Any, x2: Any) -> "Array":
+    dev = x1.device if isinstance(x1, Array) else (x2.device if isinstance(x2, Array) else None)
+    a = _as_gpu(x1, device=dev)
+    b = _as_gpu(x2, device=a.device)
+    if _is_complex_dtype(a.dtype):
+        raise TypeError("ufunc 'ldexp' not supported for complex input types")
+    if not np.issubdtype(b.dtype, np.integer):
+        raise TypeError("ufunc 'ldexp' exponent must have an integer dtype")
+    af = _ensure_float_gpu(a)
+    res = np.ldexp(af.to_numpy(), b.to_numpy())
+    return asarray(res, dtype=res.dtype, device=af.device)
+
+
+def _ufunc_gcd(a: Any, b: Any) -> "Array":
+    dev = a.device if isinstance(a, Array) else (b.device if isinstance(b, Array) else None)
+    ga = _as_gpu(a, device=dev)
+    gb = _as_gpu(b, device=ga.device)
+    if not (np.issubdtype(ga.dtype, np.integer) and np.issubdtype(gb.dtype, np.integer)):
+        raise TypeError("ufunc 'gcd' not supported for non-integer input types")
+    res = np.gcd(ga.to_numpy(), gb.to_numpy())
+    return asarray(res, dtype=res.dtype, device=ga.device)
+
+
+def _ufunc_lcm(a: Any, b: Any) -> "Array":
+    dev = a.device if isinstance(a, Array) else (b.device if isinstance(b, Array) else None)
+    ga = _as_gpu(a, device=dev)
+    gb = _as_gpu(b, device=ga.device)
+    if not (np.issubdtype(ga.dtype, np.integer) and np.issubdtype(gb.dtype, np.integer)):
+        raise TypeError("ufunc 'lcm' not supported for non-integer input types")
+    res = np.lcm(ga.to_numpy(), gb.to_numpy())
+    return asarray(res, dtype=res.dtype, device=ga.device)
+
+
 def _reg_ufunc(table: Dict[Any, Any], name: str, fn: Callable[..., Any]) -> None:
     obj = getattr(np, name, None)
     if obj is not None:
@@ -850,6 +915,9 @@ for _uname, _ufn in (
     ("square", square),
     ("reciprocal", reciprocal),
     ("modf", _ufunc_modf),
+    ("frexp", _ufunc_frexp),
+    ("spacing", _ufunc_spacing),
+    ("bitwise_count", _ufunc_bitwise_count),
     ("isnan", isnan),
     ("isinf", isinf),
     ("isfinite", isfinite),
@@ -887,6 +955,9 @@ for _bname, _bfn in (
     ("logaddexp2", _ufunc_logaddexp2),
     ("heaviside", _ufunc_heaviside),
     ("nextafter", nextafter),
+    ("ldexp", _ufunc_ldexp),
+    ("gcd", _ufunc_gcd),
+    ("lcm", _ufunc_lcm),
     ("equal", equal),
     ("not_equal", not_equal),
     ("less", less),

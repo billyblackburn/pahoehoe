@@ -15,15 +15,22 @@ from ._array_core import (
     _as_gpu,
     _cast,
     _implements,
+    _is_complex_dtype,
     _maybe_out,
+    _normalize_dtype,
+    _promote,
     all,
     any,
     argmax,
     argmin,
+    asarray,
     astype,
+    bool_,
     broadcast_arrays,
     broadcast_shapes,
     broadcast_to,
+    complex64,
+    complex128,
     copy,
     count_nonzero,
     cumprod,
@@ -36,11 +43,15 @@ from ._array_core import (
     empty_like,
     expand_dims,
     flip,
+    float32,
+    float64,
     full,
     full_like,
     gradient,
     hstack,
     inner,
+    int32,
+    matmul,
     matrix_transpose,
     max,
     mean,
@@ -58,6 +69,7 @@ from ._array_core import (
     ones_like,
     outer,
     permute_dims,
+    pi,
     prod,
     ravel,
     repeat,
@@ -124,12 +136,18 @@ from ._array_order import (
     unique_values,
 )
 from ._array_ufuncs import (
+    abs,
     angle,
     clip,
+    conj,
     imag,
+    isnan,
     nan_to_num,
     real,
     round,
+    sin,
+    sqrt,
+    trunc,
 )
 
 # ---------------------------------------------------------------------------
@@ -850,3 +868,947 @@ def _np_cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
         return NotImplemented
     from . import linalg as _linalg
     return _linalg.cross(a_arr, b_arr, axis=axisa)
+
+
+# ---------------------------------------------------------------------------
+# Metadata, predicate, and scalar-free utilities (NEP-18)
+# ---------------------------------------------------------------------------
+
+def _as_float_array(a: Any, *, device: Any = None) -> Array:
+    arr = _as_gpu(a, device=device)
+    if arr.dtype in (float32, float64, complex64, complex128):
+        return arr
+    target = float64 if (arr.dtype in (np.dtype(np.int64), np.dtype(np.uint64)) and arr.device.info().has_float64) else float32
+    return _cast(arr, target)
+
+
+def _normalize_axis(axis: int, ndim: int) -> int:
+    ax = int(axis)
+    if ax < 0:
+        ax += ndim
+    if ax < 0 or ax >= ndim:
+        raise np.exceptions.AxisError(axis, ndim)
+    return ax
+
+
+@_implements(np.shape)
+def _np_shape(a):
+    return a.shape if isinstance(a, Array) else np.shape(a)
+
+
+@_implements(np.ndim)
+def _np_ndim(a):
+    return a.ndim if isinstance(a, Array) else np.ndim(a)
+
+
+@_implements(np.size)
+def _np_size(a, axis=None):
+    if not isinstance(a, Array):
+        return np.size(a, axis=axis)
+    if axis is None:
+        return a.size
+    return a.shape[_normalize_axis(axis, a.ndim)]
+
+
+@_implements(np.atleast_1d)
+def _np_atleast_1d(*arys):
+    res = []
+    for a in arys:
+        arr = _as_gpu(a)
+        res.append(arr if arr.ndim >= 1 else reshape(arr, (1,)))
+    return res[0] if len(res) == 1 else res
+
+
+@_implements(np.atleast_2d)
+def _np_atleast_2d(*arys):
+    res = []
+    for a in arys:
+        arr = _as_gpu(a)
+        if arr.ndim == 0:
+            arr = reshape(arr, (1, 1))
+        elif arr.ndim == 1:
+            arr = reshape(arr, (1, arr.shape[0]))
+        res.append(arr)
+    return res[0] if len(res) == 1 else res
+
+
+@_implements(np.atleast_3d)
+def _np_atleast_3d(*arys):
+    res = []
+    for a in arys:
+        arr = _as_gpu(a)
+        if arr.ndim == 0:
+            arr = reshape(arr, (1, 1, 1))
+        elif arr.ndim == 1:
+            arr = reshape(arr, (1, arr.shape[0], 1))
+        elif arr.ndim == 2:
+            arr = reshape(arr, (arr.shape[0], arr.shape[1], 1))
+        res.append(arr)
+    return res[0] if len(res) == 1 else res
+
+
+@_implements(np.iscomplexobj)
+def _np_iscomplexobj(x):
+    arr = _as_gpu(x)
+    return builtins.bool(_is_complex_dtype(arr.dtype))
+
+
+@_implements(np.isrealobj)
+def _np_isrealobj(x):
+    return not _np_iscomplexobj(x)
+
+
+@_implements(np.iscomplex)
+def _np_iscomplex(x):
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        return imag(arr) != 0
+    return zeros(arr.shape, dtype=bool_, device=arr.device)
+
+
+@_implements(np.isreal)
+def _np_isreal(x):
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        return imag(arr) == 0
+    return ones(arr.shape, dtype=bool_, device=arr.device)
+
+
+@_implements(np.isposinf)
+def _np_isposinf(x, out=None):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        raise TypeError("This operation is not supported for complex values")
+    if arr.dtype in (float32, float64):
+        res = arr == math.inf
+    else:
+        res = zeros(arr.shape, dtype=bool_, device=arr.device)
+    return _maybe_out(res, out)
+
+
+@_implements(np.isneginf)
+def _np_isneginf(x, out=None):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(x)
+    if _is_complex_dtype(arr.dtype):
+        raise TypeError("This operation is not supported for complex values")
+    if arr.dtype in (float32, float64):
+        res = arr == -math.inf
+    else:
+        res = zeros(arr.shape, dtype=bool_, device=arr.device)
+    return _maybe_out(res, out)
+
+
+@_implements(np.common_type)
+def _np_common_type(*arrays):
+    placeholders = [np.empty(0, dtype=a.dtype if isinstance(a, Array) else np.asarray(a).dtype) for a in arrays]
+    return np.common_type(*placeholders)
+
+
+@_implements(np.array_equiv)
+def _np_array_equiv(a1, a2):
+    arr1 = _as_gpu(a1)
+    arr2 = _as_gpu(a2, device=arr1.device)
+    try:
+        shape = broadcast_shapes(arr1.shape, arr2.shape)
+    except ValueError:
+        return False
+    return builtins.bool(array_equal(broadcast_to(arr1, shape), broadcast_to(arr2, shape)))
+
+
+@_implements(np.fix)
+def _np_fix(x, out=None):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(x)
+    return _maybe_out(trunc(arr), out)
+
+
+@_implements(np.sinc)
+def _np_sinc(x):
+    arr = _as_float_array(x)
+    y = arr * pi
+    return where(y == 0, ones_like(arr), sin(y) / where(y == 0, ones_like(arr), y))
+
+
+@_implements(np.real_if_close)
+def _np_real_if_close(a, tol=100):
+    arr = _as_gpu(a)
+    if not _is_complex_dtype(arr.dtype):
+        return arr
+    real_dt = np.float32 if arr.dtype == complex64 else np.float64
+    thresh = float(tol) * float(np.finfo(real_dt).eps) if tol > 1 else float(tol)
+    if builtins.bool(all(abs(imag(arr)) < thresh).to_numpy()):
+        return real(arr)
+    return arr
+
+
+# ---------------------------------------------------------------------------
+# Shape, flip, stack, and split helpers (GPU-composed NEP-18)
+# ---------------------------------------------------------------------------
+
+@_implements(np.fliplr)
+def _np_fliplr(m):
+    arr = _as_gpu(m)
+    if arr.ndim < 2:
+        raise ValueError(f"Input must be >= 2-d, got {arr.ndim}-d.")
+    return flip(arr, axis=1)
+
+
+@_implements(np.flipud)
+def _np_flipud(m):
+    arr = _as_gpu(m)
+    if arr.ndim < 1:
+        raise ValueError(f"Input must be >= 1-d, got {arr.ndim}-d.")
+    return flip(arr, axis=0)
+
+
+@_implements(np.rot90)
+def _np_rot90(m, k=1, axes=(0, 1)):
+    arr = _as_gpu(m)
+    axes_t = tuple(axes)
+    if len(axes_t) != 2:
+        raise ValueError("len(axes) must be 2.")
+    if arr.ndim < 2:
+        raise ValueError(f"Input must be >= 2-d, got {arr.ndim}-d.")
+    ax0 = _normalize_axis(axes_t[0], arr.ndim)
+    ax1 = _normalize_axis(axes_t[1], arr.ndim)
+    if ax0 == ax1:
+        raise ValueError("Axes must be different.")
+    k_mod = int(k) % 4
+    if k_mod == 0:
+        return arr
+    if k_mod == 1:
+        return swapaxes(flip(arr, axis=ax1), ax0, ax1)
+    if k_mod == 2:
+        return flip(flip(arr, axis=ax0), axis=ax1)
+    return flip(swapaxes(arr, ax0, ax1), axis=ax1)
+
+
+@_implements(np.column_stack)
+def _np_column_stack(tup):
+    arrays = []
+    dev = None
+    for v in tup:
+        a = _as_gpu(v, device=dev)
+        dev = a.device
+        if a.ndim < 2:
+            a = reshape(a, (-1, 1))
+        arrays.append(a)
+    if not arrays:
+        raise ValueError("need at least one array to concatenate")
+    return concat(arrays, axis=1)
+
+
+@_implements(np.dstack)
+def _np_dstack(tup):
+    arrays = []
+    dev = None
+    for v in tup:
+        a = _as_gpu(v, device=dev)
+        dev = a.device
+        if a.ndim == 0:
+            a = reshape(a, (1, 1, 1))
+        elif a.ndim == 1:
+            a = reshape(a, (1, a.shape[0], 1))
+        elif a.ndim == 2:
+            a = reshape(a, (a.shape[0], a.shape[1], 1))
+        arrays.append(a)
+    if not arrays:
+        raise ValueError("need at least one array to concatenate")
+    return concat(arrays, axis=2)
+
+
+@_implements(np.array_split)
+def _np_array_split(ary, indices_or_sections, axis=0):
+    arr = _as_gpu(ary)
+    ax = _normalize_axis(axis, arr.ndim)
+    ntotal = arr.shape[ax]
+    if isinstance(indices_or_sections, (int, np.integer)):
+        nsections = int(indices_or_sections)
+        if nsections <= 0:
+            raise ValueError("number sections must be larger than 0.")
+        neach, extras = divmod(ntotal, nsections)
+        sizes = [0] + extras * [neach + 1] + (nsections - extras) * [neach]
+        div_points = np.cumsum(sizes, dtype=np.int64).tolist()
+    else:
+        div_points = [0] + [int(x) for x in indices_or_sections] + [ntotal]
+    out = []
+    for i in range(len(div_points) - 1):
+        start = builtins.max(0, builtins.min(ntotal, div_points[i]))
+        stop = builtins.max(start, builtins.min(ntotal, div_points[i + 1]))
+        slc = tuple(slice(start, stop) if d == ax else slice(None) for d in range(arr.ndim))
+        out.append(arr[slc])
+    return out
+
+
+@_implements(np.hsplit)
+def _np_hsplit(ary, indices_or_sections):
+    arr = _as_gpu(ary)
+    if arr.ndim == 0:
+        raise ValueError("hsplit only works on arrays of 1 or more dimensions")
+    ax = 0 if arr.ndim == 1 else 1
+    return split(arr, indices_or_sections, axis=ax)
+
+
+@_implements(np.vsplit)
+def _np_vsplit(ary, indices_or_sections):
+    arr = _as_gpu(ary)
+    if arr.ndim < 2:
+        raise ValueError("vsplit only works on arrays of 2 or more dimensions")
+    return split(arr, indices_or_sections, axis=0)
+
+
+@_implements(np.dsplit)
+def _np_dsplit(ary, indices_or_sections):
+    arr = _as_gpu(ary)
+    if arr.ndim < 3:
+        raise ValueError("dsplit only works on arrays of 3 or more dimensions")
+    return split(arr, indices_or_sections, axis=2)
+
+
+@_implements(np.append)
+def _np_append(arr, values, axis=None):
+    a = _as_gpu(arr)
+    v = _as_gpu(values, device=a.device)
+    if axis is None:
+        return concat([ravel(a), ravel(v)], axis=0)
+    return concat([a, v], axis=axis)
+
+
+@_implements(np.rollaxis)
+def _np_rollaxis(a, axis, start=0):
+    arr = _as_gpu(a)
+    n = arr.ndim
+    ax = _normalize_axis(axis, n)
+    st = int(start)
+    if st < 0:
+        st += n
+    if st < 0 or st > n:
+        raise np.exceptions.AxisError(start, n + 1)
+    if ax == st:
+        return arr
+    dest = st - 1 if st > ax else st
+    return moveaxis(arr, ax, dest)
+
+
+@_implements(np.diagflat)
+def _np_diagflat(v, k=0):
+    return diag(ravel(_as_gpu(v)), k=k)
+
+
+@_implements(np.ediff1d)
+def _np_ediff1d(ary, to_end=None, to_begin=None):
+    arr = ravel(_as_gpu(ary))
+    parts = []
+    if to_begin is not None:
+        parts.append(_cast(ravel(_as_gpu(to_begin, device=arr.device)), arr.dtype))
+    if arr.size > 1:
+        parts.append(diff(arr))
+    else:
+        parts.append(zeros((0,), dtype=arr.dtype, device=arr.device))
+    if to_end is not None:
+        parts.append(_cast(ravel(_as_gpu(to_end, device=arr.device)), arr.dtype))
+    return parts[0] if len(parts) == 1 else concat(parts, axis=0)
+
+
+@_implements(np.extract)
+def _np_extract(condition, arr):
+    a = _as_gpu(arr)
+    c = _as_gpu(condition, device=a.device)
+    return compress(ravel(c), ravel(a))
+
+
+# ---------------------------------------------------------------------------
+# Stats, NaN, set, Kronecker, covariance, pad, and einsum (GPU-composed NEP-18)
+# ---------------------------------------------------------------------------
+
+@_implements(np.ptp)
+def _np_ptp(a, axis=None, out=None, keepdims=False):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(a)
+    res = max(arr, axis=axis, keepdims=keepdims) - min(arr, axis=axis, keepdims=keepdims)
+    return _maybe_out(res, out)
+
+
+@_implements(np.average)
+def _np_average(a, axis=None, weights=None, returned=False, keepdims=False):
+    arr = _as_gpu(a)
+    if weights is None:
+        avg = mean(arr, axis=axis, keepdims=keepdims)
+        if not returned:
+            return avg
+        if avg.size == 0:
+            raise ZeroDivisionError("Weights sum to zero, can't be normalized")
+        scl = full(avg.shape, float(arr.size // avg.size), dtype=avg.dtype, device=arr.device)
+        return avg, scl
+
+    w = _as_gpu(weights, device=arr.device)
+    if w.shape != arr.shape:
+        if axis is None:
+            raise TypeError("Axis must be specified when shapes of a and weights differ.")
+        if w.ndim != 1:
+            raise TypeError("1D weights expected when shapes of a and weights differ.")
+        ax = _normalize_axis(axis, arr.ndim)
+        if w.shape[0] != arr.shape[ax]:
+            raise ValueError("Length of weights not compatible with specified axis.")
+        w_shape = [1] * arr.ndim
+        w_shape[ax] = w.shape[0]
+        w = reshape(w, tuple(w_shape))
+    target = _promote(arr.dtype, w.dtype)
+    if target not in (float32, float64, complex64, complex128):
+        target = float64 if (target in (np.dtype(np.int64), np.dtype(np.uint64)) and arr.device.info().has_float64) else float32
+    arr_t = _cast(arr, target)
+    w_t = _cast(w, target)
+    scl = sum(w_t, axis=axis, keepdims=keepdims)
+    if builtins.bool(any(scl == 0).to_numpy()):
+        raise ZeroDivisionError("Weights sum to zero, can't be normalized")
+    avg = sum(arr_t * w_t, axis=axis, keepdims=keepdims) / scl
+    if returned:
+        if scl.shape != avg.shape:
+            scl = broadcast_to(scl, avg.shape)
+        return avg, scl
+    return avg
+
+
+def _nan_argminmax(a, axis, out, keepdims, *, is_max: builtins.bool):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(a)
+    if _is_complex_dtype(arr.dtype):
+        # Match NumPy's complex lexicographic ordering fallback only if needed; here use real/imag? Raise or delegate.
+        return NotImplemented
+    if arr.dtype in (float32, float64):
+        mask = isnan(arr)
+        if builtins.bool(any(all(mask, axis=axis)).to_numpy()):
+            raise ValueError("All-NaN slice encountered")
+        fill_val = -math.inf if is_max else math.inf
+        filled = where(mask, full_like(arr, fill_val), arr)
+    else:
+        filled = arr
+    res = argmax(filled, axis=axis, keepdims=keepdims) if is_max else argmin(filled, axis=axis, keepdims=keepdims)
+    return _maybe_out(res, out)
+
+
+@_implements(np.nanargmax)
+def _np_nanargmax(a, axis=None, out=None, keepdims=False):
+    return _nan_argminmax(a, axis, out, keepdims, is_max=True)
+
+
+@_implements(np.nanargmin)
+def _np_nanargmin(a, axis=None, out=None, keepdims=False):
+    return _nan_argminmax(a, axis, out, keepdims, is_max=False)
+
+
+@_implements(np.nancumsum)
+def _np_nancumsum(a, axis=None, dtype=None, out=None):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(a)
+    if arr.dtype in (float32, float64, complex64, complex128):
+        arr = where(isnan(arr), zeros_like(arr), arr)
+    return _maybe_out(cumsum(arr, axis=axis, dtype=dtype), out)
+
+
+@_implements(np.nancumprod)
+def _np_nancumprod(a, axis=None, dtype=None, out=None):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    arr = _as_gpu(a)
+    if arr.dtype in (float32, float64, complex64, complex128):
+        arr = where(isnan(arr), ones_like(arr), arr)
+    return _maybe_out(cumprod(arr, axis=axis, dtype=dtype), out)
+
+
+@_implements(np.union1d)
+def _np_union1d(ar1, ar2):
+    a1 = _as_gpu(ar1)
+    a2 = _as_gpu(ar2, device=a1.device)
+    return unique(concat([ravel(a1), ravel(a2)], axis=0))
+
+
+@_implements(np.intersect1d)
+def _np_intersect1d(ar1, ar2, assume_unique=False, return_indices=False):
+    a1 = _as_gpu(ar1)
+    a2 = _as_gpu(ar2, device=a1.device)
+    if not return_indices:
+        u1 = ravel(a1) if assume_unique else unique(a1)
+        comm = u1[isin(u1, a2)]
+        return sort(comm) if assume_unique else comm
+    r1 = ravel(a1)
+    r2 = ravel(a2)
+    if assume_unique:
+        idx1_s = argsort(r1)
+        idx2_s = argsort(r2)
+        u1 = r1[idx1_s]
+        u2 = r2[idx2_s]
+    else:
+        u1, idx1_s = unique(r1, return_index=True)
+        u2, idx2_s = unique(r2, return_index=True)
+    m1 = isin(u1, u2)
+    m2 = isin(u2, u1)
+    return u1[m1], idx1_s[m1], idx2_s[m2]
+
+
+@_implements(np.setdiff1d)
+def _np_setdiff1d(ar1, ar2, assume_unique=False):
+    a1 = _as_gpu(ar1)
+    a2 = _as_gpu(ar2, device=a1.device)
+    u1 = ravel(a1) if assume_unique else unique(a1)
+    return u1[~isin(u1, a2)]
+
+
+@_implements(np.setxor1d)
+def _np_setxor1d(ar1, ar2, assume_unique=False):
+    a1 = _as_gpu(ar1)
+    a2 = _as_gpu(ar2, device=a1.device)
+    u1 = ravel(a1) if assume_unique else unique(a1)
+    u2 = ravel(a2) if assume_unique else unique(a2)
+    vals, counts = unique(concat([u1, u2], axis=0), return_counts=True)
+    return vals[counts == 1]
+
+
+@_implements(np.kron)
+def _np_kron(a, b):
+    ga = _as_gpu(a)
+    gb = _as_gpu(b, device=ga.device)
+    nda = ga.ndim
+    ndb = gb.ndim
+    if nda == 0 and ndb == 0:
+        return ga * gb
+    nd = builtins.max(nda, ndb)
+    sa = (1,) * (nd - nda) + ga.shape
+    sb = (1,) * (nd - ndb) + gb.shape
+    a_exp = reshape(ga, tuple(d for s in sa for d in (s, 1)))
+    b_exp = reshape(gb, tuple(d for s in sb for d in (1, s)))
+    prod_arr = a_exp * b_exp
+    out_shape = tuple(x * y for x, y in zip(sa, sb))
+    return reshape(prod_arr, out_shape)
+
+
+def _prepare_cov_matrix(m, y, rowvar, dtype):
+    arr = _as_gpu(m)
+    if arr.ndim > 2:
+        raise ValueError("m has more than 2 dimensions")
+    target = _normalize_dtype(dtype) if dtype is not None else arr.dtype
+    if target not in (float32, float64, complex64, complex128):
+        target = float64 if arr.device.info().has_float64 else float32
+    x = _cast(arr, target)
+    if x.ndim == 0:
+        x = reshape(x, (1, 1))
+    elif x.ndim == 1:
+        x = reshape(x, (1, x.shape[0]))
+    elif not rowvar and x.shape[0] != 1:
+        x = permute_dims(x, (1, 0))
+    if y is not None:
+        yg = _as_gpu(y, device=x.device)
+        if yg.ndim > 2:
+            raise ValueError("y has more than 2 dimensions")
+        y_t = _cast(yg, target)
+        if y_t.ndim == 0:
+            y_t = reshape(y_t, (1, 1))
+        elif y_t.ndim == 1:
+            y_t = reshape(y_t, (1, y_t.shape[0]))
+        elif not rowvar and y_t.shape[0] != 1:
+            y_t = permute_dims(y_t, (1, 0))
+        x = concat([x, y_t], axis=0)
+    return x
+
+
+@_implements(np.cov)
+def _np_cov(m, y=None, rowvar=True, bias=False, ddof=None, fweights=None, aweights=None, *, dtype=None):
+    if ddof is not None and ddof != int(ddof):
+        raise ValueError("ddof must be integer")
+    x = _prepare_cov_matrix(m, y, rowvar, dtype)
+    if ddof is None:
+        ddof = 0 if bias else 1
+    else:
+        ddof = int(ddof)
+
+    w = None
+    if fweights is not None:
+        fw = _as_gpu(fweights, device=x.device)
+        if fw.ndim > 1 or fw.shape[0] != x.shape[1]:
+            raise RuntimeError("incompatible numbers of samples and fweights")
+        w = _cast(fw, x.dtype) if w is None else w * _cast(fw, x.dtype)
+    if aweights is not None:
+        aw = _as_gpu(aweights, device=x.device)
+        if aw.ndim > 1 or aw.shape[0] != x.shape[1]:
+            raise RuntimeError("incompatible numbers of samples and aweights")
+        aw_t = _cast(aw, x.dtype)
+        w = aw_t if w is None else w * aw_t
+
+    if w is None:
+        avg = mean(x, axis=1, keepdims=True)
+        fact = x.shape[1] - ddof
+        if fact <= 0:
+            fact = 0
+        xm = x - avg
+        xt = permute_dims(conj(xm), (1, 0)) if _is_complex_dtype(xm.dtype) else permute_dims(xm, (1, 0))
+        c = matmul(xm, xt)
+        c = c * (1.0 / fact) if fact > 0 else c * math.nan
+    else:
+        w_sum = sum(w)
+        avg = sum(x * reshape(w, (1, -1)), axis=1, keepdims=True) / w_sum
+        if fweights is None:
+            w_sum2 = sum(w * w)
+            fact = w_sum - (w_sum2 / w_sum) * ddof
+        else:
+            fact = w_sum - ddof
+        xm = x - avg
+        xmt = xm * reshape(w, (1, -1))
+        xt = permute_dims(conj(xm), (1, 0)) if _is_complex_dtype(xm.dtype) else permute_dims(xm, (1, 0))
+        c = matmul(xmt, xt) / fact
+
+    if c.shape == (1, 1):
+        return reshape(c, ())
+    return c
+
+
+@_implements(np.corrcoef)
+def _np_corrcoef(x, y=None, rowvar=True, *, dtype=None):
+    c = _np_cov(x, y=y, rowvar=rowvar, dtype=dtype)
+    if c.ndim == 0:
+        return c / c
+    d = diag(c)
+    if _is_complex_dtype(d.dtype):
+        stddev = sqrt(real(d))
+    else:
+        stddev = sqrt(d)
+    inv_l = reshape(stddev, (-1, 1))
+    inv_r = reshape(stddev, (1, -1))
+    out = (c / inv_l) / inv_r
+    if _is_complex_dtype(out.dtype):
+        re_c = where(real(out) > 1.0, ones_like(real(out)), where(real(out) < -1.0, -ones_like(real(out)), real(out)))
+        im_c = where(imag(out) > 1.0, ones_like(imag(out)), where(imag(out) < -1.0, -ones_like(imag(out)), imag(out)))
+        return re_c + im_c * 1j
+    return where(out > 1.0, ones_like(out), where(out < -1.0, -ones_like(out), out))
+
+
+def _normalize_pad_pairs(pad_width, ndim: int) -> list[tuple[int, int]]:
+    if isinstance(pad_width, (int, np.integer)):
+        p = int(pad_width)
+        if p < 0:
+            raise ValueError("index can't contain negative values")
+        return [(p, p)] * ndim
+    pw = list(pad_width)
+    if len(pw) == 1 and isinstance(pw[0], (int, np.integer)):
+        p = int(pw[0])
+        if p < 0:
+            raise ValueError("index can't contain negative values")
+        return [(p, p)] * ndim
+    if len(pw) == 2 and all_int(pw):
+        lo, hi = int(pw[0]), int(pw[1])
+        if lo < 0 or hi < 0:
+            raise ValueError("index can't contain negative values")
+        return [(lo, hi)] * ndim
+    if len(pw) == 1 and hasattr(pw[0], "__len__") and len(pw[0]) == 2:
+        lo, hi = int(pw[0][0]), int(pw[0][1])
+        if lo < 0 or hi < 0:
+            raise ValueError("index can't contain negative values")
+        return [(lo, hi)] * ndim
+    if len(pw) != ndim:
+        raise ValueError(f"operands could not be broadcast together with remapped shapes [original->remapped]: ({ndim},) ({len(pw)},)")
+    out = []
+    for item in pw:
+        if isinstance(item, (int, np.integer)):
+            p = int(item)
+            if p < 0:
+                raise ValueError("index can't contain negative values")
+            out.append((p, p))
+        else:
+            lo, hi = int(item[0]), int(item[1])
+            if lo < 0 or hi < 0:
+                raise ValueError("index can't contain negative values")
+            out.append((lo, hi))
+    return out
+
+
+def all_int(seq) -> builtins.bool:
+    return builtins.all(isinstance(x, (int, np.integer)) for x in seq)
+
+
+def _pad_index_1d(n: int, before: int, after: int, mode: str) -> np.ndarray:
+    if n == 0:
+        raise ValueError("can't extend empty axis 0 using modes other than 'constant' or 'empty'")
+    coords = np.arange(-before, n + after, dtype=np.int64)
+    if mode == "edge":
+        return np.clip(coords, 0, n - 1).astype(np.int32)
+    if mode == "wrap":
+        return np.mod(coords, n).astype(np.int32)
+    if n == 1:
+        return np.zeros_like(coords, dtype=np.int32)
+    if mode == "reflect":
+        period = 2 * (n - 1)
+        m = np.mod(coords, period)
+        return np.where(m < n, m, period - m).astype(np.int32)
+    if mode == "symmetric":
+        period = 2 * n
+        m = np.mod(coords, period)
+        return np.where(m < n, m, period - 1 - m).astype(np.int32)
+    raise ValueError(f"Unsupported pad mode: {mode!r}")
+
+
+@_implements(np.pad)
+def _np_pad(array, pad_width, mode="constant", **kwargs):
+    if callable(mode) or mode not in ("constant", "edge", "reflect", "symmetric", "wrap"):
+        return NotImplemented
+    if mode in ("reflect", "symmetric") and kwargs.get("reflect_type", "even") != "even":
+        return NotImplemented
+    allowed_kw = {"constant_values"} if mode == "constant" else {"reflect_type"} if mode in ("reflect", "symmetric") else set()
+    if set(kwargs) - allowed_kw:
+        return NotImplemented
+
+    arr = _as_gpu(array)
+    if arr.ndim == 0:
+        return arr
+    pairs = _normalize_pad_pairs(pad_width, arr.ndim)
+    if mode == "constant":
+        cv_raw = kwargs.get("constant_values", 0)
+        if isinstance(cv_raw, (int, float, complex, bool, np.number, np.bool_)):
+            cvs = [(cv_raw, cv_raw)] * arr.ndim
+        else:
+            cv_list = list(cv_raw)
+            if len(cv_list) == 2 and builtins.all(isinstance(v, (int, float, complex, bool, np.number, np.bool_)) for v in cv_list):
+                cvs = [(cv_list[0], cv_list[1])] * arr.ndim
+            elif len(cv_list) == 1 and isinstance(cv_list[0], (int, float, complex, bool, np.number, np.bool_)):
+                cvs = [(cv_list[0], cv_list[0])] * arr.ndim
+            elif len(cv_list) == arr.ndim:
+                cvs = []
+                for item in cv_list:
+                    if isinstance(item, (int, float, complex, bool, np.number, np.bool_)):
+                        cvs.append((item, item))
+                    else:
+                        cvs.append((item[0], item[1]))
+            else:
+                return NotImplemented
+        res = arr
+        for ax, ((before, after), (vl, vr)) in enumerate(zip(pairs, cvs)):
+            if before == 0 and after == 0:
+                continue
+            pieces = []
+            if before > 0:
+                sl = list(res.shape)
+                sl[ax] = before
+                pieces.append(full(tuple(sl), vl, dtype=res.dtype, device=res.device))
+            pieces.append(res)
+            if after > 0:
+                sr = list(res.shape)
+                sr[ax] = after
+                pieces.append(full(tuple(sr), vr, dtype=res.dtype, device=res.device))
+            res = concat(pieces, axis=ax)
+        return res
+
+    res = arr
+    for ax, (before, after) in enumerate(pairs):
+        if before == 0 and after == 0:
+            continue
+        idx = asarray(_pad_index_1d(res.shape[ax], before, after, mode), dtype=int32, device=res.device)
+        res = take(res, idx, axis=ax)
+    return res
+
+
+def _einsum_reduce_single(arr: Array, sub: list[str], out_sub: list[str]) -> Array:
+    """Collapse repeated indices (diagonal/trace) and sum axes not in out_sub."""
+    # First collapse repeated labels in sub one pair at a time.
+    cur = arr
+    labels = list(sub)
+    seen: dict[str, int] = {}
+    i = 0
+    while i < len(labels):
+        lbl = labels[i]
+        if lbl in seen:
+            ax1 = seen[lbl]
+            ax2 = i
+            if cur.shape[ax1] != cur.shape[ax2]:
+                raise ValueError(
+                    f"dimensions in operand for collapsing index '{lbl}' don't match "
+                    f"({cur.shape[ax1]} != {cur.shape[ax2]})"
+                )
+            # Move ax1, ax2 to the end so diagonal(..., axis1=-2, axis2=-1) keeps lbl at the end.
+            keep = [k for k in range(cur.ndim) if k not in (ax1, ax2)]
+            cur = permute_dims(cur, tuple(keep + [ax1, ax2]))
+            cur = diagonal(cur, offset=0, axis1=-2, axis2=-1)
+            new_labels = [labels[k] for k in keep] + [lbl]
+            labels = new_labels
+            seen = {}
+            i = 0
+        else:
+            seen[lbl] = i
+            i += 1
+
+    # Sum over labels not in out_sub.
+    drop = tuple(idx for idx, lbl in enumerate(labels) if lbl not in out_sub)
+    if drop:
+        cur = sum(cur, axis=drop)
+        labels = [lbl for idx, lbl in enumerate(labels) if idx not in drop]
+
+    # Permute to match out_sub order.
+    if labels != out_sub:
+        perm = tuple(labels.index(lbl) for lbl in out_sub)
+        cur = permute_dims(cur, perm)
+    return cur
+
+
+def _einsum_contract_pair(
+    a: Array, sub_a: list[str], b: Array, sub_b: list[str], keep_labels: list[str]
+) -> tuple[Array, list[str]]:
+    # Collapse internal repeats and sum indices appearing only in one operand and not in keep_labels.
+    keep_set = set(keep_labels)
+    a_keep = [lbl for lbl in dict.fromkeys(sub_a) if lbl in keep_set or lbl in sub_b]
+    b_keep = [lbl for lbl in dict.fromkeys(sub_b) if lbl in keep_set or lbl in sub_a]
+    a = _einsum_reduce_single(a, sub_a, a_keep)
+    b = _einsum_reduce_single(b, sub_b, b_keep)
+
+    set_a = set(a_keep)
+    set_b = set(b_keep)
+    batch = [lbl for lbl in a_keep if lbl in set_b and lbl in keep_set]
+    contract = [lbl for lbl in a_keep if lbl in set_b and lbl not in keep_set]
+    left = [lbl for lbl in a_keep if lbl not in set_b]
+    right = [lbl for lbl in b_keep if lbl not in set_a]
+
+    if not contract:
+        # Pure broadcast multiply (no contracted axes).
+        out_labels = batch + left + right
+        a_perm = tuple(a_keep.index(lbl) for lbl in batch + left)
+        b_perm = tuple(b_keep.index(lbl) for lbl in batch + right)
+        a_p = permute_dims(a, a_perm) if a_perm != tuple(range(a.ndim)) else a
+        b_p = permute_dims(b, b_perm) if b_perm != tuple(range(b.ndim)) else b
+        a_shape = a_p.shape + (1,) * len(right)
+        b_shape = tuple(b_p.shape[: len(batch)]) + (1,) * len(left) + tuple(b_p.shape[len(batch) :])
+        return reshape(a_p, a_shape) * reshape(b_p, b_shape), out_labels
+
+    # Permute to (batch, left, contract) x (batch, contract, right) and call GPU matmul.
+    a_ord = batch + left + contract
+    b_ord = batch + contract + right
+    a_p = permute_dims(a, tuple(a_keep.index(lbl) for lbl in a_ord))
+    b_p = permute_dims(b, tuple(b_keep.index(lbl) for lbl in b_ord))
+
+    batch_shape = tuple(a_p.shape[: len(batch)])
+    left_shape = tuple(a_p.shape[len(batch) : len(batch) + len(left)])
+    right_shape = tuple(b_p.shape[len(batch) + len(contract) :])
+    k_dim = math.prod(a_p.shape[len(batch) + len(left) :]) if contract else 1
+    m_dim = math.prod(left_shape) if left else 1
+    n_dim = math.prod(right_shape) if right else 1
+    b_dim = math.prod(batch_shape) if batch else 1
+
+    a_3d = reshape(a_p, (b_dim, m_dim, k_dim))
+    b_3d = reshape(b_p, (b_dim, k_dim, n_dim))
+    c_3d = matmul(a_3d, b_3d)
+    out_labels = batch + left + right
+    out_shape = batch_shape + left_shape + right_shape
+    return reshape(c_3d, out_shape), out_labels
+
+
+def _expand_einsum_ellipsis(spec: str, ndim: int) -> tuple[list[str], int, bool]:
+    spec = spec.replace(" ", "")
+    if "..." in spec:
+        if spec.count("...") > 1:
+            raise ValueError("more than one ellipsis in einsum subscript")
+        left, right = spec.split("...", 1)
+        n_ell = ndim - (len(left) + len(right))
+        if n_ell < 0:
+            raise ValueError(f"operand has {ndim} dims, expected at least {len(left) + len(right)}")
+        return list(left), n_ell, True
+    if len(spec) != ndim:
+        raise ValueError(f"operand has {ndim} dimensions, but subscript '{spec}' specifies {len(spec)}")
+    return list(spec), 0, False
+
+
+@_implements(np.einsum)
+def _np_einsum(*operands, out=None, casting="safe", optimize=False, **kwargs):
+    if kwargs or (out is not None and not isinstance(out, Array)):
+        return NotImplemented
+    if not operands or not isinstance(operands[0], str):
+        return NotImplemented
+    subscripts = operands[0].replace(" ", "")
+    raw_ops = operands[1:]
+    if not raw_ops:
+        return NotImplemented
+
+    dev = next((op.device for op in raw_ops if isinstance(op, Array)), None)
+    ops = [_as_gpu(op, device=dev) for op in raw_ops]
+
+    has_arrow = "->" in subscripts
+    if has_arrow:
+        lhs, rhs = subscripts.split("->", 1)
+        in_specs = lhs.split(",")
+    else:
+        in_specs = subscripts.split(",")
+        rhs = None
+
+    if len(in_specs) != len(ops):
+        raise ValueError(f"expected {len(in_specs)} operands, got {len(ops)}")
+
+    raw_parsed: list[tuple[list[str], list[str], int, builtins.bool]] = []
+    ell_len = 0
+    for spec, op in zip(in_specs, ops):
+        clean = spec.replace(" ", "")
+        left_part, n_ell, has_ell = _expand_einsum_ellipsis(clean, op.ndim)
+        right_part = list(clean.split("...", 1)[1]) if has_ell else []
+        ell_len = builtins.max(ell_len, n_ell)
+        raw_parsed.append((left_part, right_part, n_ell, has_ell))
+
+    # Right-align ellipsis labels so mismatched batch ranks (e.g. (b1,b2,i,j) x (b2,j,k)) broadcast cleanly.
+    in_labels: list[list[str]] = []
+    for left_part, right_part, n_ell, has_ell in raw_parsed:
+        if has_ell:
+            start = ell_len - n_ell
+            ell_labels = [f"__e{i}" for i in range(start, ell_len)]
+            in_labels.append(left_part + ell_labels + right_part)
+        else:
+            in_labels.append(left_part)
+
+    if rhs is not None:
+        if "..." in rhs:
+            rl, rr = rhs.split("...", 1)
+            out_labels = list(rl) + [f"__e{i}" for i in range(ell_len)] + list(rr)
+        else:
+            out_labels = list(rhs)
+    else:
+        counts: dict[str, int] = {}
+        for lbls in in_labels:
+            for c in lbls:
+                counts[c] = counts.get(c, 0) + 1
+        ell_out = [f"__e{i}" for i in range(ell_len)]
+        non_ell = sorted(c for c, cnt in counts.items() if cnt == 1 and not c.startswith("__e"))
+        out_labels = ell_out + non_ell
+
+    # Broadcast size-1 dims across shared ellipsis/explicit labels where needed.
+    label_dims: dict[str, int] = {}
+    for lbls, op in zip(in_labels, ops):
+        for c, d in zip(lbls, op.shape):
+            if c in label_dims:
+                if label_dims[c] != d:
+                    if label_dims[c] == 1:
+                        label_dims[c] = d
+                    elif d != 1:
+                        raise ValueError(
+                            f"operands could not be broadcast together for label '{c}': {label_dims[c]} vs {d}"
+                        )
+            else:
+                label_dims[c] = d
+
+    bcast_ops: list[Array] = []
+    for lbls, op in zip(in_labels, ops):
+        target_shape = tuple(label_dims[c] for c in lbls)
+        bcast_ops.append(broadcast_to(op, target_shape) if op.shape != target_shape else op)
+    ops = bcast_ops
+
+    if len(ops) == 1:
+        res = _einsum_reduce_single(ops[0], in_labels[0], out_labels)
+        return _maybe_out(res, out, casting=casting)
+
+    cur_arr, cur_labels = ops[0], in_labels[0]
+    for i in range(1, len(ops)):
+        future = set(out_labels)
+        for j in range(i + 1, len(ops)):
+            future.update(in_labels[j])
+        cur_arr, cur_labels = _einsum_contract_pair(cur_arr, cur_labels, ops[i], in_labels[i], list(future))
+
+    res = _einsum_reduce_single(cur_arr, cur_labels, out_labels)
+    return _maybe_out(res, out, casting=casting)

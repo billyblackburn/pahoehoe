@@ -297,8 +297,11 @@ def test_nep13_and_operator_deferral(dev):
     assert x.__add__(ma) is NotImplemented
     with pytest.raises(TypeError):
         np.add(x, ma)
-    with pytest.raises(TypeError):
-        _ = x + ma
+    # x.__add__(ma) defers; MaskedArray.__radd__ now completes cleanly via np.shape/np.ndim/np.asarray.
+    ma_res = x + ma
+    assert isinstance(ma_res, np.ma.MaskedArray)
+    np.testing.assert_array_equal(ma_res.mask, [True, False, False])
+    np.testing.assert_allclose(ma_res.compressed(), [22.0, 33.0])
 
     # Unsupported ufunc methods return NotImplemented
     assert x.__array_ufunc__(np.add, "at", x, np.array([0])) is NotImplemented
