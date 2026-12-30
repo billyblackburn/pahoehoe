@@ -9,7 +9,7 @@ This file is the canonical map of the `pahoehoe` repository for coding agents an
 pixi install                 # Install standalone toolchain (Slang 2026.24.2, Vulkan headers, Lavapipe, VVL, ruff, auditwheel)
 pixi run build               # Compile csrc/ -> build/libpahoe.so + build/libpahoe_slang.so
 pixi run install-editable    # Editable pip install (scikit-build-core, py3 wheel tag)
-pixi run lint                # ruff check python/ tests/ benchmarks/ examples/ apps/
+pixi run lint                # ruff check python/ tests/ benchmarks/ examples/ apps/ scripts/
 pixi run test-vvl            # Full pytest suite on local GPU + PAHOE_VALIDATION=1
 pixi run app-array-api       # Plain-Python surface app live viewer (also app-numpy/arrow/dlpack/image/networkx + app-nbody/...)
 pixi run test-lavapipe       # Full pytest suite on Mesa Lavapipe + PAHOE_VALIDATION=1 + PAHOE_REQUIRE_VULKAN=1

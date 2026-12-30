@@ -15,7 +15,7 @@ the only required Python dependency.
 | `pahoe_runtime.c` / `.h` | C11 Vulkan runtime exposed as `libpahoe.so`: device enumeration and capability probes, buffer lifecycle/pooling/staging, host upload/download, kernel pipeline creation, batched dispatch (up to 256 queued dispatches with compute barriers), push constants, memory stats, zero-copy DLPack/`kDLVulkan` external-buffer + semaphore hooks, `PahoeImage` 2D external images (`DMA_BUF` + DRM modifier / `OPAQUE_FD`, multi-plane NV12, GPU copies), and M1 image/sampler descriptors (`PahoeSampler`, versioned `pahoe_kernel_create_ex`/`pahoe_dispatch_resources`) |
 | `pahoe_slang.cpp` / `.h` | C ABI bridge exposed as `libpahoe_slang.so`: compiles Slang source to SPIR-V in-process, reflects threadgroup size/buffers/images/samplers/push fields/user attributes to JSON, and supports generic link-time specialization plus optimization levels (`0=none`…`3=maximal`) |
 | `pahoe_bindings.h` | Shared strict ABI constants: descriptor set `0`, `PAHOE_MAX_BUFFERS = 8`, `PAHOE_MAX_PUSH_BYTES = 128` |
-| `third_party/vkinterop/` | Vendored [`vkinterop`](https://github.com/billyblackburn/vkinterop) `0.3.0` (upstream `46c9333`): pure-C Vulkan external memory/semaphore helpers (`OPAQUE_FD`, `DMA_BUF`, timeline/`SYNC_FD` semaphores, multi-plane DRM modifiers) |
+| `third_party/vkinterop/` | Vendored [`vkinterop`](https://github.com/billyblackburn/vkinterop) `0.3.0` (upstream `06c0ad3`): pure-C Vulkan external memory/semaphore helpers (`OPAQUE_FD`, `DMA_BUF`, timeline/`SYNC_FD` semaphores, multi-plane DRM modifiers) |
 | `CMakeLists.txt` | Build/install rules for `libpahoe.so`, optional `libpahoe_slang.so`, and installed `pahoe/_shaders/` |
 
 ## Public C SDK (`pahoe.h`)
