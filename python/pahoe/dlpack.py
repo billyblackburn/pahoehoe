@@ -363,10 +363,11 @@ def export_dlpack(
                 f"dl_device=({DLPACK_DEVICE_VULKAN}, {array.device.index}); got unsupported dl_device={dl_device!r}."
             )
 
+    if stream is not None:
+        raise ValueError(f"CPU DLPack export only supports stream=None (got stream={stream!r})")
+
     arr = np.ascontiguousarray(array.to_numpy())
     kwargs: dict[str, Any] = {}
-    if stream is not None:
-        kwargs["stream"] = stream
     if max_version is not None:
         kwargs["max_version"] = max_version
     if dl_device is not None:
