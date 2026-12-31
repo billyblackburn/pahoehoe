@@ -182,7 +182,125 @@ static double _f64_exp2(double x) {
     return _f64_exp(x * U_LN2);
 }
 
-// Cody-Waite reduction mod pi/2 + degree-21 sine / degree-18 cosine Taylor polynomials.
+// 40-word (1280-bit) table of 2/pi covering full IEEE-754 float64 range up to DBL_MAX.
+static const uint _PH_F64_TWO_OVER_PI[40] = {
+    0xA2F9836Eu, 0x4E441529u, 0xFC2757D1u, 0xF534DDC0u,
+    0xDB629599u, 0x3C439041u, 0xFE5163ABu, 0xDEBBC561u,
+    0xB7246E3Au, 0x424DD2E0u, 0x06492EEAu, 0x09D1921Cu,
+    0xFE1DEB1Cu, 0xB129A73Eu, 0xE88235F5u, 0x2EBB4484u,
+    0xE99C7026u, 0xB45F7E41u, 0x3991D639u, 0x835339F4u,
+    0x9C845F8Bu, 0xBDF9283Bu, 0x1FF897FFu, 0xDE05980Fu,
+    0xEF2F118Bu, 0x5A0A6D1Fu, 0x6D367ECFu, 0x27CB09B7u,
+    0x4F463F66u, 0x9E5FEA2Du, 0x7527BAC7u, 0xEBE5F17Bu,
+    0x3D0739F7u, 0x8A5292EAu, 0x6BFB5FB1u, 0x1F8D5D08u,
+    0x56033046u, 0xFC7B6BABu, 0xF0CFBC20u, 0x9AF4361Du,
+};
+
+static uint64_t _ph64_get_u64(uint acc[10], int lo_bit) {
+    int limb = lo_bit >> 5;
+    int sh = lo_bit & 31;
+    uint l0 = (limb >= 0 && limb < 10) ? acc[limb] : 0u;
+    uint l1 = (limb + 1 >= 0 && limb + 1 < 10) ? acc[limb + 1] : 0u;
+    if (sh == 0) {
+        return uint64_t(l0) | (uint64_t(l1) << 32u);
+    }
+    uint l2 = (limb + 2 >= 0 && limb + 2 < 10) ? acc[limb + 2] : 0u;
+    uint w0 = (l0 >> uint(sh)) | (l1 << uint(32 - sh));
+    uint w1 = (l1 >> uint(sh)) | (l2 << uint(32 - sh));
+    return uint64_t(w0) | (uint64_t(w1) << 32u);
+}
+
+// Exact 3-part Cody-Waite for |x| <= 16384; 10-limb Payne-Hanek for larger arguments.
+static void _f64_reduce_pio2(double x, out double r, out int quad) {
+    double ax = abs(x);
+    if (ax <= 16384.0lf) {
+        const double CW_A = 1.5707963109016418lf;
+        const double CW_B = 1.5893254712295857e-08lf;
+        const double CW_C = 6.123233995736766e-17lf;
+        double qd = _rint_even(x * 0.63661977236758134308lf);
+        precise double t1 = x - qd * CW_A;
+        precise double t2 = t1 - qd * CW_B;
+        r = t2 - qd * CW_C;
+        quad = int(qd) & 3;
+        return;
+    }
+
+    bool neg = x < 0.0lf;
+    uint64_t bits = bit_cast<uint64_t>(ax);
+    int exp_bits = int((bits >> 52u) & 0x7FFULL);
+    uint64_t mant = (bits & 0x000FFFFFFFFFFFFFULL) | 0x0010000000000000ULL;
+    int e = exp_bits - 1075;
+    int k0 = (e >= 2) ? ((e - 2) / 32) : 0;
+    uint64_t m_hi = mant >> 32u;
+    uint64_t m_lo = mant & 0xFFFFFFFFULL;
+
+    uint acc[10];
+    for (int i = 0; i < 10; ++i) acc[i] = 0u;
+    for (int j = 0; j < 7; ++j) {
+        uint w = _PH_F64_TWO_OVER_PI[k0 + j];
+        uint64_t p_lo = m_lo * uint64_t(w);
+        uint64_t p_hi = m_hi * uint64_t(w);
+        int b = 6 - j;
+        uint64_t c = uint64_t(acc[b]) + (p_lo & 0xFFFFFFFFULL);
+        acc[b] = uint(c & 0xFFFFFFFFULL);
+        uint64_t carry = c >> 32u;
+        c = uint64_t(acc[b + 1]) + (p_lo >> 32u) + (p_hi & 0xFFFFFFFFULL) + carry;
+        acc[b + 1] = uint(c & 0xFFFFFFFFULL);
+        carry = c >> 32u;
+        c = uint64_t(acc[b + 2]) + (p_hi >> 32u) + carry;
+        acc[b + 2] = uint(c & 0xFFFFFFFFULL);
+        carry = c >> 32u;
+        int idx = b + 3;
+        while (carry != 0ULL && idx < 10) {
+            c = uint64_t(acc[idx]) + carry;
+            acc[idx] = uint(c & 0xFFFFFFFFULL);
+            carry = c >> 32u;
+            idx += 1;
+        }
+    }
+
+    int B = 32 * (k0 + 7) + 2 - e;
+    int q_limb = (B - 2) >> 5;
+    int q_sh = (B - 2) & 31;
+    int q = (q_sh <= 30)
+        ? int((acc[q_limb] >> uint(q_sh)) & 3u)
+        : int(((acc[q_limb] >> 31u) | ((acc[q_limb + 1] & 1u) << 1u)) & 3u);
+
+    uint64_t hi64 = _ph64_get_u64(acc, B - 66);
+    uint64_t lo64 = _ph64_get_u64(acc, B - 130);
+    bool fneg = (hi64 >> 63u) != 0ULL;
+    if (fneg) {
+        q = (q + 1) & 3;
+        lo64 = (~lo64) + 1ULL;
+        hi64 = (~hi64) + ((lo64 == 0ULL) ? 1ULL : 0ULL);
+    }
+
+    double c3 = double(uint(hi64 >> 32u)) * bit_cast<double>(uint64_t(1023 - 32) << 52u);
+    double c2 = double(uint(hi64 & 0xFFFFFFFFULL)) * bit_cast<double>(uint64_t(1023 - 64) << 52u);
+    double c1 = double(uint(lo64 >> 32u)) * bit_cast<double>(uint64_t(1023 - 96) << 52u);
+    double c0 = double(uint(lo64 & 0xFFFFFFFFULL)) * bit_cast<double>(uint64_t(1023 - 128) << 52u);
+    precise double s0 = c3 + c2;
+    precise double t0 = (c3 - s0) + c2;
+    precise double s1 = c1 + c0;
+    precise double t1 = (c1 - s1) + c0;
+    precise double s = s0 + s1;
+    precise double t = (s0 - s) + s1 + (t0 + t1);
+    if (fneg) {
+        s = -s;
+        t = -t;
+    }
+
+    const double PIO2_HI = 1.5707963267948966lf;
+    const double PIO2_LO = 6.123233995736766e-17lf;
+    r = s * PIO2_HI + (s * PIO2_LO + t * PIO2_HI);
+    if (neg) {
+        q = (-q) & 3;
+        r = -r;
+    }
+    quad = q;
+}
+
+// Cody-Waite / Payne-Hanek reduction mod pi/2 + degree-21 sine / degree-18 cosine Taylor polynomials.
 static void _f64_sincos(double x, out double s, out double c) {
     if (isnan(x)) {
         s = _u64_qnan();
@@ -199,10 +317,9 @@ static void _f64_sincos(double x, out double s, out double c) {
         c = 1.0lf;
         return;
     }
-    const double PIO2_HI = 1.57079632673412561417lf;
-    const double PIO2_LO = 6.07710050650619224932e-11lf;
-    double qd = _rint_even(x * 0.63661977236758134308lf);
-    double r = (x - qd * PIO2_HI) - qd * PIO2_LO;
+    double r;
+    int quad;
+    _f64_reduce_pio2(x, r, quad);
     double r2 = r * r;
 
     double sp = 1.0lf / 51090942171709440000.0lf; // 1/21!
@@ -228,7 +345,6 @@ static void _f64_sincos(double x, out double s, out double c) {
     cp = cp * r2 - 0.5lf;
     double cr = 1.0lf + r2 * cp;
 
-    int quad = int(qd) & 3;
     if (quad == 0) {
         s = sr;
         c = cr;
@@ -501,7 +617,15 @@ void unary_f64(uint3 tid : SV_DispatchThreadID) {
     else if (op == 8u) r = x * x;
     else if (op == 9u) r = 1.0lf / x;
     else if (op == 10u) r = isnan(x) ? x : max(x, 0.0lf);
-    else if (op == 11u) r = isnan(x) ? x : min(max(x, pc.p0), pc.p1);
+    else if (op == 11u) {
+        if (isnan(x)) r = x;
+        else if (isnan(pc.p0)) r = pc.p0;
+        else if (isnan(pc.p1)) r = pc.p1;
+        else {
+            double y = (x < pc.p0) ? pc.p0 : x;
+            r = (y > pc.p1) ? pc.p1 : y;
+        }
+    }
     else if (op == 12u) r = pc.p0;
     else if (op == 13u) r = pc.p0 + double(i) * pc.p1;
     else if (op == 14u) r = _f64_exp(x);

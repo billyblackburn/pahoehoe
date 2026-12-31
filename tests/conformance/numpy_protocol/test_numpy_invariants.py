@@ -446,3 +446,47 @@ def test_linalg_fft_and_readonly_views_invariants(dev):
     ]
     for name, fn_np, fn_ph in cases:
         _assert_matches_numpy(f"extra.{name}", fn_np, fn_ph)
+
+
+def test_bool_mask_zero_dim_and_f64_huge_trig(dev):
+    """Regressions from Array API 2025.12 max_examples=25: empty-axis bool masks and f64 Payne-Hanek trig."""
+    for x_shape, m_shape in [((0, 1), (0, 0)), ((2, 3), (2, 0)), ((2, 3, 4), (2, 0))]:
+        xn = np.zeros(x_shape, dtype=np.float32)
+        mn = np.zeros(m_shape, dtype=np.bool_)
+        _assert_matches_numpy(
+            f"boolmask.{x_shape}[{m_shape}]",
+            lambda x=xn, m=mn: x[m],
+            lambda x=pahoe.asarray(xn, device=dev), m=pahoe.asarray(mn, device=dev): x[m],
+        )
+    x3_np = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    for m_vals in [
+        np.zeros((2, 3), dtype=np.bool_),
+        np.array([[True, False, True], [False, True, False]], dtype=np.bool_),
+    ]:
+        _assert_matches_numpy(
+            "boolmask.leading_2d",
+            lambda x=x3_np, m=m_vals: x[m],
+            lambda x=pahoe.asarray(x3_np, device=dev), m=pahoe.asarray(m_vals, device=dev): x[m],
+        )
+    with pytest.raises(IndexError):
+        _ = pahoe.zeros((2, 3), dtype=pahoe.float32, device=dev)[pahoe.zeros((2, 4), dtype=pahoe.bool_, device=dev)]
+
+    if dev.info().has_float64:
+        huge = np.array(
+            [
+                16384.0,
+                16385.0,
+                2331425747070195.0,
+                -2331425747070195.0,
+                1e20,
+                1e100,
+                1e300,
+                1.7976931348623157e308,
+                -1.7976931348623157e308,
+                6381956970095103.0 * (2.0 ** 797),
+            ],
+            dtype=np.float64,
+        )
+        hp = pahoe.asarray(huge, device=dev)
+        for name, fn in [("sin", np.sin), ("cos", np.cos), ("tan", np.tan)]:
+            np.testing.assert_allclose(fn(hp).to_numpy(), fn(huge), rtol=1e-13, atol=1e-13, err_msg=f"f64.{name}")

@@ -882,11 +882,17 @@ def _bool_getitem(x: Array, mask: Array) -> Array:
             return copy(x).reshape((1,) + x.shape)
         out_shape = (0,) + x.shape
         return Array(_alloc_out(x.device, out_shape, x.dtype), out_shape, dtype=x.dtype)
+    if mask.ndim > x.ndim or not builtins.all(ks in (xs, 0) for xs, ks in zip(x.shape, mask.shape)):
+        raise IndexError(f"boolean index did not match indexed array; shape {mask.shape} vs {x.shape}")
+    if mask.size == 0:
+        out_shape = (0,) + x.shape[mask.ndim:]
+        return Array(_alloc_out(x.device, out_shape, x.dtype), out_shape, dtype=x.dtype)
     if mask.shape == x.shape:
         return compress(mask.reshape((mask.size,)), x.reshape((x.size,)), axis=None)
-    if mask.ndim == 1 and x.ndim >= 1 and mask.shape[0] == x.shape[0]:
+    if mask.ndim == 1:
         return compress(mask, x, axis=0)
-    raise IndexError(f"boolean index did not match indexed array; shape {mask.shape} vs {x.shape}")
+    flat_n = mask.size
+    return compress(mask.reshape((flat_n,)), x.reshape((flat_n,) + x.shape[mask.ndim:]), axis=0)
 
 
 def _setitem_array(x: Array, key: Any, value: Any) -> None:
