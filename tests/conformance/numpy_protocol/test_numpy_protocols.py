@@ -923,3 +923,60 @@ def test_staged_ops_and_cpu_fallback(dev, monkeypatch):
         np.testing.assert_allclose(sum64.to_numpy(), np.sum(f64_np))
         np.testing.assert_allclose(c32.to_numpy(), f64_np.astype(np.float32))
     assert dev.stats().staged_ops >= 4
+
+
+def test_reduction_where_initial_dtype_parity(dev):
+    x_np = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+    w_np = np.array([[True, False, True], [False, False, False]], dtype=np.bool_)
+    wb_np = np.array([True, False, True], dtype=np.bool_)
+    x = pahoe.asarray(x_np, device=dev)
+    w = pahoe.asarray(w_np, device=dev)
+    wb = pahoe.asarray(wb_np, device=dev)
+
+    dev.reset_stats()
+    np.testing.assert_allclose(np.sum(x, where=w).to_numpy(), np.sum(x_np, where=w_np))
+    np.testing.assert_allclose(np.sum(x, axis=1, where=wb, initial=10.0).to_numpy(), np.sum(x_np, axis=1, where=wb_np, initial=10.0))
+    np.testing.assert_allclose(np.prod(x, axis=1, where=wb, initial=2.0).to_numpy(), np.prod(x_np, axis=1, where=wb_np, initial=2.0))
+    np.testing.assert_allclose(np.max(x, where=w, initial=-1.0).to_numpy(), np.max(x_np, where=w_np, initial=-1.0))
+    np.testing.assert_allclose(np.min(x, where=w, initial=99.0).to_numpy(), np.min(x_np, where=w_np, initial=99.0))
+    np.testing.assert_allclose(np.mean(x, axis=1, where=w).to_numpy(), np.mean(x_np, axis=1, where=w_np), equal_nan=True)
+    np.testing.assert_allclose(np.var(x, axis=1, where=w).to_numpy(), np.var(x_np, axis=1, where=w_np), equal_nan=True)
+    np.testing.assert_allclose(np.std(x, axis=1, ddof=1, where=wb).to_numpy(), np.std(x_np, axis=1, ddof=1, where=wb_np), rtol=1e-5, equal_nan=True)
+    assert np.all(x > 0, where=w).to_numpy().item() is True
+    assert np.any(x > 5, where=w).to_numpy().item() is False
+
+    # Array method parity
+    np.testing.assert_allclose(x.sum(where=w, initial=5.0).to_numpy(), x_np.sum(where=w_np, initial=5.0))
+    np.testing.assert_allclose(x.prod(where=wb, initial=2.0).to_numpy(), x_np.prod(where=wb_np, initial=2.0))
+    np.testing.assert_allclose(x.max(initial=10.0).to_numpy(), x_np.max(initial=10.0))
+    np.testing.assert_allclose(x.min(initial=-5.0).to_numpy(), x_np.min(initial=-5.0))
+    np.testing.assert_allclose(x.mean(axis=1, where=wb).to_numpy(), x_np.mean(axis=1, where=wb_np))
+    np.testing.assert_allclose(x.var(axis=1, ddof=1, where=wb).to_numpy(), x_np.var(axis=1, ddof=1, where=wb_np), rtol=1e-5)
+    np.testing.assert_allclose(x.std(axis=1, ddof=1, where=wb).to_numpy(), x_np.std(axis=1, ddof=1, where=wb_np), rtol=1e-5)
+    assert x.all(where=w).to_numpy().item() is True
+    assert x.any(where=w).to_numpy().item() is True
+
+    # Zero host transfers on GPU float32 reduction paths
+    st = dev.stats()
+    assert st.uploads == 0 and st.staged_ops == 0
+
+    # Empty-axis initial= and missing-identity ValueError
+    emp = pahoe.zeros((0, 3), dtype=pahoe.float32, device=dev)
+    np.testing.assert_array_equal(np.sum(emp, axis=0, initial=7.0).to_numpy(), np.sum(np.zeros((0, 3), dtype=np.float32), axis=0, initial=7.0))
+    with pytest.raises(ValueError, match="no identity"):
+        np.max(x, where=w)
+    with pytest.raises(ValueError, match="no identity"):
+        np.min(x, where=w)
+
+    # var/std dtype= (cast before variance) + mean= + out=
+    if dev.info().has_float64:
+        v64 = np.var(x, dtype=np.float64, ddof=1)
+        assert v64.dtype == np.float64
+        np.testing.assert_allclose(v64.to_numpy(), np.var(x_np, dtype=np.float64, ddof=1), rtol=1e-12)
+        s64 = x.std(dtype=np.float64, ddof=1)
+        assert s64.dtype == np.float64
+        np.testing.assert_allclose(s64.to_numpy(), x_np.std(dtype=np.float64, ddof=1), rtol=1e-12)
+    mu = np.mean(x, axis=1, keepdims=True)
+    out_v = pahoe.zeros((2,), dtype=pahoe.float32, device=dev)
+    assert np.var(x, axis=1, mean=mu, out=out_v) is out_v
+    np.testing.assert_allclose(out_v.to_numpy(), np.var(x_np, axis=1, mean=np.mean(x_np, axis=1, keepdims=True)), rtol=1e-5)

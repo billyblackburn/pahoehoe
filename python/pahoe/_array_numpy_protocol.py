@@ -19,9 +19,12 @@ from ._array_core import (
     _is_complex_dtype,
     _is_cpu_fallback_enabled,
     _maybe_out,
+    _mean_with_where,
     _normalize_dtype,
+    _reduce_with_where_initial,
     _stage_np_call,
     _unwrap_arrays,
+    _var_std_with_where,
     _write_into,
     all,
     any,
@@ -178,19 +181,39 @@ def _promote_f64(dt: np.dtype, dev: Any) -> np.dtype:
 def _make_reduce_handler(
     fn: Callable[..., Any],
     *,
+    op_name: str,
     accept_dtype: builtins.bool = False,
     promote_int_to_float64: builtins.bool = False,
+    is_nan: builtins.bool = False,
 ):
     def handler(a, axis=None, dtype=None, out=None, keepdims=_NO_VALUE, initial=_NO_VALUE, where=_NO_VALUE):
-        if not _check_reduction_kwargs(where, initial):
-            return NotImplemented
         if out is not None and not isinstance(out, Array):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
-        if promote_int_to_float64 and dtype is None:
-            arr = _as_gpu(a)
-            if not np.issubdtype(arr.dtype, np.inexact):
-                a = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
+        arr = _as_gpu(a)
+        if promote_int_to_float64 and dtype is None and not np.issubdtype(arr.dtype, np.inexact):
+            a = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
+            arr = a
+        has_where = where is not _NO_VALUE and where is not None and where is not True
+        has_initial = initial is not _NO_VALUE and initial is not None
+        if not accept_dtype and dtype is not None and op_name not in ("all", "any"):
+            return NotImplemented
+        if has_where or has_initial:
+            eff_where = where
+            if is_nan and has_where and np.issubdtype(arr.dtype, np.inexact):
+                w_gpu = _as_gpu(where, device=arr.device)
+                if w_gpu.dtype != bool_:
+                    w_gpu = _cast(w_gpu, bool_)
+                eff_where = w_gpu & ~isnan(arr)
+            if op_name == "mean":
+                if has_initial:
+                    return NotImplemented
+                res = _mean_with_where(arr, axis=axis, keepdims=kd, dtype=dtype, where_arg=eff_where)
+            else:
+                res = _reduce_with_where_initial(
+                    arr, op_name, axis=axis, keepdims=kd, dtype=dtype, initial=initial, where_arg=eff_where
+                )
+            return _maybe_out(res, out)
         if accept_dtype:
             res = fn(a, axis=axis, keepdims=kd, dtype=dtype)
         elif dtype is not None:
@@ -201,22 +224,31 @@ def _make_reduce_handler(
     return handler
 
 
-def _make_var_std_handler(fn: Callable[..., Any]):
+def _make_var_std_handler(fn: Callable[..., Any], *, is_std: builtins.bool, is_nan: builtins.bool = False):
     def handler(a, axis=None, dtype=None, out=None, ddof=0, keepdims=_NO_VALUE, *, mean=_NO_VALUE, where=_NO_VALUE, correction=_NO_VALUE):
-        if dtype is not None:
-            return NotImplemented
         if out is not None and not isinstance(out, Array):
             return NotImplemented
-        if where is not _NO_VALUE and where is not None:
-            return NotImplemented
-        if mean is not _NO_VALUE and mean is not None:
-            return NotImplemented
         arr = _as_gpu(a)
-        if not np.issubdtype(arr.dtype, np.inexact):
-            a = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
+        if dtype is None and not np.issubdtype(arr.dtype, np.inexact):
+            arr = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
         corr = ddof if correction is _NO_VALUE else correction
-        return _maybe_out(fn(a, axis=axis, correction=float(corr), keepdims=kd), out)
+        has_where = where is not _NO_VALUE and where is not None and where is not True
+        has_mean = mean is not _NO_VALUE and mean is not None
+        if dtype is not None or has_where or has_mean:
+            eff_where = where
+            if is_nan and np.issubdtype(arr.dtype, np.inexact):
+                valid = ~isnan(arr)
+                if has_where:
+                    w_gpu = _as_gpu(where, device=arr.device)
+                    if w_gpu.dtype != bool_:
+                        w_gpu = _cast(w_gpu, bool_)
+                    eff_where = w_gpu & valid
+                else:
+                    eff_where = valid
+            res = _var_std_with_where(arr, axis, float(corr), kd, dtype, eff_where, mean, is_std=is_std)
+            return _maybe_out(res, out)
+        return _maybe_out(fn(arr, axis=axis, correction=float(corr), keepdims=kd), out)
     return handler
 
 
@@ -229,22 +261,22 @@ def _make_argext_handler(fn: Callable[..., Any]):
     return handler
 
 
-_implements(np.sum)(_make_reduce_handler(sum, accept_dtype=True))
-_implements(np.prod)(_make_reduce_handler(prod, accept_dtype=True))
-_implements(np.mean)(_make_reduce_handler(mean, accept_dtype=True, promote_int_to_float64=True))
-_implements(np.max, getattr(np, "amax", None))(_make_reduce_handler(max))
-_implements(np.min, getattr(np, "amin", None))(_make_reduce_handler(min))
-_implements(np.all)(_make_reduce_handler(all))
-_implements(np.any)(_make_reduce_handler(any))
-_implements(np.nansum)(_make_reduce_handler(nansum, accept_dtype=True))
-_implements(np.nanprod)(_make_reduce_handler(nanprod, accept_dtype=True))
-_implements(np.nanmean)(_make_reduce_handler(nanmean, accept_dtype=True, promote_int_to_float64=True))
-_implements(np.nanmax)(_make_reduce_handler(nanmax))
-_implements(np.nanmin)(_make_reduce_handler(nanmin))
-_implements(np.var)(_make_var_std_handler(var))
-_implements(np.std)(_make_var_std_handler(std))
-_implements(np.nanvar)(_make_var_std_handler(nanvar))
-_implements(np.nanstd)(_make_var_std_handler(nanstd))
+_implements(np.sum)(_make_reduce_handler(sum, op_name="sum", accept_dtype=True))
+_implements(np.prod)(_make_reduce_handler(prod, op_name="prod", accept_dtype=True))
+_implements(np.mean)(_make_reduce_handler(mean, op_name="mean", accept_dtype=True, promote_int_to_float64=True))
+_implements(np.max, getattr(np, "amax", None))(_make_reduce_handler(max, op_name="max"))
+_implements(np.min, getattr(np, "amin", None))(_make_reduce_handler(min, op_name="min"))
+_implements(np.all)(_make_reduce_handler(all, op_name="all"))
+_implements(np.any)(_make_reduce_handler(any, op_name="any"))
+_implements(np.nansum)(_make_reduce_handler(nansum, op_name="sum", accept_dtype=True, is_nan=True))
+_implements(np.nanprod)(_make_reduce_handler(nanprod, op_name="prod", accept_dtype=True, is_nan=True))
+_implements(np.nanmean)(_make_reduce_handler(nanmean, op_name="mean", accept_dtype=True, promote_int_to_float64=True, is_nan=True))
+_implements(np.nanmax)(_make_reduce_handler(nanmax, op_name="max", is_nan=True))
+_implements(np.nanmin)(_make_reduce_handler(nanmin, op_name="min", is_nan=True))
+_implements(np.var)(_make_var_std_handler(var, is_std=False))
+_implements(np.std)(_make_var_std_handler(std, is_std=True))
+_implements(np.nanvar)(_make_var_std_handler(nanvar, is_std=False, is_nan=True))
+_implements(np.nanstd)(_make_var_std_handler(nanstd, is_std=True, is_nan=True))
 _implements(np.argmax)(_make_argext_handler(argmax))
 _implements(np.argmin)(_make_argext_handler(argmin))
 

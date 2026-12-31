@@ -2011,25 +2011,137 @@ class Array:
                 raise
         return _maybe_out(res, out)
 
-    def sum(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+    def sum(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        dtype: Optional[object] = None,
+        out: Optional["Array"] = None,
+        *,
+        initial: Any = _NO_VALUE,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if (initial is not _NO_VALUE and initial is not None) or (where is not _NO_VALUE and where is not None and where is not True):
+            return self._call_with_out(
+                _reduce_with_where_initial,
+                np.sum,
+                out,
+                ("sum",),
+                {"axis": axis, "keepdims": keepdims, "dtype": dtype, "initial": initial, "where_arg": where},
+            )
         return self._call_with_out(sum, np.sum, out, (), {"axis": axis, "keepdims": keepdims, "dtype": dtype})
 
-    def prod(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+    def prod(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        dtype: Optional[object] = None,
+        out: Optional["Array"] = None,
+        *,
+        initial: Any = _NO_VALUE,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if (initial is not _NO_VALUE and initial is not None) or (where is not _NO_VALUE and where is not None and where is not True):
+            return self._call_with_out(
+                _reduce_with_where_initial,
+                np.prod,
+                out,
+                ("prod",),
+                {"axis": axis, "keepdims": keepdims, "dtype": dtype, "initial": initial, "where_arg": where},
+            )
         return self._call_with_out(prod, np.prod, out, (), {"axis": axis, "keepdims": keepdims, "dtype": dtype})
 
-    def all(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+    def all(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        out: Optional["Array"] = None,
+        *,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if where is not _NO_VALUE and where is not None and where is not True:
+            return self._call_with_out(
+                _reduce_with_where_initial,
+                np.all,
+                out,
+                ("all",),
+                {"axis": axis, "keepdims": keepdims, "dtype": None, "initial": _NO_VALUE, "where_arg": where},
+            )
         return self._call_with_out(all, np.all, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def any(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+    def any(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        out: Optional["Array"] = None,
+        *,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if where is not _NO_VALUE and where is not None and where is not True:
+            return self._call_with_out(
+                _reduce_with_where_initial,
+                np.any,
+                out,
+                ("any",),
+                {"axis": axis, "keepdims": keepdims, "dtype": None, "initial": _NO_VALUE, "where_arg": where},
+            )
         return self._call_with_out(any, np.any, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def mean(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+    def mean(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        dtype: Optional[object] = None,
+        out: Optional["Array"] = None,
+        *,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if where is not _NO_VALUE and where is not None and where is not True:
+            return self._call_with_out(
+                _mean_with_where,
+                np.mean,
+                out,
+                (),
+                {"axis": axis, "keepdims": keepdims, "dtype": dtype, "where_arg": where},
+            )
         return self._call_with_out(mean, np.mean, out, (), {"axis": axis, "keepdims": keepdims, "dtype": dtype})
 
-    def max(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+    def max(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        out: Optional["Array"] = None,
+        *,
+        initial: Any = _NO_VALUE,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if (initial is not _NO_VALUE and initial is not None) or (where is not _NO_VALUE and where is not None and where is not True):
+            return self._call_with_out(
+                _reduce_with_where_initial,
+                np.max,
+                out,
+                ("max",),
+                {"axis": axis, "keepdims": keepdims, "dtype": None, "initial": initial, "where_arg": where},
+            )
         return self._call_with_out(max, np.max, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def min(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+    def min(
+        self,
+        axis: AxisArg = None,
+        keepdims: bool = False,
+        out: Optional["Array"] = None,
+        *,
+        initial: Any = _NO_VALUE,
+        where: Any = _NO_VALUE,
+    ) -> "Array":
+        if (initial is not _NO_VALUE and initial is not None) or (where is not _NO_VALUE and where is not None and where is not True):
+            return self._call_with_out(
+                _reduce_with_where_initial,
+                np.min,
+                out,
+                ("min",),
+                {"axis": axis, "keepdims": keepdims, "dtype": None, "initial": initial, "where_arg": where},
+            )
         return self._call_with_out(min, np.min, out, (), {"axis": axis, "keepdims": keepdims})
 
     def var(
@@ -2041,6 +2153,8 @@ class Array:
         ddof: Optional[float] = None,
         dtype: Optional[object] = None,
         out: Optional["Array"] = None,
+        where: Any = _NO_VALUE,
+        mean: Any = _NO_VALUE,
     ) -> "Array":
         if correction is not None and ddof is not None:
             raise ValueError("Cannot specify both 'correction' and 'ddof'")
@@ -2048,14 +2162,15 @@ class Array:
             raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
         corr = 0.0 if (correction is None and ddof is None) else (float(ddof) if ddof is not None else float(correction))
         try:
-            res = var(self, axis=axis, correction=corr, keepdims=keepdims)
-            if dtype is not None:
-                res = _cast(res, dtype)
+            res = _var_std_with_where(self, axis, corr, keepdims, dtype, where, mean, is_std=False)
         except _Float64UnavailableError:
             if _is_cpu_fallback_enabled():
-                res = _stage_np_call(
-                    self.device, "var", np.var, (self,), {"axis": axis, "ddof": corr, "keepdims": keepdims, "dtype": dtype}, allow_f64_stage=True
-                )
+                kw: Dict[str, Any] = {"axis": axis, "ddof": corr, "keepdims": keepdims, "dtype": dtype}
+                if where is not _NO_VALUE and where is not None and where is not True:
+                    kw["where"] = where
+                if mean is not _NO_VALUE and mean is not None:
+                    kw["mean"] = mean
+                res = _stage_np_call(self.device, "var", np.var, (self,), kw, allow_f64_stage=True)
             else:
                 raise
         return _maybe_out(res, out)
@@ -2069,6 +2184,8 @@ class Array:
         ddof: Optional[float] = None,
         dtype: Optional[object] = None,
         out: Optional["Array"] = None,
+        where: Any = _NO_VALUE,
+        mean: Any = _NO_VALUE,
     ) -> "Array":
         if correction is not None and ddof is not None:
             raise ValueError("Cannot specify both 'correction' and 'ddof'")
@@ -2076,14 +2193,15 @@ class Array:
             raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
         corr = 0.0 if (correction is None and ddof is None) else (float(ddof) if ddof is not None else float(correction))
         try:
-            res = std(self, axis=axis, correction=corr, keepdims=keepdims)
-            if dtype is not None:
-                res = _cast(res, dtype)
+            res = _var_std_with_where(self, axis, corr, keepdims, dtype, where, mean, is_std=True)
         except _Float64UnavailableError:
             if _is_cpu_fallback_enabled():
-                res = _stage_np_call(
-                    self.device, "std", np.std, (self,), {"axis": axis, "ddof": corr, "keepdims": keepdims, "dtype": dtype}, allow_f64_stage=True
-                )
+                kw: Dict[str, Any] = {"axis": axis, "ddof": corr, "keepdims": keepdims, "dtype": dtype}
+                if where is not _NO_VALUE and where is not None and where is not True:
+                    kw["where"] = where
+                if mean is not _NO_VALUE and mean is not None:
+                    kw["mean"] = mean
+                res = _stage_np_call(self.device, "std", np.std, (self,), kw, allow_f64_stage=True)
             else:
                 raise
         return _maybe_out(res, out)
@@ -3827,6 +3945,138 @@ def var(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool 
 
 def std(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool = False) -> Array:
     return sqrt(var(x, axis=axis, correction=correction, keepdims=keepdims))
+
+
+def _reduce_with_where_initial(
+    x: Array,
+    op_name: str,
+    axis: AxisArg = None,
+    keepdims: bool = False,
+    dtype: Optional[object] = None,
+    initial: Any = _NO_VALUE,
+    where_arg: Any = _NO_VALUE,
+) -> Array:
+    x = _as_gpu(x)
+    identities = {"sum": 0, "prod": 1, "max": None, "min": None, "all": True, "any": False}
+    red_fns = {"sum": sum, "prod": prod, "max": max, "min": min, "all": all, "any": any}
+    bin_fns = {"sum": add, "prod": multiply, "max": maximum, "min": minimum, "all": logical_and, "any": logical_or}
+    identity = identities[op_name]
+    red_fn = red_fns[op_name]
+    bin_fn = bin_fns[op_name]
+    accepts_dtype = op_name in ("sum", "prod")
+    has_initial = initial is not _NO_VALUE and initial is not None
+    has_where = where_arg is not _NO_VALUE and where_arg is not None and where_arg is not True
+
+    if op_name in ("all", "any"):
+        if dtype is not None and _normalize_dtype(dtype) != bool_:
+            raise TypeError(f"Unsupported dtype {dtype!r} for {op_name}")
+        if x.dtype != bool_:
+            x = _cast(x, bool_)
+    elif dtype is not None:
+        x = _cast(x, dtype)
+
+    out_dt = _accum_dtype(x.dtype, dtype) if accepts_dtype else (bool_ if op_name in ("all", "any") else x.dtype)
+
+    if has_where:
+        if identity is None and not has_initial:
+            raise ValueError(f"zero-size array to reduction operation {op_name} which has no identity")
+        w_arr = _as_gpu(where_arg, device=x.device)
+        if w_arr.dtype != bool_:
+            w_arr = _cast(w_arr, bool_)
+        fill_val = initial if identity is None else identity
+        x = where(w_arr, x, full((), fill_val, dtype=x.dtype, device=x.device))
+
+    if has_initial:
+        axes = _normalize_axes(axis, x.ndim)
+        is_empty_red = (x.size == 0) if axes is None else builtins.any(x.shape[a] == 0 for a in axes)
+        if is_empty_red:
+            if axes is None:
+                out_shape = (1,) * x.ndim if keepdims else ()
+            elif keepdims:
+                out_shape = tuple(1 if i in axes else d for i, d in enumerate(x.shape))
+            else:
+                out_shape = tuple(d for i, d in enumerate(x.shape) if i not in axes)
+            return full(out_shape, initial, dtype=out_dt, device=x.device)
+
+    if accepts_dtype:
+        res = red_fn(x, axis=axis, keepdims=keepdims, dtype=dtype)
+    else:
+        res = red_fn(x, axis=axis, keepdims=keepdims)
+
+    if has_initial:
+        init_arr = full((), initial, dtype=res.dtype, device=res.device)
+        res = bin_fn(res, init_arr)
+    return res
+
+
+def _mean_with_where(
+    x: Array,
+    axis: AxisArg = None,
+    keepdims: bool = False,
+    dtype: Optional[object] = None,
+    where_arg: Any = _NO_VALUE,
+) -> Array:
+    x = _as_gpu(x)
+    if dtype is not None:
+        x = _cast(x, dtype)
+    elif not np.issubdtype(x.dtype, np.inexact):
+        x = _cast(x, float32)
+    has_where = where_arg is not _NO_VALUE and where_arg is not None and where_arg is not True
+    if not has_where:
+        return mean(x, axis=axis, keepdims=keepdims)
+    w_arr = _as_gpu(where_arg, device=x.device)
+    if w_arr.dtype != bool_:
+        w_arr = _cast(w_arr, bool_)
+    masked = where(w_arr, x, full((), 0, dtype=x.dtype, device=x.device))
+    s = sum(masked, axis=axis, keepdims=keepdims)
+    w_b = broadcast_to(w_arr, masked.shape)
+    cnt_dt = float64 if s.dtype in (float64, complex128) else float32
+    cnt = sum(w_b, axis=axis, keepdims=keepdims).astype(cnt_dt)
+    return s / cnt
+
+
+def _var_std_with_where(
+    x: Array,
+    axis: AxisArg,
+    corr: float,
+    keepdims: bool,
+    dtype: Optional[object],
+    where_arg: Any,
+    mean_arg: Any,
+    *,
+    is_std: builtins.bool,
+) -> Array:
+    x = _as_gpu(x)
+    if dtype is not None:
+        x = _cast(x, dtype)
+    elif not np.issubdtype(x.dtype, np.inexact):
+        x = _cast(x, float32)
+    has_where = where_arg is not _NO_VALUE and where_arg is not None and where_arg is not True
+    has_mean = mean_arg is not _NO_VALUE and mean_arg is not None
+    if has_where:
+        w_arr = _as_gpu(where_arg, device=x.device)
+        if w_arr.dtype != bool_:
+            w_arr = _cast(w_arr, bool_)
+        b_shape = _broadcast_shapes(x.shape, w_arr.shape)
+        x_b = broadcast_to(x, b_shape)
+        w_b = broadcast_to(w_arr, b_shape)
+        mu = _as_gpu(mean_arg, device=x.device) if has_mean else _mean_with_where(x_b, axis=axis, keepdims=True, dtype=None, where_arg=w_b)
+        diff = where(w_b, x_b - mu, full((), 0, dtype=x_b.dtype, device=x.device))
+        sq_elem = real(diff * conj(diff)) if _is_complex_dtype(diff.dtype) else square(diff)
+        sq = sum(sq_elem, axis=axis, keepdims=keepdims)
+        cnt = sum(w_b, axis=axis, keepdims=keepdims).astype(sq.dtype)
+        denom = cnt - float(corr)
+        res = where(denom <= 0.0, full((), math.nan, dtype=sq.dtype, device=x.device), sq / denom)
+    elif has_mean:
+        mu = _as_gpu(mean_arg, device=x.device)
+        diff = x - mu
+        sq_elem = real(diff * conj(diff)) if _is_complex_dtype(diff.dtype) else square(diff)
+        sq = sum(sq_elem, axis=axis, keepdims=keepdims)
+        denom = float(_axis_count(x.shape, axis)) - float(corr)
+        res = full(sq.shape, math.nan, dtype=sq.dtype, device=x.device) if denom <= 0.0 else sq / denom
+    else:
+        res = var(x, axis=axis, correction=corr, keepdims=keepdims)
+    return sqrt(res) if is_std else res
 
 
 def nansum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
