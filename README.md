@@ -107,7 +107,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 AMD's [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) — hipDF 4.0, hipMM, hipRAFT, hipVS, and dask-hip — packages and supports **AMD Instinct datacenter GPUs only** (`gfx950` MI355X, `gfx942` MI300X/MI325X, `gfx90a` MI210/MI250); consumer Radeons and Ryzen AI APUs are not part of that stack. (ROCm itself supports some Radeon/Ryzen hardware; those Data Science components do not.)
 
-`pahoehoe` is **not** a drop-in replacement for hipDF's DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip. It fills the adjacent gap for NumPy/Array-API code and custom Slang kernels on consumer Radeon GPUs/APUs and Intel Arc with stock Mesa — no ROCm install, no vendor SDK.
+`pahoehoe` is **not** a drop-in replacement for hipDF's DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip. It fills the adjacent gap for NumPy/Array-API code and custom Slang kernels on consumer Radeon GPUs/APUs with stock Mesa — no ROCm install, no vendor SDK. (Intel Arc is also supported through stock Mesa ANV; Intel's own oneAPI stack covers Intel GPUs.)
 
 ### How it differs
 
