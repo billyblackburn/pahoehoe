@@ -49,8 +49,8 @@
   <text x="68" y="192" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="66" font-weight="700" fill="#fafafa" letter-spacing="-1">pahoehoe</text>
 
   <!-- Subtitle -->
-  <text x="68" y="242" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22.5" font-weight="500" fill="#e4e4e7">Linux Python GPU bridge · Vulkan + Slang</text>
-  <text x="68" y="276" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="18.5" fill="#a1a1aa">Two core primitives · Four open standards · Lazy plugins</text>
+  <text x="68" y="242" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22.5" font-weight="500" fill="#e4e4e7">GPU NumPy + Slang on Linux AMD &amp; Intel</text>
+  <text x="68" y="276" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="16.5" fill="#a1a1aa">Stock Mesa (RADV/ANV) · no ROCm install · Vulkan + Slang</text>
 
   <!-- Core Runtime card: THE ONLY molten lava / orange element -->
   <rect x="68" y="330" width="480" height="176" rx="16" fill="url(#coreGrad)" stroke="#f97316" stroke-width="2"/>

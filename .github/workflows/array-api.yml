@@ -6,7 +6,7 @@ on:
       max_examples:
         description: "Hypothesis max-examples per official test"
         required: false
-        default: "2"
+        default: "25"
         type: string
   schedule:
     # Weekly Monday run so the 2025.12 baseline cannot silently drift.
@@ -48,7 +48,7 @@ jobs:
 
       - name: Run official Array API 2025.12 suite
         env:
-          ARRAY_API_MAX_EXAMPLES: ${{ github.event.inputs.max_examples || '2' }}
+          ARRAY_API_MAX_EXAMPLES: ${{ github.event.inputs.max_examples || '25' }}
         run: |
           pixi run bash -c '
             set -euo pipefail

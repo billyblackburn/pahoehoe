@@ -6,12 +6,12 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**GPU compute and external-memory bridge for the Linux Python stack** — Python control plane, bundled Slang/Vulkan compute, `numpy` as the contract and the only dependency.
+**GPU NumPy and custom Slang kernels on Linux AMD & Intel GPUs using stock Mesa — no ROCm install.**
 
-Runs on the stock Linux Vulkan stack (AMD RADV primary, plus Intel ANV, NVIDIA, and CPU Lavapipe) with provable conformance across Apache Arrow, DLPack, Array API, and NumPy ([Verified hardware](benchmarks/README.md#verified-hardware)).
+Built for Steam Deck, AMD APUs, consumer Radeons (RADV), and Intel Arc (ANV) — plus NVIDIA and CPU Lavapipe — with `numpy` as the contract and only dependency, bundled Slang/Vulkan compute, and provable conformance across Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=1" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=2" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
 </p>
 
 ## See it in action
@@ -98,7 +98,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 - **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD, primary target on SteamOS/Steam Deck) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
 - **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
-- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares GPU tensors; Arrow C Data & Stream meet columnar engines zero-copy; Linux DMA-BUF/DRM sync (`pahoe.Image`) meets FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
+- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares tensors (zero-copy `kDLVulkan` across Vulkan contexts; CPU-staged for frameworks without `kDLVulkan`); Arrow C Data & Stream meet columnar engines at the host capsule boundary; Linux DMA-BUF/DRM sync (`pahoe.Image`) shares GPU memory zero-copy with FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
 - **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; niche dtype/rank paths (`int64`, `complex128`, >4D) stage via NumPy and count in `device.stats()`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 instead of silently copying to CPU.
 
 ### How it differs
@@ -127,6 +127,8 @@ Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/
 
 *Breakeven caveat:* each flushed dispatch+sync adds ~0.05–0.3 ms overhead — tiny arrays (< ~10k elements) or single-op upload→compute→download roundtrips are faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
 
+*Scope & fusion:* `pahoehoe` is not trying to beat cuBLAS/rocBLAS on datacenter GPUs. Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but do not auto-fuse — fuse hot chains with `pahoe.elementwise()` or a `.slang` kernel.
+
 ## Core primitives, four open standards
 
 One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbing — exposes two sibling core primitives: `pahoe.Array` (`VkBuffer` tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers).
@@ -134,7 +136,7 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbin
 | Standard | Entry point & status |
 | --- | --- |
 | [**Array API 2025.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1496 pass / 0 fail / 5 skip` · SciPy 2.0 & scikit-learn verified |
-| [**DLPack**](docs/standards/dlpack.md) | `pahoe.dlpack` — CPU `(1, 0)` + zero-copy `kDLVulkan` (`v1.0`/`v0.8`, 12-dtype manifest, read-only & `stream=` enforced) |
+| [**DLPack**](docs/standards/dlpack.md) | `pahoe.dlpack` — CPU `(1, 0)` + zero-copy `kDLVulkan` across Vulkan contexts (`v1.0`/`v0.8`, 12-dtype manifest, read-only & `stream=` enforced) |
 | [**Arrow C Data & Stream**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — zero-PyArrow `Column` & `Table` (`__arrow_c_stream__`), format-code manifest, Kleene nulls |
 | [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — `105/105` numeric ufuncs · `200` handlers · strict dtypes · `np.__all__` manifest |
 
