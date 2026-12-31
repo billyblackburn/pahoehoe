@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/*", "csrc/third_party/vkinterop/LICENSE"]
 requires-python = ">=3.10"
-keywords = ["vulkan", "slang", "gpu", "compute", "spirv", "autodiff", "array-api"]
+keywords = ["vulkan", "slang", "gpu", "compute", "spirv", "autodiff", "array-api", "numpy", "radeon", "linux"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
