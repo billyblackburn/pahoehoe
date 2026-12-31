@@ -1476,9 +1476,8 @@ class Array:
 
     @property
     def T(self) -> "Array":
-        if self.ndim != 2:
-            raise ValueError(f".T requires a 2D array (got {self.ndim}D); use .mT or permute_dims()")
-        return permute_dims(self, (1, 0))
+        # NumPy semantics: reverse all axes (identity view for 0D/1D); use .mT for last-two-axes transpose.
+        return transpose(self)
 
     @property
     def mT(self) -> "Array":

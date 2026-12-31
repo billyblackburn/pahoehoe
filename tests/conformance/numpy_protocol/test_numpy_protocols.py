@@ -542,6 +542,15 @@ def test_array_model_copy_view_aliasing_contract(dev):
         assert v.is_c_contiguous == v_np.flags.c_contiguous
         np.testing.assert_array_equal(v.to_numpy(), v_np)
 
+    # .T follows NumPy: reverse all axes for every ndim (0D/1D identity views, 3D+ reverse).
+    for shape in ((), (4,), (2, 3, 4)):
+        base = np.arange(int(np.prod(shape)) if shape else 1, dtype=np.float32).reshape(shape)
+        arr = pahoe.asarray(base, device=dev)
+        tv = arr.T
+        assert tv._storage_buffer is arr._storage_buffer
+        assert tv.shape == base.T.shape and tv.strides == base.T.strides
+        np.testing.assert_array_equal(tv.to_numpy(), base.T)
+
     # Non-exact-flat views refuse raw .buffer exposure.
     for nf in (a[1:], a[:, 1:], a[::-1], a.T, np.broadcast_to(a[0], (3, 4)), np.diagonal(a)):
         with pytest.raises(ValueError, match="strided or offset view"):
