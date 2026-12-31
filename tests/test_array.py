@@ -257,6 +257,22 @@ def test_device_local_staging_path(monkeypatch):
         np.testing.assert_allclose(y.to_numpy(), ref, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("force_staging", [False, True])
+def test_large_buffer_download_bitwise_integrity(monkeypatch, force_staging):
+    """Verify HOST_CACHED staged D2H readbacks (> 16 KB) stay bitwise exact."""
+    if force_staging:
+        monkeypatch.setenv("PAHOE_FORCE_STAGING", "1")
+    else:
+        monkeypatch.delenv("PAHOE_FORCE_STAGING", raising=False)
+    x_np = np.arange(65536, dtype=np.float32) * 0.25 - 100.0
+    with pahoe.Device(0) as tdev:
+        g = pahoe.asarray(x_np, device=tdev)
+        out = g.to_numpy()
+        np.testing.assert_array_equal(out, x_np)
+        y = g + 1.0
+        np.testing.assert_array_equal(y.to_numpy(), x_np + 1.0)
+
+
 def test_int32_bool_dtypes_creation_and_casts(dev):
     assert pahoe.int32 == np.dtype(np.int32)
     assert pahoe.bool_ == np.dtype(np.bool_)

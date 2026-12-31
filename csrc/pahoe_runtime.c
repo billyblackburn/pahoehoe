@@ -30,6 +30,7 @@
 #define PAHOE_POOL_BUCKETS 32u
 #define PAHOE_POOL_MAX_PER_BUCKET 16u
 #define PAHOE_POOL_MAX_TOTAL_BYTES (256ULL * 1024ULL * 1024ULL)
+#define PAHOE_WC_READBACK_THRESHOLD 16384u
 
 static _Thread_local char g_last_error[512] = "";
 
@@ -52,6 +53,7 @@ struct PahoeBuffer {
     uint64_t allocation_size; /* Vulkan memory allocation size (external buffers) */
     uint32_t bucket;
     int32_t is_device_local;  /* 1 = discrete VRAM (uses staging copy), 0 = host-mapped */
+    int32_t is_host_cached;   /* 1 = memory type has VK_MEMORY_PROPERTY_HOST_CACHED_BIT */
     int32_t is_external;      /* 1 = vkinterop-backed external memory (never pooled) */
     int32_t export_fd;        /* owned CLOEXEC export fd for shareable created buffers, or -1 */
     int32_t ext_handle_type;  /* PAHOE_EXT_HANDLE_* */
@@ -112,6 +114,7 @@ struct PahoeContext {
     uint32_t inflight_count;
     uint32_t batch_count;
     int32_t force_staging;
+    int32_t has_host_cached_staging;
     int32_t validation_enabled;
     int32_t has_float64;
     int32_t has_int64;
@@ -402,7 +405,7 @@ static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
         &ctx->mem_props,
         req.memoryTypeBits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        0
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT
     );
     if (mtype < 0) {
         set_error("no HOST_VISIBLE | HOST_COHERENT memory type for staging");
@@ -446,7 +449,13 @@ static int32_t ensure_staging(PahoeContext *ctx, uint64_t size_bytes) {
     return 0;
 }
 
-static int32_t copy_buffer_sync(PahoeContext *ctx, VkBuffer src, VkBuffer dst, uint64_t size_bytes) {
+static int32_t copy_buffer_sync(
+    PahoeContext *ctx,
+    VkBuffer src,
+    VkBuffer dst,
+    uint64_t size_bytes,
+    int32_t host_read_barrier
+) {
     PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
     if (slot->in_flight) {
         int32_t wrc = wait_slot(ctx, ctx->cur_slot);
@@ -464,6 +473,22 @@ static int32_t copy_buffer_sync(PahoeContext *ctx, VkBuffer src, VkBuffer dst, u
     }
     VkBufferCopy region = {.srcOffset = 0, .dstOffset = 0, .size = size_bytes};
     vkCmdCopyBuffer(slot->cmd_buf, src, dst, 1, &region);
+    if (host_read_barrier) {
+        VkMemoryBarrier mb = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        vkCmdPipelineBarrier(
+            slot->cmd_buf,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT,
+            0,
+            1, &mb,
+            0, NULL,
+            0, NULL
+        );
+    }
     rc = vkEndCommandBuffer(slot->cmd_buf);
     if (rc != VK_SUCCESS) {
         set_error("staging vkEndCommandBuffer failed (VkResult=%d)", (int)rc);
@@ -553,6 +578,16 @@ PahoeContext *pahoe_ctx_create(int32_t device_index) {
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
     vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->mem_props);
+    for (uint32_t i = 0; i < ctx->mem_props.memoryTypeCount; ++i) {
+        VkMemoryPropertyFlags need =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+            VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        if ((ctx->mem_props.memoryTypes[i].propertyFlags & need) == need) {
+            ctx->has_host_cached_staging = 1;
+            break;
+        }
+    }
     ctx->primary_heap = -1;
     for (uint32_t i = 0; i < ctx->mem_props.memoryHeapCount; ++i) {
         if (ctx->mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
@@ -1076,12 +1111,12 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
     int32_t use_device_local = 0;
 
     if (!ctx->force_staging) {
-        /* Prefer unified/ReBAR memory (HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL) */
+        /* Prefer unified/ReBAR memory (HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL), preferring HOST_CACHED */
         mtype = find_memory_type(
             &ctx->mem_props,
             req.memoryTypeBits,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-            0
+            VK_MEMORY_PROPERTY_HOST_CACHED_BIT
         );
     }
     if (mtype < 0) {
@@ -1090,12 +1125,12 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
         if (mtype >= 0) {
             use_device_local = 1;
         } else {
-            /* Final fallback: plain host-visible coherent */
+            /* Final fallback: plain host-visible coherent, preferring HOST_CACHED */
             mtype = find_memory_type(
                 &ctx->mem_props,
                 req.memoryTypeBits,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                0
+                VK_MEMORY_PROPERTY_HOST_CACHED_BIT
             );
         }
     }
@@ -1127,6 +1162,8 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
         return NULL;
     }
     buf->is_device_local = use_device_local;
+    buf->is_host_cached =
+        (ctx->mem_props.memoryTypes[mtype].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? 1 : 0;
     if (!use_device_local) {
         rc = vkMapMemory(ctx->device, buf->memory, 0, alloc_size, 0, &buf->mapped);
         if (rc != VK_SUCCESS) {
@@ -1196,7 +1233,7 @@ int32_t pahoe_buf_upload(PahoeContext *ctx, PahoeBuffer *buf, const void *src, u
     int32_t src_rc = ensure_staging(ctx, size_bytes);
     if (src_rc != 0) return src_rc;
     memcpy(ctx->staging_mapped, src, (size_t)size_bytes);
-    return copy_buffer_sync(ctx, ctx->staging_buf, buf->buffer, size_bytes);
+    return copy_buffer_sync(ctx, ctx->staging_buf, buf->buffer, size_bytes, 0);
 }
 
 int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst, uint64_t size_bytes) {
@@ -1213,13 +1250,14 @@ int32_t pahoe_buf_download(PahoeContext *ctx, const PahoeBuffer *buf, void *dst,
         if (frc != 0) return frc;
     }
     if (size_bytes == 0) return 0;
-    if (!buf->is_device_local) {
+    if (!buf->is_device_local &&
+        (buf->is_host_cached || !ctx->has_host_cached_staging || size_bytes <= PAHOE_WC_READBACK_THRESHOLD)) {
         memcpy(dst, buf->mapped, (size_t)size_bytes);
         return 0;
     }
     int32_t src_rc = ensure_staging(ctx, size_bytes);
     if (src_rc != 0) return src_rc;
-    int32_t crc = copy_buffer_sync(ctx, buf->buffer, ctx->staging_buf, size_bytes);
+    int32_t crc = copy_buffer_sync(ctx, buf->buffer, ctx->staging_buf, size_bytes, 1);
     if (crc != 0) return crc;
     memcpy(dst, ctx->staging_mapped, (size_t)size_bytes);
     return 0;
@@ -2235,7 +2273,7 @@ int32_t pahoe_buf_export_external(
         return -5;
     }
     if (buf->size > 0) {
-        int32_t crc = copy_buffer_sync(ctx, buf->buffer, tmp.buffer, buf->size);
+        int32_t crc = copy_buffer_sync(ctx, buf->buffer, tmp.buffer, buf->size, 0);
         if (crc != 0) {
             if (fd >= 0) close(fd);
             vkinterop_buffer_destroy(ctx->vkinterop, &tmp);

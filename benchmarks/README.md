@@ -55,17 +55,18 @@ adds a new report rather than overwriting another adapter's results.
 
 ## Transfer & dispatch overhead (Steam Deck RADV)
 
-Median timings on Steam Deck (`AMD Custom GPU 0405 (RADV VANGOGH)`, Mesa 26.2.0-devel):
+Median timings on Steam Deck (`AMD Custom GPU 0405 (RADV VANGOGH)`, Mesa 26.2.0-devel), after enabling `HOST_CACHED` staging for D2H readbacks (`> 16 KB` from uncached write-combined memory):
 
 | Measurement | Default (`unified_zero_copy`) | `PAHOE_FORCE_STAGING=1` (`discrete_staging`) |
 | --- | ---: | ---: |
-| `single_dispatch_sync` (`16` f32 `add` + `sync()`) | `0.117 ms` | — |
-| `chain10` (`1K` f32): batched vs per-op `sync()` | `0.667 ms` vs `1.244 ms` | — |
-| `H2D` `4 KB` / `1 MB` / `4 MB` | `0.039` / `0.145` (`7.2 GB/s`) / `0.807 ms` (`5.2 GB/s`) | `0.116` / `0.390` (`2.7 GB/s`) / `1.335 ms` (`3.1 GB/s`) |
-| `D2H` `4 KB` / `1 MB` / `4 MB` | `0.044` / `6.095` (`0.17 GB/s`) / `26.148 ms` (`0.16 GB/s`) | `0.111` / `10.188` (`0.10 GB/s`) / `38.012 ms` (`0.11 GB/s`) |
-| `upload + exp + download` (`4 MB`) vs CPU NumPy | `29.078 ms` vs `2.247 ms` | `38.765 ms` vs `2.249 ms` |
+| `single_dispatch_sync` (`16` f32 `add` + `sync()`) | `0.154 ms` | — |
+| `chain10` (`1K` f32): batched vs per-op `sync()` | `0.762 ms` vs `1.537 ms` | — |
+| `H2D` `4 KB` / `1 MB` / `4 MB` / `16 MB` | `0.045` / `0.166` (`6.3 GB/s`) / `0.835` (`5.0 GB/s`) / `3.096 ms` (`5.4 GB/s`) | `0.148` / `0.612` (`1.7 GB/s`) / `1.321` (`3.2 GB/s`) / `4.990 ms` (`3.4 GB/s`) |
+| `D2H` `4 KB` / `1 MB` / `4 MB` / `16 MB` | `0.047` / `0.189` (`5.6 GB/s`) / `0.753` (`5.6 GB/s`) / `2.348 ms` (`7.2 GB/s`) | `0.086` / `0.255` (`4.1 GB/s`) / `0.644` (`6.5 GB/s`) / `2.423 ms` (`6.9 GB/s`) |
+| `upload + exp + download` (`4 MB`) vs CPU NumPy | `2.142 ms` vs `2.690 ms` | `2.244 ms` vs `2.589 ms` |
+| `upload + exp + download` (`16 MB`) vs CPU NumPy | `7.200 ms` vs `10.634 ms` | `7.959 ms` vs `10.266 ms` |
 
-*Known bottleneck:* download buffers are not currently allocated with `VK_MEMORY_PROPERTY_HOST_CACHED_BIT` in `csrc/pahoe_runtime.c`, so CPU reads from mapped unified/staging memory hit uncached write-combined bandwidth (`~0.16 GB/s`). Stay GPU-resident between compute stages until `HOST_CACHED` readback staging is added.
+*How D2H staging works:* in `csrc/pahoe_runtime.c`, `ensure_staging()` prefers `VK_MEMORY_PROPERTY_HOST_CACHED_BIT` and `pahoe_buf_download()` stages downloads `> 16 KB` from non-`HOST_CACHED` memory through that cached buffer with a `TRANSFER_WRITE → HOST_READ` barrier. On Steam Deck RADV this sped up `4 MB` D2H from `26.1 ms` (`0.16 GB/s`) to **`0.75 ms` (`5.6 GB/s`, 35× faster)** and `PAHOE_FORCE_STAGING=1` from `38.0 ms` (`0.11 GB/s`) to **`0.64 ms` (`6.5 GB/s`, 59× faster)**.
 
 ## Verified hardware
 
