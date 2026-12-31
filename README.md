@@ -139,7 +139,7 @@ Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/
 
 *Breakeven & transfer caveat:* On VANGOGH RADV (`unified_zero_copy`), a single flushed `add`+sync takes `0.15 ms`, 10 batched `1K` ops take `0.76 ms` (`1.54 ms` synced per op), `H2D` `4 MB` takes `0.84 ms` (`5.0 GB/s`), and `D2H` `4 MB` takes `0.75 ms` (`5.6 GB/s` via `HOST_CACHED` readback staging). A `4 MB` `upload+exp+download` roundtrip takes `2.14 ms` vs CPU `2.69 ms` (`16 MB`: `7.20 ms` vs `10.63 ms`); tiny arrays (< ~10k elements) remain faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
 
-*Scope & fusion:* `pahoehoe` is not trying to beat cuBLAS/rocBLAS on datacenter GPUs. Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but do not auto-fuse — fuse hot chains with `pahoe.elementwise()` or a `.slang` kernel.
+*Scope & fusion:* `pahoehoe` is not trying to beat cuBLAS/rocBLAS on datacenter GPUs. Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but do not auto-fuse — use explicit [`@pahoe.fuse`](docs/standards/numpy-differences.md#8-dispatch-batching-vs-kernel-fusion-performance-gotcha) for single-kernel NumPy elementwise chains and terminal reductions (see the [Steam Deck fusion table](benchmarks/README.md#fusion-benchmark-steam-deck-radv)), or write a kernel with `pahoe.elementwise()` / `.slang`.
 
 ## Core primitives, four open standards
 

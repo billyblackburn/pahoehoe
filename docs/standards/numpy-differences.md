@@ -21,7 +21,7 @@ This page documents every **intentional** difference between `pahoe.Array` and `
 | **Duplicate fancy writes** | Sequential last-writer-wins | Parallel race (non-deterministic at scale) | Use `np.add.at(a, idx, vals)` (or `ufunc.at`) |
 | **Raw buffer access** | Contiguous or strided host memory | `.buffer` requires exact-flat layout | Call `.contiguous()` on strided/offset views |
 | **Unimplemented ops** | n/a | `NotImplemented` → `TypeError` | Opt in explicitly with `with pahoe.cpu_fallback():` |
-| **Dispatch model** | Eager CPU loop | Batched GPU dispatches, no auto-fusion | Use `pahoe.elementwise()` or a `.slang` kernel for hot chains |
+| **Dispatch model** | Eager CPU loop | Batched GPU dispatches, no auto-fusion; explicit `@pahoe.fuse` | Use `@pahoe.fuse` for NumPy elementwise chains & terminal reductions, or `pahoe.elementwise()` / `.slang` kernels for custom fusion |
 
 ---
 
@@ -120,7 +120,22 @@ with pahoe.cpu_fallback():
 
 ## 8. Dispatch batching vs kernel fusion (performance gotcha)
 
-Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but each op still launches its own shader and writes an intermediate buffer (**no automatic kernel fusion**). Small arrays (`< ~10k` elements) stay faster in CPU NumPy; fuse hot elementwise chains with `pahoe.elementwise()` or a `.slang` kernel.
+Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but each op still launches its own shader and writes an intermediate buffer (**no automatic kernel fusion**). Small arrays (`< ~10k` elements) stay faster in CPU NumPy; even explicit fusion still pays a launch/sync floor on tiny inputs.
+
+For explicit fusion, decorate a pure function with `@pahoe.fuse` (like `cupy.fuse`, not a lazy graph engine): it traces NumPy elementwise chains and terminal reductions (`sum`/`mean`/`max`/`min`/`prod`/`any`/`all` over `axis=None` or the last axis) into one hardened Slang kernel (two-stage map-reduce for large full reductions), passing scalar arguments as push constants and caching compiled kernels by dtype/broadcast/scalar-type signature. `pahoe.Array` stays eager; unsupported ops (`sort`, FFT, matmul, fancy indexing, data-dependent Python branching) raise `pahoe.FuseError`.
+
+```python
+import numpy as np
+import pahoe
+
+@pahoe.fuse
+def mse(pred, target):
+    return np.mean((pred - target) ** 2)
+
+y = mse(pred_gpu, target_gpu)   # one or two dispatches, no intermediate elementwise VRAM
+```
+
+For custom kernels beyond NumPy ops, use `pahoe.elementwise()`, `pahoe.slang_kernel(...)`, or a `.slang` file. Measured Steam Deck RADV `1k / 10k / 100k / 1M` fusion numbers and the `1k` synced caveat live in [`benchmarks/README.md`](../../benchmarks/README.md#fusion-benchmark-steam-deck-radv).
 
 ---
 
