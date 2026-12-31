@@ -6,21 +6,28 @@
 
 - **Non-`ndarray` subclass & NumPy 2.0 `__array__`:** `isinstance(x, np.ndarray)` is `False`. Explicit host conversion uses `.to_numpy()` or `np.asarray(x)`. `__array__(dtype=..., copy=...)` honors NumPy 2.0 semantics (`copy=False` raises `ValueError` loudly because device buffers cannot be aliased as host NumPy memory).
 - **Strict dtype policy:**
-  - `pahoe.asarray(np_ndarray)` / `np.generic` preserves the exact NumPy dtype (`int8..64`, `uint8..64`, `float32/64`, `complex64/128`, `bool_`; `float16` unsupported, and `float64`/`complex128` raise `RuntimeError` if the device lacks `shaderFloat64`). Python lists/tuples/scalars follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool_`).
+  - `pahoe.asarray(np_ndarray)` / `np.generic` preserves the exact NumPy dtype (`int8..64`, `uint8..64`, `float32/64`, `complex64/128`, `bool_`; `float16` unsupported, and `float64`/`complex128` raise `RuntimeError` outside `pahoe.cpu_fallback()` if the device lacks `shaderFloat64`). Python lists/tuples/scalars follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool_`).
   - Float-promoting NumPy NEP-13/18 ops (`cov`, `corrcoef`, `average`, `sinc`, `mean`/`nanmean`/`var`/`std`/`nanvar`/`nanstd` on integers, `spacing`, `frexp`, `ldexp`, `fabs`, `deg2rad`, `rad2deg`, `modf`, `logaddexp2`, `heaviside`) match NumPy `float64`/`complex128` promotion on `shaderFloat64`-capable GPUs (8/16-bit ints and `bool_` promote to `float32` because `float16` is not a storage dtype; GPUs without `shaderFloat64` stay on 32-bit float).
+  - Intentional Array API vs NumPy splits: `Array.T` stays 2D-only (use `.mT` or `.transpose()`), Python literals default to `float32`/`complex64`/`int32`/`bool_`, `(int32/int64, float32)` binary ops and `result_type` stay `float32` (Array API rule; NEP-18 `np.mean` on integers still promotes to `float64` on `shaderFloat64`-capable GPUs), and `floor_divide(±inf, finite)` returns `±inf` (Array API 2025.12) rather than `NaN`.
   - 0-d outputs (e.g. `np.frexp(0-d)`, `np.bitwise_count(0-d)`, `np.cov(1-d)`) return 0-d `pahoe.Array` rather than host NumPy scalars to remain GPU-resident.
 - **NEP-13 (`__array_ufunc__`):**
-  - Covers **105 / 105 numeric top-level NumPy 2.5.5 ufuncs** (**100 / 105 execute natively on Vulkan**, including GPU-resident `spacing`; **5 niche ufuncs — `bitwise_count`, `frexp`, `ldexp`, `gcd`, and `lcm` — are host-staged via NumPy** for exact multi-width integer/subnormal parity and appear in `device.stats()`). The sole excluded ufunc is datetime-only `np.isnat`.
+  - Covers **105 / 105 numeric top-level NumPy 2.5.5 ufuncs** (**100 / 105 execute natively on Vulkan**, including GPU-resident `spacing`; **5 niche ufuncs — `bitwise_count`, `frexp`, `ldexp`, `gcd`, and `lcm` — are host-staged via NumPy** for exact multi-width integer/subnormal parity and increment `device.stats().staged_ops`). The sole excluded ufunc is datetime-only `np.isnat`.
   - Dispatches unary/binary ufuncs (including scalar-on-left expressions, `deg2rad`/`radians`, `rad2deg`/`degrees`, `fabs`, `logaddexp2`, `heaviside`, `divmod`, `modf`, `float_power`, `spacing`, `bitwise_count`, `frexp`, `ldexp`, `gcd`, `lcm`, `matvec`, and `vecmat` with complex conjugation).
-  - Supports `reduce` (`np.add`, `np.multiply`, `np.maximum`, `np.minimum`, `np.logical_and`, `np.logical_or`, default `axis=0`), `accumulate` (`np.add`, `np.multiply`, `np.maximum`, `np.minimum`), and `outer` across binary ufuncs.
-  - Supports GPU `out=` (including self-aliasing, broadcasting, `casting=` validation, `where=` paired with `out=`, and multi-output `out=(q, r)` / `(q, None)`).
-  - Defers cleanly (`NotImplemented`) to third-party `__array_ufunc__` objects (in `inputs`, `out=`, or `where=`) and `np.ndarray` subclasses (e.g. `np.ma.MaskedArray`), both in `__array_ufunc__` and Python arithmetic/bitwise/comparison/`@` operators.
+  - Supports `reduce` (`np.add`, `np.multiply`, `np.maximum`, `np.minimum`, `np.logical_and`, `np.logical_or`, default `axis=0`, plus `initial=` and `where=`), `accumulate` (`np.add`, `np.multiply`, `np.maximum`, `np.minimum`), `outer` across binary ufuncs, `at` (unbuffered in-place, host-staged, counts in `staged_ops`), and `reduceat` (slice reductions incl. `indices[i] >= indices[i+1]`, OOB `IndexError`, `out=`, `dtype=`; host-staged, counts in `staged_ops`).
+  - Supports GPU `out=` (including self-aliasing, broadcasting, `casting=` validation, `where=` paired with `out=`, `where=` without `out=` with deterministic zero-fill at `False` positions, and multi-output `out=(q, r)` / `(q, None)`).
+  - Defers cleanly (`NotImplemented`) to third-party `__array_ufunc__` objects (in `inputs`, `out=`, or `where=`) and `np.ndarray` subclasses (e.g. `np.ma.MaskedArray`), both in `__array_ufunc__` and Python arithmetic/bitwise/comparison/`@` operators — even inside `pahoe.cpu_fallback()`.
 - **NEP-18 (`__array_function__`):**
-  - Registers **204 unique handlers** covering **161 / 218** top-level `np` NEP-18 array functions (`35` explicit `NotImplemented`, `22` out of scope), **29 / 31** `np.linalg` functions (only `tensorinv`/`tensorsolve` unimplemented), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
-  - Dispatches standard array functions (`np.sum`, `np.clip`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted`, `np.select`, `np.isin`, `np.where` 1-arg and 3-arg, `np.reshape(..., copy=...)`, `*_like(..., shape=...)`, `np.can_cast(..., casting=...)`, `np.concatenate(..., axis=None)`, `np.tensordot`, `np.cross`, `np.einsum` (string subscripts + `out=`; `dtype=`/`order=`/`subok=`/interleaved list form return `NotImplemented`), `np.pad` (`constant`/`edge`/`reflect`/`symmetric`/`wrap`; `reflect_type="odd"`/callable/other modes return `NotImplemented`), `np.kron`, `np.cov`, `np.corrcoef`, `np.ptp`, `np.average`, `np.nanargmax`/`nanargmin`/`nancumsum`/`nancumprod`, `np.union1d`/`intersect1d`/`setdiff1d`/`setxor1d`, `np.shape`/`ndim`/`size`/`atleast_*d`, `np.fliplr`/`flipud`/`rot90`/`column_stack`/`dstack`/`array_split`/`hsplit`/`vsplit`/`dsplit`/`append`/`rollaxis`/`diagflat`/`ediff1d`/`extract`, `np.shares_memory`/`may_share_memory`/`copyto`/`fill_diagonal`, `np.iscomplex*`/`isreal*`/`isposinf`/`isneginf`/`real_if_close`/`common_type`/`array_equiv`/`fix`/`sinc`, `np.fft.*`, and `np.linalg.*`).
-  - Supports GPU `out=` across reductions, `clip`, `round`, `concatenate`, `stack`, `trace`, `dot`, `outer`, scans, quantiles, `take`, `compress`, `ptp`, `fix`, `isposinf`/`isneginf`, `nanargmax`/`nanargmin`, `nancumsum`/`nancumprod`, and `einsum`.
+  - Registers **237 unique handlers** covering **194 / 218** top-level `np` NEP-18 array functions (only **`2` explicit `NotImplemented`**: `apply_along_axis`, `apply_over_axes`; `22` out of scope), **29 / 31** `np.linalg` functions (only `tensorinv`/`tensorsolve` explicit `NotImplemented`), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
+  - Newly added zero-download shape/index handlers include `np.einsum_path`, `np.min_scalar_type`, `np.diag_indices_from`, `np.tril_indices_from`, `np.triu_indices_from`, and GPU-native `np.ix_`; `np.broadcast_arrays` and `np.meshgrid` now return `tuple` to match NumPy 2.5.5. Additional numeric handlers (`block`, `choose`, `convolve`, `correlate`, `delete`, `insert`, `interp`, `unwrap`, `lexsort`, `sort_complex`, `place`, `putmask`, `resize`, `trim_zeros`, `vander`, `unravel_index`, `ravel_multi_index`, `histogram_bin_edges`, `histogram2d`, `histogramdd`, `packbits`, `unpackbits`, `i0`, `piecewise`, `linspace`, `logspace`, `geomspace`) stage through NumPy for exact parity and increment `DeviceStats.staged_ops`.
+  - Supports GPU `out=` across reductions, `clip`, `round`, `concatenate`, `stack`, `trace`, `dot`, `outer`, scans, quantiles, `take`, `compress`, `ptp`, `fix`, `isposinf`/`isneginf`, `nanargmax`/`nanargmin`, `nancumsum`/`nancumprod`, `choose`, and `einsum`.
   - Defers cleanly to `np.ndarray` subclasses and foreign `__array_function__` types (`t is np.ndarray`, not `issubclass(t, np.ndarray)`).
-- **Residency & manifest:** composed NEP-13 + NEP-18 GPU hot-path pipelines run with zero host transfers between initial upload and final download (verified via `Device.stats()` and `PAHOE_TRACE=1`). `tests/conformance/numpy_protocol/test_numpy_manifest.py` machine-checks every ufunc and callable in `np.__all__`, `np.linalg.__all__`, and `np.fft.__all__` into disjoint `supported`, `out_of_scope`, `host_only`, and `explicit_not_implemented` buckets.
+- **`ndarray` method surface:**
+  - `pahoe.Array` now exposes `transpose`, `swapaxes`, `squeeze`, `ravel("C"/"F")`, `flatten("C"/"F")`, `diagonal`, `trace`, `clip` (`min`/`max` + legacy `a_min`/`a_max`), `round`, `take`, `put`, `repeat`, `compress`, `nonzero`, `dot`, `conjugate`, `partition` (in-place, returns `None`), `argpartition`, `sort` (in-place, returns `None`, enforces `.writeable` and rejects `order=`), `argsort`, `searchsorted`, `item`, `tolist`, `fill` (in-place, GPU zero-transfer), and `.flat` (read/write view on contiguous arrays; staged writeback on transposed views).
+  - Reduction and scan methods (`sum`, `prod`, `mean`, `max`, `min`, `all`, `any`, `var`, `std`, `argmax`, `argmin`, `cumsum`, `cumprod`) accept `out=`; `var` and `std` accept both `correction=` and `ddof=` (mutually exclusive) plus `dtype=`.
+- **Observability & opt-in CPU fallback (`staged_ops`, `pahoe.cpu_fallback()`):**
+  - `DeviceStats.staged_ops` (and `AdvisedReport.staged_ops`) count host-staged op fallbacks separately from user `asarray()` / `.to_numpy()` transfers; `DeviceStats.__str__` appends `| staged_ops=...` when non-zero, and `PAHOE_TRACE=1` emits `[pahoe-trace] staged op=...`.
+  - Default behavior stays **fail-loud** (`NotImplemented` → `TypeError` for unimplemented ops; `RuntimeError` mentioning `shaderFloat64` when `float64`/`complex128` is used on a device without `shaderFloat64`). Wrap blocks in **`with pahoe.cpu_fallback():`** (thread-local, nestable with `cpu_fallback(False)`) to opt into host NumPy staging for unimplemented ops and missing `shaderFloat64` while keeping foreign deferral intact.
+- **Residency & manifest:** composed NEP-13 + NEP-18 GPU hot-path pipelines run with zero host transfers between initial upload and final download (verified via `Device.stats()` and `PAHOE_TRACE=1`). `tests/conformance/numpy_protocol/test_numpy_manifest.py` machine-checks every ufunc and callable in `np.__all__`, `np.linalg.__all__`, and `np.fft.__all__` into disjoint `supported`, `out_of_scope`, `host_only`, and `explicit_not_implemented` buckets, executes an exhaustive callable parity check across all `105 + 194 + 29 + 16 = 344` supported entries, and checks the 13-dtype promotion/casting matrix.
 
 ## Array model: copies, views & aliasing
 
@@ -47,38 +54,74 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 
 ### AMD Custom GPU 0405 (RADV VANGOGH) — Mesa 26.2.0-devel (Vulkan 1.4.350)
 
+*Post-hardening (`shaders/array/unary.slang` + `binary.slang`, commit `d98657c`):*
+
 | Op | Domain | Max ULP | Median ULP | Max rel err | Max abs err (vs f64) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `exp` | `[-20, 20]` | 15 | 2.0 | 9.64e-07 | 4.55e+02 |
+| `exp` | `[-20, 20]` | **1** *(was 15)* | 0.0 | 1.12e-07 | 4.30e+01 |
 | `exp2` | `[-100, 100]` | 1 | 0.0 | 7.96e-08 | 5.11e+22 |
+| `expm1` | `[-10, 10]` | 2 | 0.0 | 1.18e-07 | 1.70e-03 |
 | `log` | `[1e-30, 1e30]` | 2 | 1.0 | 1.60e-07 | 9.19e-06 |
-| `tanh` | `[-20, 20]` | 1184 | 0.0 | 1.13e-04 | 1.72e-07 |
-| `sin` | `[-pi, pi]` | n/a (near zeros) | — | — | 2.66e-07 |
-| `cos` | `[-pi, pi]` | n/a (near zeros) | — | — | 2.39e-07 |
-| `sin` | `[0, 1e5]` | n/a (near zeros) | — | — | **7.00e-03** |
-| `cos` | `[0, 1e5]` | n/a (near zeros) | — | — | **6.97e-03** |
+| `log2` | `[1e-30, 1e30]` | 1 | 0.0 | 1.19e-07 | 7.63e-06 |
+| `log10` | `[1e-30, 1e30]` | 2 | 1.0 | 2.10e-07 | 4.59e-06 |
+| `log1p` | `[-0.999, 1e4]` | 7 | 1.0 | 7.58e-07 | 2.05e-06 |
+| `sqrt` | `[0, 1e10]` | 1 | 0.0 | 9.04e-08 | 6.92e-03 |
+| `cbrt` | `[-1e10, 1e10]` | 1 | 0.0 | 7.67e-08 | 1.60e-04 |
+| `sinh` | `[-15, 15]` | 2 | 0.0 | 1.37e-07 | 1.48e-01 |
+| `cosh` | `[-15, 15]` | 1 | 0.0 | 1.38e-07 | 1.48e-01 |
+| `tanh` | `[-20, 20]` | **3** *(was 1,184)* | 0.0 | 1.74e-07 | 1.74e-07 |
+| `sin` | `[-pi, pi]` | n/a (near zeros) | — | — | **7.92e-08** *(was 2.66e-07)* |
+| `cos` | `[-pi, pi]` | n/a (near zeros) | — | — | **7.01e-08** *(was 2.39e-07)* |
+| `sin` | `[0, 1e5]` | n/a (near zeros) | — | — | **1.20e-07** *(was 7.00e-03)* |
+| `cos` | `[0, 1e5]` | n/a (near zeros) | — | — | **1.29e-07** *(was 6.97e-03)* |
+| `sin` | `[0, 1e9]` | n/a (near zeros) | — | — | **1.24e-07** |
+| `cos` | `[0, 1e9]` | n/a (near zeros) | — | — | **1.25e-07** |
+| `tan` | `[-1.5, 1.5]` | 3 | 0.0 | 1.96e-07 | 1.81e-06 |
+| `asin` | `[-1, 1]` | n/a (near zeros) | — | — | 3.29e-06 |
+| `acos` | `[-1, 1]` | n/a (near zeros) | — | — | 3.45e-06 |
+| `atan` | `[-1e4, 1e4]` | 86 *(builtin)* | 0.0 | 8.43e-06 | 1.58e-06 |
+| `asinh` | `[-1e4, 1e4]` | 5 | 0.0 | 5.33e-07 | 1.13e-06 |
+| `acosh` | `[1, 1e4]` | 2 | 0.0 | 1.51e-07 | 1.18e-06 |
+| `atanh` | `[-0.999, 0.999]` | **5** *(was 16,649)* | 1.0 | 3.98e-07 | 6.66e-07 |
 
 - **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `7.62e-04`, NumPy abs err vs `f64` = `2.13e-04` (`3.6×` NumPy err).
 
 ### CPU — Mesa Lavapipe (Mesa 26.3.1, LLVM 23.1.6, Vulkan 1.4.363)
 
-| Op | Domain | Max ULP | Median ULP | Max rel err | Max abs err (vs f64) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `exp` | `[-20, 20]` | 17 | 2.0 | 1.12e-06 | 4.54e+02 |
-| `exp2` | `[-100, 100]` | 3 | 1.0 | 2.57e-07 | 1.97e+23 |
-| `log` | `[1e-30, 1e30]` | 251 | 0.0 | 1.85e-05 | 6.57e-06 |
-| `tanh` | `[-20, 20]` | 268 | 0.0 | 1.71e-05 | 1.41e-07 |
-| `sin` | `[-pi, pi]` | n/a (near zeros) | — | — | 6.73e-08 |
-| `cos` | `[-pi, pi]` | n/a (near zeros) | — | — | 7.42e-08 |
-| `sin` | `[0, 1e5]` | n/a (near zeros) | — | — | 7.44e-08 |
-| `cos` | `[0, 1e5]` | n/a (near zeros) | — | — | 7.37e-08 |
+| Op | Domain | Max ULP | Max abs err (vs f64) |
+| --- | --- | ---: | ---: |
+| `exp` | `[-20, 20]` | **1** *(was 17)* | — |
+| `exp2` | `[-100, 100]` | 3 | — |
+| `expm1` | `[-10, 10]` | 2 | — |
+| `log` | `[1e-30, 1e30]` | 251 *(med 0.0, rel 1.85e-05)* | — |
+| `log2` | `[1e-30, 1e30]` | 181 | — |
+| `log10` | `[1e-30, 1e30]` | 218 | — |
+| `log1p` | `[-0.999, 1e4]` | 6 | — |
+| `sqrt` | `[0, 1e10]` | 0 | — |
+| `cbrt` | `[-1e10, 1e10]` | 1 | — |
+| `sinh` | `[-15, 15]` | 2 | — |
+| `cosh` | `[-15, 15]` | 1 | — |
+| `tanh` | `[-20, 20]` | **2** *(was 268)* | — |
+| `sin` | `[-pi, pi]` | n/a (near zeros) | 7.92e-08 |
+| `cos` | `[-pi, pi]` | n/a (near zeros) | 8.03e-08 |
+| `sin` | `[0, 1e5]` | n/a (near zeros) | 1.20e-07 |
+| `cos` | `[0, 1e5]` | n/a (near zeros) | 1.29e-07 |
+| `sin` | `[0, 1e9]` | n/a (near zeros) | 1.30e-07 |
+| `cos` | `[0, 1e9]` | n/a (near zeros) | 1.28e-07 |
+| `tan` | `[-1.5, 1.5]` | 3 | — |
+| `asin` | `[-1, 1]` | n/a (near zeros) | 3.29e-06 |
+| `acos` | `[-1, 1]` | n/a (near zeros) | 3.45e-06 |
+| `atan` | `[-1e4, 1e4]` | 86 *(builtin)* | — |
+| `asinh` | `[-1e4, 1e4]` | 5 | — |
+| `acosh` | `[1, 1e4]` | 2 | — |
+| `atanh` | `[-0.999, 0.999]` | 4 | — |
 
 - **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `8.84e-04`, NumPy abs err vs `f64` = `2.13e-04` (`4.2×` NumPy err).
 
 *Driver coverage note:* Intel ANV and NVIDIA rows are not yet recorded from `check_numerical_accuracy.py` (run it via `VK_DRIVER_FILES=...` on those hosts to append verified measurements).
 
-- **Already hardened in custom Slang:** Cody–Waite / range-reduced `complex64` trig, mantissa/exponent-normalized complex inverse trig & logs, `atan2`-based scalar `asin`/`acos`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`.
-- **Known gaps:** real `float32` `sin`/`cos` still delegate to Vulkan builtins (drifting to `~7e-3` on `[0, 1e5]` on RADV), and `float32` reductions use parallel GPU tree summation rather than pairwise/Kahan accumulation. High-precision range-reduced `float32` trig is a candidate follow-up when users need wide-domain accuracy.
+- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64`, 256-bit Payne–Hanek for `|x| > 64`), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`log`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, `atan2`-based scalar `asin`/`acos`, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`. Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
+- **Known gaps:** real `float32` `atan` still delegates to the Vulkan builtin (`86 ULP`), Lavapipe's `log`/`log2`/`log10` builtins hit `181–251 ULP` in extreme ranges (median `0.0`), and `float32` reductions use parallel GPU tree summation rather than pairwise/Kahan accumulation.
 
 ## Known limitations / host-staged fallbacks
 
@@ -86,8 +129,8 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
   - *Why:* Avoiding separate shader variants for 7 extra integer widths keeps SPIR-V compile time and runtime complexity small while preserving exact results.
 - **Complex & >4D paths:** `complex128` transcendentals/`pow`, general `eig`/`eigvals`, >4D shape ops, and sub-32-bit packed slice assignment use host-staged fallbacks for correctness.
   - *Why:* Guarantees exact IEEE/LAPACK parity without inflating kernel maintenance for low-frequency edge paths.
-- **Unimplemented calls:** unsupported ufunc methods (`at`, `reduceat`), `where=` without `out=`, `initial=` on reductions, and unimplemented NumPy array functions return `NotImplemented` cleanly so NumPy's protocol negotiation fails loudly or defers as specified.
-  - *Why:* Returning `NotImplemented` avoids silently producing wrong or uninitialized outputs when full NumPy semantics aren't implemented.
+- **Unimplemented calls:** only `apply_along_axis`, `apply_over_axes`, `np.linalg.tensorinv`, `np.linalg.tensorsolve`, and datetime-only `np.isnat` return `NotImplemented` cleanly by default so NumPy's protocol negotiation fails loudly or defers as specified. Wrap code in `with pahoe.cpu_fallback():` to opt into host NumPy staging (counted in `DeviceStats.staged_ops`).
+  - *Why:* Returning `NotImplemented` by default avoids silently paying CPU round-trips or masking missing GPU kernels.
 
 ## Reproduce / verify
 

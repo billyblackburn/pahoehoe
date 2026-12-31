@@ -44,9 +44,13 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - **NumPy NEP-13/18** — `pahoe.Array` ufunc/function tables,
   [`docs/standards/numpy-protocol.md`](numpy-protocol.md),
   [`tests/conformance/numpy_protocol/`](../../tests/conformance/numpy_protocol/). `105/105` numeric
-  top-level ufuncs (`100` native Vulkan + `5` explicitly host-staged), `204` registered NEP-18
-  handlers (`161/218` top-level `np`), true strided views, strict NumPy dtype preservation/promotion, machine-checked `np.__all__` manifest
-  (`test_numpy_manifest.py`), and NEP-18 `NotImplemented` deferral.
+  top-level ufuncs (`100` native Vulkan + `5` explicitly host-staged), `237` registered NEP-18
+  handlers (`194/218` top-level `np`, `2` explicit `NotImplemented`), full `ndarray` method
+  surface (in-place `sort()`/`partition()`, `.flat`, `.item()`, `.tolist()`, `.fill()`, reduction
+  `out=`/`ddof=`), ufunc `at`/`reduceat`/`initial=`/`where=` without `out=`, hardened `float32`
+  trig/exp/hyperbolic accuracy, true strided views, `DeviceStats.staged_ops`, opt-in
+  `pahoe.cpu_fallback()`, strict NumPy dtype preservation/promotion, machine-checked `np.__all__`
+  callable parity manifest (`test_numpy_manifest.py`), and NEP-18 `NotImplemented` deferral.
 
 ## Optional verticals & native extensions
 

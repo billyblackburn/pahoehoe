@@ -34,7 +34,7 @@ X   = np.fft.rfft2(x)                 # complex64 GPU FFT
 np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
 
-> **Dtype, precision & view contract:** `pahoe.asarray(np_ndarray)` preserves the exact NumPy dtype (`float64`/`complex128` raise on GPUs without `shaderFloat64` — never silently downcast). Python lists/scalars follow Array API defaults (`float32`, `complex64`, `int32`, `bool`); pass `dtype=pahoe.float64` to opt into 64-bit. Basic slicing, transposes, flips, `broadcast_to`/`diagonal` (read-only), and compatible `reshape` return **true O(1) strided views** with overlap-safe writes (`.strides`, `.base`, `.writeable`, `.contiguous()`), and math uses Vulkan builtins with **documented tolerances, not bitwise identity** — see [`docs/standards/numpy-protocol.md`](docs/standards/numpy-protocol.md).
+> **Dtype, precision & view contract:** `pahoe.asarray(np_ndarray)` preserves the exact NumPy dtype (`float64`/`complex128` raise on GPUs without `shaderFloat64` unless inside `with pahoe.cpu_fallback():` — never silently downcast). Python lists/scalars follow Array API defaults (`float32`, `complex64`, `int32`, `bool`); pass `dtype=pahoe.float64` to opt into 64-bit. Basic slicing, transposes, flips, `broadcast_to`/`diagonal` (read-only), and compatible `reshape` return **true O(1) strided views** with overlap-safe writes (`.strides`, `.base`, `.writeable`, `.contiguous()`), and hardened `float32` trig/exp/hyperbolic kernels (`exp` 1 ULP, `tanh` 2–3 ULP, wide-range `sin`/`cos` `~1.2e-7` up to `1e9`) ship with **documented tolerances, not bitwise identity** — see [`docs/standards/numpy-protocol.md`](docs/standards/numpy-protocol.md).
 
 Each call compiles to a pure Slang compute shader — e.g. `np.exp(x)` (`pahoe.show(k_exp)`):
 
@@ -101,7 +101,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 - **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD, primary target on SteamOS/Steam Deck) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
 - **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
 - **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares tensors (zero-copy `kDLVulkan` across Vulkan contexts; CPU-staged for frameworks without `kDLVulkan`); Arrow C Data & Stream meet columnar engines at the host capsule boundary; Linux DMA-BUF/DRM sync (`pahoe.Image`) shares GPU memory zero-copy with FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
-- **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; niche dtype/rank paths (`int64`, `complex128`, >4D) stage via NumPy and count in `device.stats()`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 instead of silently copying to CPU.
+- **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; host-staged fallback ops count in `device.stats().staged_ops`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 by default, with opt-in `with pahoe.cpu_fallback():` for host staging (preserving foreign deferral).
 
 ### How it differs
 
@@ -140,7 +140,7 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbin
 | [**Array API 2025.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1496 pass / 0 fail / 5 skip` · SciPy 2.0 & scikit-learn verified |
 | [**DLPack**](docs/standards/dlpack.md) | `pahoe.dlpack` — CPU `(1, 0)` + zero-copy `kDLVulkan` across Vulkan contexts (`v1.0`/`v0.8`, 12-dtype manifest, read-only & `stream=` enforced) |
 | [**Arrow C Data & Stream**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — zero-PyArrow `Column` & `Table` (`__arrow_c_stream__`), format-code manifest, Kleene nulls |
-| [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — `105/105` numeric ufuncs · `204` handlers · strided views · strict dtypes · `np.__all__` manifest |
+| [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — `105/105` numeric ufuncs · `237` handlers (`194/218` `np`) · `ndarray` methods · ufunc `at`/`reduceat`/`initial=`/`where=` · `cpu_fallback()` |
 
 - **Core 2D primitive:** [`pahoe.Image`](docs/design/pahoe-image.md) — `DMA_BUF`/`OPAQUE_FD` 2D & NV12 images, Slang image/sampler kernels, GPU color/resize conversions, and [FFmpeg · GStreamer · Wayland · EGL](examples/integrations/media/m3_video_display.md).
 - **Optional lazy plugins:** [NetworkX](examples/integrations/plugins/networkx_backend_example.py) (`backend="pahoe"`), [Zarr v3 codecs](examples/integrations/plugins/zarr_example.py), and [Awkward Array 2.x](examples/integrations/plugins/awkward_example.py).
