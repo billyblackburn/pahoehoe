@@ -105,11 +105,12 @@ float2 u_sincos(float x) {
     }
     float q = round(x * (2.0f / U_PI));
     // Exact 8-bit mantissa splits: q*p1, q*p2, q*p3 are bit-exact even without hardware FMA.
+    // Keep the reduction chain precise so optimizing drivers cannot reassociate it.
     const float PIO2_1 = 1.5703125f;
     const float PIO2_2 = 0.0004825592041015625f;
     const float PIO2_3 = 1.2665987014770508e-06f;
     const float PIO2_4 = 9.920935184482005e-10f;
-    float r = (((x - q * PIO2_1) - q * PIO2_2) - q * PIO2_3) - q * PIO2_4;
+    precise float r = (((x - q * PIO2_1) - q * PIO2_2) - q * PIO2_3) - q * PIO2_4;
     return u_sincos_eval(r, uint(int(q) & 3));
 }
 

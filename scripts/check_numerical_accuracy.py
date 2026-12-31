@@ -46,16 +46,16 @@ def _measure_unary(
     ref_f32 = ref_f64.astype(np.float32)
 
     valid = np.isfinite(y_gpu) & np.isfinite(ref_f32)
+    valid_idx = np.flatnonzero(valid)
     abs_err = np.abs(y_gpu[valid].astype(np.float64) - ref_f64[valid])
     max_abs = float(np.max(abs_err)) if abs_err.size else float("nan")
     denom = np.maximum(np.abs(ref_f64[valid]), 1e-30)
     max_rel = float(np.max(abs_err / denom)) if (report_ulp and valid.any()) else None
-    max_ulp = int(np.max(_ulp_distance_f32(y_gpu[valid], ref_f32[valid]))) if (report_ulp and valid.any()) else None
-    median_ulp = (
-        float(np.median(_ulp_distance_f32(y_gpu[valid], ref_f32[valid])))
-        if (report_ulp and valid.any())
-        else None
-    )
+    ulps = _ulp_distance_f32(y_gpu[valid], ref_f32[valid]) if (report_ulp and valid.any()) else np.empty(0)
+    max_ulp = int(np.max(ulps)) if ulps.size else None
+    median_ulp = float(np.median(ulps)) if ulps.size else None
+    worst_abs_input = float(x32[valid_idx[int(np.argmax(abs_err))]]) if abs_err.size else None
+    worst_ulp_input = float(x32[valid_idx[int(np.argmax(ulps))]]) if ulps.size else None
     return {
         "op": name,
         "domain": domain,
@@ -64,6 +64,8 @@ def _measure_unary(
         "median_ulp": median_ulp,
         "max_rel_err_vs_f64": max_rel,
         "max_abs_err_vs_f64": max_abs,
+        "worst_input_abs": worst_abs_input,
+        "worst_input_ulp": worst_ulp_input,
     }
 
 
@@ -148,12 +150,23 @@ def _print_markdown(report: dict) -> None:
     )
 
 
+def _print_worst_inputs(report: dict) -> None:
+    print("\nWorst-case inputs (finite samples):\n")
+    print("| Op | Domain | Worst x (max abs) | Worst x (max ULP) |")
+    print("| --- | --- | ---: | ---: |")
+    for r in report["ops"]:
+        wa = f"{r['worst_input_abs']:.8g}" if r["worst_input_abs"] is not None else "—"
+        wu = f"{r['worst_input_ulp']:.8g}" if r["worst_input_ulp"] is not None else "—"
+        print(f"| `{r['op']}` | `{r['domain']}` | {wa} | {wu} |")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=int, default=0, help="Vulkan device index (default: 0)")
     parser.add_argument("--n", type=int, default=65536, help="Samples per unary op (default: 65536)")
     parser.add_argument("--sum-n", type=int, default=2_000_000, help="Elements for float32 sum drift check")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of Markdown")
+    parser.add_argument("--worst", action="store_true", help="Append worst-case input table to Markdown output")
     args = parser.parse_args()
 
     report = run_suite(device_index=args.device, n=args.n, sum_n=args.sum_n)
@@ -161,6 +174,8 @@ def main() -> int:
         print(json.dumps(report, indent=2))
     else:
         _print_markdown(report)
+        if args.worst:
+            _print_worst_inputs(report)
     return 0
 
 

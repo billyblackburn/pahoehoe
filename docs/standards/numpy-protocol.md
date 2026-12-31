@@ -122,7 +122,7 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 
 *Driver coverage note:* Intel ANV and NVIDIA rows are not yet recorded from `check_numerical_accuracy.py` (run it via `VK_DRIVER_FILES=...` on those hosts to append verified measurements).
 
-- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64`, 256-bit Payne–Hanek for `|x| > 64`), custom `log`/`log2`/`log10`/`log1p` (integer subnormal normalization + atanh polynomial), `atan`/`atan2`/`asin`/`acos` (range-reduced degree-19 polynomial), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`, and Neumaier-compensated float32 `sum`/`mean` accumulation (2M-element sum error now 0.1–0.4× NumPy on RADV/Lavapipe). Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
+- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64` marked `precise` so drivers cannot reassociate the split, 256-bit Payne–Hanek for `|x| > 64`, swept near `k*pi/2` through `1e6`), custom `log`/`log2`/`log10`/`log1p` (integer subnormal normalization + atanh polynomial), `atan`/`atan2`/`asin`/`acos` (range-reduced degree-19 polynomial), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`, and Neumaier-compensated float32 `sum`/`mean` accumulation (2M-element sum error now 0.1–0.4× NumPy on RADV/Lavapipe). Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
 - **Known gaps:** `log1p` reaches 6 ULP on the wide `[-0.999, 1e4]` range and `asinh` remains at 5 ULP; `prod` still uses plain parallel tree multiplication (no compensated accumulation).
 
 ## Known limitations / host-staged fallbacks
@@ -144,7 +144,8 @@ pytest -v tests/conformance/numpy_protocol/
 pytest -v tests/test_array.py tests/test_ops.py tests/test_sort_scan.py tests/test_fft.py
 
 # Float32 ULP / wide-range trig / reduction drift table for the current Vulkan driver
-python scripts/check_numerical_accuracy.py
+# (--worst appends the worst-case input x for max-abs and max-ULP; --json includes them)
+python scripts/check_numerical_accuracy.py --worst
 ```
 
 `tests/conformance/numpy_protocol/test_numpy_protocols.py` verifies the non-subclass guarantee, NumPy 2.0 `__array__(copy=False)`, NEP-13 GPU dispatch (`__call__`, `reduce`, `accumulate`, `outer`, `out=`, `where=`, multi-output), foreign/`ndarray`-subclass deferral across ufuncs and operators, NEP-18 dispatch (including full `np.linalg.*` and `out=`), and zero-transfer residency via `Device.stats()`.

@@ -77,6 +77,22 @@ def test_float32_hardened_exp_hyperbolic_and_wide_trig(dev):
         assert cos_err < 2e-6, f"cos[{lo},{hi}] max abs err {cos_err:.2e}"
 
 
+def test_wide_trig_near_multiples_of_pi_over_2(dev):
+    """Sweep argument-reduction boundaries near k*pi/2 up to 1e6; catches cutoff/reassociation drift."""
+    ks = np.concatenate([
+        np.arange(1, 200000, dtype=np.int64),
+        np.arange(1, 50000, dtype=np.int64) * 10,
+        np.arange(1, 50000, dtype=np.int64) * 100,
+    ])
+    x32 = (ks.astype(np.float64) * (math.pi / 2.0) + np.linspace(-1.0, 1.0, ks.size)).astype(np.float32)
+    gx = pahoe.asarray(x32, device=dev)
+    for fn in (np.sin, np.cos):
+        got = fn(gx).to_numpy()
+        ref = fn(x32.astype(np.float64)).astype(np.float32)
+        max_err = float(np.max(np.abs(got.astype(np.float64) - ref.astype(np.float64))))
+        assert max_err < 2e-6, f"{fn.__name__} near k*pi/2 max abs err {max_err:.2e}"
+
+
 def test_float32_special_values_subnormals_and_signed_zeros(dev):
     sub = np.nextafter(np.float32(0.0), np.float32(1.0))
     vals = np.array(
