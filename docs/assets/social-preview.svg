@@ -11,7 +11,7 @@
       <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="coolGlow" cx="78%" cy="42%" r="46%">
-      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.08"/>
+      <stop offset="0%" stop-color="#e4e4e7" stop-opacity="0.04"/>
       <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="coreGrad" x1="0" y1="0" x2="1" y2="1">
@@ -28,12 +28,12 @@
   <!-- Subtle outer frame -->
   <rect x="28" y="28" width="1224" height="584" rx="22" fill="none" stroke="#27272a" stroke-width="1.5"/>
 
-  <!-- Connectors: standards (cool blue), plugins (fuchsia), 2D/media (cyan -> pahoe.Image) -->
-  <path d="M 548 395 C 582 395, 578 180, 616 180" fill="none" stroke="#60a5fa" stroke-width="2" opacity="0.7"/>
-  <path d="M 548 415 C 582 415, 578 346, 616 346" fill="none" stroke="#60a5fa" stroke-width="2" opacity="0.7"/>
+  <!-- Connectors: standards (silver-white), plugins (fuchsia), 2D/media (cyan -> pahoe.Image) -->
+  <path d="M 548 395 C 582 395, 578 180, 616 180" fill="none" stroke="#a1a1aa" stroke-width="2" opacity="0.8"/>
+  <path d="M 548 415 C 582 415, 578 346, 616 346" fill="none" stroke="#a1a1aa" stroke-width="2" opacity="0.8"/>
   <path d="M 548 450 C 584 450, 578 480, 616 480" fill="none" stroke="#e879f9" stroke-width="2" opacity="0.75"/>
   <path d="M 548 476 C 572 476, 568 517, 600 517 L 1126 517 C 1138 517, 1142 514, 1142 506" fill="none" stroke="#22d3ee" stroke-width="2" opacity="0.75"/>
-  <circle cx="548" cy="405" r="4.5" fill="#60a5fa"/>
+  <circle cx="548" cy="405" r="4.5" fill="#a1a1aa"/>
   <circle cx="548" cy="450" r="4" fill="#e879f9"/>
   <circle cx="548" cy="476" r="4" fill="#22d3ee"/>
 
@@ -69,28 +69,28 @@
 
   <text x="308" y="489" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="11.5" text-anchor="middle" fill="#fed7aa">vkinterop stays internal plumbing beneath core &amp; DLPack</text>
 
-  <!-- Right column: 2x2 Open Standards (cool blue + emerald proof pills) -->
-  <text x="616" y="92" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.4" fill="#93c5fd">OPEN STANDARDS</text>
+  <!-- Right column: 2x2 Open Standards (silver-white + emerald proof pills) -->
+  <text x="616" y="92" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.4" fill="#e4e4e7">OPEN STANDARDS</text>
 
-  <rect x="616" y="106" width="286" height="148" rx="16" fill="#0f172a" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="616" y="106" width="286" height="148" rx="16" fill="#141418" stroke="#d4d4d8" stroke-width="2"/>
   <text x="642" y="146" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">Array API</text>
   <text x="642" y="176" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">Python 2025.12 standard</text>
   <rect x="642" y="196" width="154" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
   <text x="719" y="217" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">1496 tests pass</text>
 
-  <rect x="926" y="106" width="286" height="148" rx="16" fill="#0f172a" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="926" y="106" width="286" height="148" rx="16" fill="#141418" stroke="#d4d4d8" stroke-width="2"/>
   <text x="952" y="146" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">NumPy</text>
   <text x="952" y="176" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">NEP-13 / 18 dispatch</text>
   <rect x="952" y="196" width="206" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
   <text x="1055" y="217" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">105 ufuncs · 200 ops</text>
 
-  <rect x="616" y="272" width="286" height="148" rx="16" fill="#0f172a" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="616" y="272" width="286" height="148" rx="16" fill="#141418" stroke="#d4d4d8" stroke-width="2"/>
   <text x="642" y="312" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">Apache Arrow</text>
   <text x="642" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">C Data &amp; C Stream capsules</text>
   <rect x="642" y="362" width="166" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
   <text x="725" y="383" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">Tables + nulls</text>
 
-  <rect x="926" y="272" width="286" height="148" rx="16" fill="#0f172a" stroke="#60a5fa" stroke-width="2"/>
+  <rect x="926" y="272" width="286" height="148" rx="16" fill="#141418" stroke="#d4d4d8" stroke-width="2"/>
   <text x="952" y="312" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">DLPack</text>
   <text x="952" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">Zero-copy tensor sharing</text>
   <rect x="952" y="362" width="206" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>

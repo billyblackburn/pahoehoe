@@ -8,7 +8,7 @@
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#71717a"/>
     </marker>
     <marker id="arrow-std" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
-      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#60a5fa"/>
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#d4d4d8"/>
     </marker>
     <marker id="arrow-media" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#22d3ee"/>
@@ -51,26 +51,26 @@
   <line x1="128" y1="216" x2="128" y2="242" stroke="#71717a" stroke-width="2" marker-end="url(#arrow-neutral)"/>
   <line x1="352" y1="216" x2="352" y2="242" stroke="#71717a" stroke-width="2" marker-end="url(#arrow-neutral)"/>
 
-  <!-- Layer 2: External Standards (cool blue), Lazy Plugins (indigo), 2D/Media (cyan) -->
-  <rect x="10" y="246" width="460" height="196" rx="14" fill="none" stroke="#60a5fa" stroke-width="1.6" stroke-dasharray="6 4"/>
-  <rect x="26" y="233" width="408" height="26" rx="13" fill="#0f172a" stroke="#60a5fa" stroke-width="1.4"/>
-  <text x="230" y="250" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="middle" fill="#dbeafe">FOUR OPEN STANDARDS · PLUGINS &amp; 2D MEDIA</text>
+  <!-- Layer 2: External Standards (silver-white), Lazy Plugins (fuchsia), 2D/Media (cyan) -->
+  <rect x="10" y="246" width="460" height="196" rx="14" fill="none" stroke="#d4d4d8" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <rect x="26" y="233" width="408" height="26" rx="13" fill="#18181b" stroke="#d4d4d8" stroke-width="1.4"/>
+  <text x="230" y="250" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" text-anchor="middle" fill="#fafafa">FOUR OPEN STANDARDS · PLUGINS &amp; 2D MEDIA</text>
 
-  <rect x="22" y="264" width="212" height="46" rx="9" fill="#172554" stroke="#60a5fa" stroke-width="1.4"/>
-  <text x="128" y="284" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#eff6ff">Array API 2025.12</text>
+  <rect x="22" y="264" width="212" height="46" rx="9" fill="#141418" stroke="#d4d4d8" stroke-width="1.5"/>
+  <text x="128" y="284" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fafafa">Array API 2025.12</text>
   <text x="128" y="301" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#6ee7b7">1496 tests passing</text>
 
-  <rect x="246" y="264" width="212" height="46" rx="9" fill="#172554" stroke="#60a5fa" stroke-width="1.4"/>
-  <text x="352" y="284" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#eff6ff">DLPack</text>
-  <text x="352" y="301" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#bfdbfe">kDLVulkan · GPU sharing</text>
+  <rect x="246" y="264" width="212" height="46" rx="9" fill="#141418" stroke="#d4d4d8" stroke-width="1.5"/>
+  <text x="352" y="284" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fafafa">DLPack</text>
+  <text x="352" y="301" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#d4d4d8">kDLVulkan · GPU sharing</text>
 
-  <rect x="22" y="316" width="212" height="46" rx="9" fill="#172554" stroke="#60a5fa" stroke-width="1.4"/>
-  <text x="128" y="336" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#eff6ff">Apache Arrow</text>
-  <text x="128" y="353" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#bfdbfe">C Data &amp; C Stream</text>
+  <rect x="22" y="316" width="212" height="46" rx="9" fill="#141418" stroke="#d4d4d8" stroke-width="1.5"/>
+  <text x="128" y="336" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fafafa">Apache Arrow</text>
+  <text x="128" y="353" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#d4d4d8">C Data &amp; C Stream</text>
 
-  <rect x="246" y="316" width="212" height="46" rx="9" fill="#172554" stroke="#60a5fa" stroke-width="1.4"/>
-  <text x="352" y="336" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#eff6ff">NumPy</text>
-  <text x="352" y="353" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#bfdbfe">NEP-13 / 18 on GPU</text>
+  <rect x="246" y="316" width="212" height="46" rx="9" fill="#141418" stroke="#d4d4d8" stroke-width="1.5"/>
+  <text x="352" y="336" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fafafa">NumPy</text>
+  <text x="352" y="353" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#d4d4d8">NEP-13 / 18 on GPU</text>
 
   <!-- Row 3: Lazy plugins (fuchsia) + 2D / Media consumers (cyan) -->
   <rect x="22" y="368" width="103" height="54" rx="9" fill="#1f1126" stroke="#e879f9" stroke-width="1.6"/>
@@ -129,7 +129,7 @@
   <text x="386" y="643" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="12" font-weight="700" text-anchor="middle" fill="#fff7ed">Image kernels</text>
 
   <!-- Visible arrows Layer 2 -> Core Runtime (drawn on top) -->
-  <line x1="128" y1="442" x2="128" y2="473" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrow-std)"/>
+  <line x1="128" y1="442" x2="128" y2="473" stroke="#d4d4d8" stroke-width="2" marker-end="url(#arrow-std)"/>
   <line x1="406.5" y1="422" x2="406.5" y2="506" stroke="#22d3ee" stroke-width="2" marker-end="url(#arrow-media)"/>
 
   <!-- Arrow Core -> Hardware -->
