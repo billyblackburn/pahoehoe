@@ -8,7 +8,7 @@
 
 **GPU NumPy and custom Slang kernels on Linux AMD & Intel GPUs using stock Mesa — no ROCm install.**
 
-Built for Steam Deck, AMD APUs, consumer Radeons (RADV), and Intel Arc (ANV) — plus NVIDIA and CPU Lavapipe — with `numpy` as the contract and only dependency, bundled Slang/Vulkan compute, and provable conformance across Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
+Built for AMD APUs and consumer Radeons (RADV), and Intel Arc (ANV) — plus NVIDIA and CPU Lavapipe — with `numpy` as the contract and only dependency, bundled Slang/Vulkan compute, and provable conformance across Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=4" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
@@ -77,7 +77,7 @@ pahoe doctor --json            # end-to-end compile -> dispatch -> download heal
 <details>
 <summary>Wheel compatibility &amp; building from source (<code>pixi</code>)</summary>
 
-Published `v0.5.0` wheels (`pahoehoe-0.5.0-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.5.0-py3-none-manylinux_2_24_aarch64.whl`) target the `manylinux_2_24` floor (Ubuntu 20.04+/Debian 10+ baseline, SteamOS, Fedora, Arch, DGX OS). See [Verified hardware](benchmarks/README.md#verified-hardware) for exact GPUs and evidence.
+Published `v0.5.0` wheels (`pahoehoe-0.5.0-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.5.0-py3-none-manylinux_2_24_aarch64.whl`) target the `manylinux_2_24` floor (Ubuntu 20.04+/Debian 10+ baseline, Fedora, Arch, DGX OS). See [Verified hardware](benchmarks/README.md#verified-hardware) for exact GPUs and evidence.
 
 - Bundles upstream Slang `2026.24.2` (referenced glibc symbols stay within the `manylinux_2_24` floor; `libpahoe.so` maxes out at `GLIBC_2.14`).
 - No extra Python dependencies; only the system Vulkan loader (`libvulkan.so.1`) is required at runtime.
@@ -98,10 +98,16 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 **pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
 
-- **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD, primary target on SteamOS/Steam Deck) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
+- **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD consumer Radeons and APUs, primary target) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
 - **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
 - **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares tensors (zero-copy `kDLVulkan` across Vulkan contexts; CPU-staged for frameworks without `kDLVulkan`); Arrow C Data & Stream meet columnar engines at the host capsule boundary; Linux DMA-BUF/DRM sync (`pahoe.Image`) shares GPU memory zero-copy with FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
 - **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; host-staged fallback ops count in `device.stats().staged_ops`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 by default, with opt-in `with pahoe.cpu_fallback():` for host staging (preserving foreign deferral).
+
+### Where it fits in the AMD stack
+
+AMD's [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) — hipDF 4.0, hipMM, hipRAFT, hipVS, and dask-hip — packages and supports **AMD Instinct datacenter GPUs only** (`gfx950` MI355X, `gfx942` MI300X/MI325X, `gfx90a` MI210/MI250); consumer Radeons and Ryzen AI APUs are not part of that stack. (ROCm itself supports some Radeon/Ryzen hardware; those Data Science components do not.)
+
+`pahoehoe` is **not** a drop-in replacement for hipDF's DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip. It fills the adjacent gap for NumPy/Array-API code and custom Slang kernels on consumer Radeon GPUs/APUs and Intel Arc with stock Mesa — no ROCm install, no vendor SDK.
 
 ### How it differs
 
@@ -119,7 +125,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/results/`](benchmarks/results/):
 
-| Workload | Steam Deck (RDNA 2) | AMD R9700 (RDNA 4) | Intel Arc Pro B70 | NVIDIA RTX 5090 |
+| Workload | AMD RDNA 2 (VANGOGH) | AMD R9700 (RDNA 4) | Intel Arc Pro B70 | NVIDIA RTX 5090 |
 | --- | ---: | ---: | ---: | ---: |
 | `axpby_silu_1M` (`1M` f32) | 0.32 ms (**25×**) | 0.12 ms (**13×**) | 0.11 ms (**42×**) | 0.04 ms (**65×**) |
 | `matmul_2048` (`2048²` f32) | 24.5 ms (**2.8×**) | 2.46 ms (**18×**) | 2.24 ms (**13×**) | 0.53 ms (**33×**) |
@@ -127,7 +133,7 @@ Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/
 
 *Same-host baseline:* each speedup compares the GPU against CPU NumPy on that same host (different host CPUs/BLAS explain why similar GPU times show different × ratios — compare `ms` across GPUs).
 
-*Breakeven & transfer caveat:* On Steam Deck RADV (`unified_zero_copy`), a single flushed `add`+sync takes `0.15 ms`, 10 batched `1K` ops take `0.76 ms` (`1.54 ms` synced per op), `H2D` `4 MB` takes `0.84 ms` (`5.0 GB/s`), and `D2H` `4 MB` takes `0.75 ms` (`5.6 GB/s` via `HOST_CACHED` readback staging). A `4 MB` `upload+exp+download` roundtrip takes `2.14 ms` vs CPU `2.69 ms` (`16 MB`: `7.20 ms` vs `10.63 ms`); tiny arrays (< ~10k elements) remain faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
+*Breakeven & transfer caveat:* On VANGOGH RADV (`unified_zero_copy`), a single flushed `add`+sync takes `0.15 ms`, 10 batched `1K` ops take `0.76 ms` (`1.54 ms` synced per op), `H2D` `4 MB` takes `0.84 ms` (`5.0 GB/s`), and `D2H` `4 MB` takes `0.75 ms` (`5.6 GB/s` via `HOST_CACHED` readback staging). A `4 MB` `upload+exp+download` roundtrip takes `2.14 ms` vs CPU `2.69 ms` (`16 MB`: `7.20 ms` vs `10.63 ms`); tiny arrays (< ~10k elements) remain faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
 
 *Scope & fusion:* `pahoehoe` is not trying to beat cuBLAS/rocBLAS on datacenter GPUs. Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but do not auto-fuse — fuse hot chains with `pahoe.elementwise()` or a `.slang` kernel.
 
