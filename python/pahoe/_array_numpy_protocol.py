@@ -324,13 +324,13 @@ def _np_nan_to_num(x, copy=True, nan=0.0, posinf=None, neginf=None):
 
 @_implements(np.reshape)
 def _np_reshape(a, shape=_NO_VALUE, order="C", *, copy=None, **kwargs):
-    if order != "C":
+    if order not in ("C", "F", "A"):
         return NotImplemented
     if shape is _NO_VALUE:
         shape = kwargs.pop("newshape", _NO_VALUE)
     if shape is _NO_VALUE or kwargs:
         return NotImplemented
-    return reshape(a, shape, copy=copy)
+    return _as_gpu(a).reshape(shape, order=order, copy=copy)
 
 
 @_implements(np.ravel)

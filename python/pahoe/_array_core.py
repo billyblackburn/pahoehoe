@@ -1498,14 +1498,44 @@ class Array:
             return raw.astype(np.bool_, copy=False)
         return raw.astype(self._dtype, copy=False)
 
-    def copy(self) -> "Array":
+    def copy(self, order: str = "C") -> "Array":
+        if order not in ("C", "F", "A", "K"):
+            raise ValueError(f"order must be one of 'C', 'F', 'A', 'K' (got {order!r})")
         return copy(self)
 
-    def astype(self, dtype: object, copy: bool = True) -> "Array":
+    def astype(
+        self,
+        dtype: object,
+        order: str = "K",
+        casting: str = "unsafe",
+        subok: builtins.bool = True,
+        copy: builtins.bool = True,
+    ) -> "Array":
+        if order not in ("C", "F", "A", "K"):
+            raise ValueError(f"order must be one of 'C', 'F', 'A', 'K' (got {order!r})")
+        if casting not in ("no", "equiv", "safe", "same_kind", "unsafe"):
+            raise ValueError(f"casting must be one of 'no', 'equiv', 'safe', 'same_kind', 'unsafe' (got {casting!r})")
         target = _normalize_dtype(dtype)
+        if not np.can_cast(self._dtype, target, casting=casting):
+            raise TypeError(
+                f"Cannot cast array data from dtype('{self._dtype}') to dtype('{target}') "
+                f"according to the rule '{casting}'"
+            )
         if self._dtype == target:
-            return self.copy() if copy else self
+            if not copy and not (order == "C" and not self._is_c_contiguous):
+                return self
+            return self.copy(order=order)
         return _cast(self, target)
+
+    def tobytes(self, order: str = "C") -> bytes:
+        if order not in ("C", "F", "A", "K"):
+            raise ValueError(f"order must be one of 'C', 'F', 'A', 'K' (got {order!r})")
+        return self.to_numpy().tobytes(order=order)
+
+    def choose(self, choices: Any, out: Optional["Array"] = None, mode: str = "raise") -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        return np.choose(self, choices, out=out, mode=mode)
 
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
         if copy is False:
@@ -1949,9 +1979,24 @@ class Array:
         _setitem_array(self, key, value)
 
     # --- Shape ops (zero-copy view when strides allow; copy otherwise) ---
-    def reshape(self, *shape, copy: Optional[builtins.bool] = None) -> "Array":
+    def reshape(self, *shape, order: str = "C", copy: Optional[builtins.bool] = None) -> "Array":
+        if order not in ("C", "F", "A"):
+            raise ValueError(f"order must be one of 'C', 'F', 'A' (got {order!r})")
         target = tuple(shape[0]) if len(shape) == 1 and isinstance(shape[0], (tuple, list)) else tuple(shape)
-        return reshape(self, target, copy=copy)
+        if order in ("C", "A"):
+            return reshape(self, target, copy=copy)
+        # Fortran-order reshape on GPU: transpose -> C-reshape to reversed shape -> transpose.
+        t_list = [int(d) for d in target]
+        neg_idx = [i for i, d in enumerate(t_list) if d == -1]
+        if len(neg_idx) > 1:
+            raise ValueError("Can only specify one unknown dimension (-1)")
+        if neg_idx:
+            known = _prod([d for d in t_list if d != -1])
+            if known == 0 or self.size % known != 0:
+                raise ValueError(f"Cannot reshape size {self.size} into {tuple(t_list)}")
+            t_list[neg_idx[0]] = self.size // known
+        rev_target = tuple(t_list)[::-1]
+        return transpose(reshape(transpose(self), rev_target, copy=copy))
 
     # --- Arithmetic, bitwise & comparison operators ---
     def _unary_op(self, fn, np_ufunc) -> "Array":

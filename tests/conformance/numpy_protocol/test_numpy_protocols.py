@@ -1109,3 +1109,50 @@ def test_sliding_window_view_and_array_flags(dev):
         pahoe.broadcast_to(b[0], (3, 4)).flags.writeable = True
     with pytest.raises(ValueError, match="WRITEABLE"):
         b.diagonal().flags.writeable = True
+
+
+def test_astype_reshape_copy_tobytes_choose_parity(dev):
+    a_np = np.arange(6, dtype=np.float32).reshape(2, 3)
+    a = pahoe.asarray(a_np, device=dev)
+
+    # astype casting= & order="C" copy=False materialization on non-contiguous view
+    with pytest.raises(TypeError, match="Cannot cast"):
+        a.astype(np.int32, casting="safe")
+    if dev.info().has_float64:
+        a64 = a.astype(np.float64, casting="safe")
+        assert a64.dtype == np.float64
+        np.testing.assert_array_equal(a64.to_numpy(), a_np.astype(np.float64))
+    tc = a.T.astype(np.float32, order="C", copy=False)
+    assert tc.flags.c_contiguous is True
+    np.testing.assert_array_equal(tc.to_numpy(), a_np.T)
+    assert a.astype(np.float32, copy=False) is a
+
+    # Fortran-order reshape (GPU zero-transfer) via method & np.reshape
+    dev.reset_stats()
+    rf1 = a.reshape((3, 2), order="F")
+    rf2 = np.reshape(a, (3, 2), order="F")
+    rf3 = a.reshape((-1, 2), order="F")
+    st = dev.stats()
+    assert st.uploads == 0 and st.downloads == 0 and st.staged_ops == 0
+    ref_f = a_np.reshape((3, 2), order="F")
+    for got in (rf1, rf2, rf3):
+        np.testing.assert_array_equal(got.to_numpy(), ref_f)
+
+    # copy(order=) & tobytes(order=)
+    np.testing.assert_array_equal(a.copy(order="F").to_numpy(), a_np.copy(order="F"))
+    assert a.tobytes("C") == a_np.tobytes("C")
+    assert a.tobytes("F") == a_np.tobytes("F")
+    with pytest.raises(ValueError):
+        a.tobytes("Z")
+
+    # choose() method (with and without out=)
+    idx_np = np.array([0, 1, 0, 1], dtype=np.int32)
+    x_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    y_np = np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32)
+    idx = pahoe.asarray(idx_np, device=dev)
+    x = pahoe.asarray(x_np, device=dev)
+    y = pahoe.asarray(y_np, device=dev)
+    np.testing.assert_array_equal(idx.choose([x, y]).to_numpy(), idx_np.choose([x_np, y_np]))
+    dst = pahoe.zeros((4,), dtype=pahoe.float32, device=dev)
+    assert idx.choose([x, y], out=dst) is dst
+    np.testing.assert_array_equal(dst.to_numpy(), idx_np.choose([x_np, y_np]))
