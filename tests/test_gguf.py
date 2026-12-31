@@ -7,9 +7,15 @@ import struct
 import numpy as np
 import pahoe
 import pytest
-from pahoe_workloads import gguf as pahoe_gguf
-from pahoe_workloads.gguf import GGUFReader, GGUFWeight, quantized_matmul
-from pahoe_workloads.mini_llama import CharTokenizer, MiniLlama, MiniLlamaConfig
+
+pahoe_gguf = pytest.importorskip("pahoe_workloads.gguf")
+GGUFReader = pahoe_gguf.GGUFReader
+GGUFWeight = pahoe_gguf.GGUFWeight
+quantized_matmul = pahoe_gguf.quantized_matmul
+mini_llama = pytest.importorskip("pahoe_workloads.mini_llama")
+CharTokenizer = mini_llama.CharTokenizer
+MiniLlama = mini_llama.MiniLlama
+MiniLlamaConfig = mini_llama.MiniLlamaConfig
 
 
 def _bf16_ref(arr: np.ndarray) -> np.ndarray:

@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 import pytest
-from pahoe_workloads import features as feat
+
+feat = pytest.importorskip("pahoe_workloads.features")
 
 pa = pytest.importorskip("pyarrow")
 pl = pytest.importorskip("polars")

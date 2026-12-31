@@ -8,7 +8,6 @@ import struct
 import numpy as np
 import pahoe
 import pytest
-from pahoe_workloads import safetensors as pahoe_safetensors
 
 
 def test_multithreaded_shared_device_dispatch_and_pool(device):
@@ -121,6 +120,7 @@ def test_matmul_and_fused_attention_odd_dimensions(device):
 
 def test_safetensors_error_handling_and_edge_cases(device, tmp_path):
     """Safetensors validates truncated files, oversized headers, F16 upcast, and 0-element tensors."""
+    pahoe_safetensors = pytest.importorskip("pahoe_workloads.safetensors")
     # Truncated file
     bad_trunc = tmp_path / "trunc.safetensors"
     bad_trunc.write_bytes(b"\x01\x02\x03")

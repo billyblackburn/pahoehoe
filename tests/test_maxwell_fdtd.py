@@ -8,7 +8,8 @@ import struct
 import numpy as np
 import pahoe
 import pytest
-from pahoe_workloads import photonics as pw_photonics
+
+pw_photonics = pytest.importorskip("pahoe_workloads.photonics")
 
 pytestmark = pytest.mark.vulkan
 

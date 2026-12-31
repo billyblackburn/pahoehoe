@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import numpy as np
-from pahoe_workloads.mini_llama import (
-    BUILTIN_CORPORA,
-    CharTokenizer,
-    MiniLlama,
-    MiniLlamaConfig,
-)
+import pytest
+
+_ml = pytest.importorskip("pahoe_workloads.mini_llama")
+BUILTIN_CORPORA = _ml.BUILTIN_CORPORA
+CharTokenizer = _ml.CharTokenizer
+MiniLlama = _ml.MiniLlama
+MiniLlamaConfig = _ml.MiniLlamaConfig
 
 
 def _eval_loss_only(model: MiniLlama, x: np.ndarray, y: np.ndarray) -> float:

@@ -9,7 +9,8 @@ import sys
 import numpy as np
 import pahoe
 import pytest
-from pahoe_workloads import sklearn as psk
+
+psk = pytest.importorskip("pahoe_workloads.sklearn")
 
 
 def _has_f64(device) -> bool:

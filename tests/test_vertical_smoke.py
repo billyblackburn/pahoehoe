@@ -127,8 +127,14 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _require_repo_only_workloads() -> None:
+    if importlib.util.find_spec("pahoe_workloads") is None:
+        pytest.skip("repo-only pahoe_workloads package is not present in this source tree")
+
+
 def test_lazy_imports_clean_subprocess() -> None:
     """Importing core and optional pahoe bridges must never eagerly import optional packages."""
+    _require_repo_only_workloads()
     code = f"""
 import sys
 import pahoe
@@ -164,6 +170,7 @@ assert not loaded, f"Eagerly imported optional packages: {{loaded}}"
 
 def test_reference_workloads_quarantined_from_core() -> None:
     """Core pahoe must not expose or eagerly import repo-only reference workloads."""
+    _require_repo_only_workloads()
     code = """
 import sys
 import pahoe
@@ -286,6 +293,9 @@ def test_linalg_and_fft_array_api_2025_12_parity(device) -> None:
 
 def test_reference_apps_parse_and_lean() -> None:
     """Plain-Python surface/showcase apps parse cleanly without notebook runtimes."""
+    _require_repo_only_workloads()
+    if not APPS_DIR.is_dir():
+        pytest.skip("repo-only apps directory is not present in this source tree")
     surface_apps = sorted(APPS_DIR.glob("*_app.py"))
     showcase_apps = sorted((APPS_DIR / "showcase").glob("*.py"))
     assert len(surface_apps) == 6, f"expected 6 surface apps, found {[p.name for p in surface_apps]}"

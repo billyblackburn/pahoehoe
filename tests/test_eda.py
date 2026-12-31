@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 import pytest
-from pahoe_workloads import eda
+
+eda = pytest.importorskip("pahoe_workloads.eda")
 
 pa = pytest.importorskip("pyarrow")
 pl = pytest.importorskip("polars")

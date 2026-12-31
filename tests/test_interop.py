@@ -6,7 +6,6 @@ import numpy as np
 import pahoe
 import pytest
 from pahoe import arrow as pa_gpu
-from pahoe_workloads import safetensors as pahoe_safetensors
 
 duckdb = pytest.importorskip("duckdb")
 pl = pytest.importorskip("polars")
@@ -395,6 +394,7 @@ def test_column_from_pandas_and_pandas_apply(device, monkeypatch):
 
 def test_safetensors_roundtrip_gpu_arrays_and_metadata(device, tmp_path):
     """Zero-dependency safetensors save/load round-trips float32, int32, bool GPU Arrays + metadata."""
+    pahoe_safetensors = pytest.importorskip("pahoe_workloads.safetensors")
     weights = {
         "w_q": pahoe.asarray(np.array([[1.25, -0.5], [0.75, 2.0]], dtype=np.float32), device=device),
         "token_ids": pahoe.asarray(np.array([10, 20, 30, 42], dtype=np.int32), device=device),
