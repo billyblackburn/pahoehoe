@@ -18,23 +18,220 @@ interface IUnaryOp {
     static float apply(float x, uint idx, float p0, float p1);
 }
 
+static const float U_PI = 3.14159265358979323846f;
+static const float U_LN2 = 0.69314718055994530942f;
+
+// 2/pi in 256-bit fixed point (k = 0 -> LSW, k = 7 -> MSW) for float32 Payne-Hanek.
+uint u_ph_lsb_word(uint k) {
+    if (k == 0u) return 0xDEBBC561u;
+    if (k == 1u) return 0xFE5163ABu;
+    if (k == 2u) return 0x3C439041u;
+    if (k == 3u) return 0xDB629599u;
+    if (k == 4u) return 0xF534DDC0u;
+    if (k == 5u) return 0xFC2757D1u;
+    if (k == 6u) return 0x4E441529u;
+    if (k == 7u) return 0xA2F9836Eu;
+    return 0u;
+}
+
+float2 u_sincos_eval(float r, uint q) {
+    float r2 = r * r;
+    float sv = r * (1.0f + r2 * (-1.66666671586e-1f + r2 * (8.33333376795e-3f + r2 * (-1.98412698413e-4f + r2 * 2.75573192240e-6f))));
+    float cv = 1.0f + r2 * (-0.5f + r2 * (4.16666679084e-2f + r2 * (-1.38888892252e-3f + r2 * (2.48015876423e-5f + r2 * (-2.75573142975e-7f)))));
+    q &= 3u;
+    if (q == 0u) return float2(sv, cv);
+    if (q == 1u) return float2(cv, -sv);
+    if (q == 2u) return float2(-sv, -cv);
+    return float2(-cv, sv);
+}
+
+float2 u_sincos_payne_hanek(float ax) {
+    uint u = asuint(ax);
+    uint m = (u & 0x007FFFFFu) | 0x00800000u;
+    int e = int((u >> 23u) & 0xFFu) - 150;
+    uint o = uint(207 - e);
+    uint k = o >> 5u;
+    uint bs = o & 31u;
+    uint w0 = u_ph_lsb_word(k);
+    uint w1 = u_ph_lsb_word(k + 1u);
+    uint w2 = u_ph_lsb_word(k + 2u);
+    uint T_lo;
+    uint T_hi;
+    if (bs == 0u) {
+        T_lo = w0;
+        T_hi = w1;
+    } else {
+        uint inv = 32u - bs;
+        T_lo = (w0 >> bs) | (w1 << inv);
+        T_hi = (w1 >> bs) | (w2 << inv);
+    }
+    uint m0 = m & 0xFFFFu;
+    uint m1 = m >> 16u;
+    uint t0 = T_lo & 0xFFFFu;
+    uint t1 = T_lo >> 16u;
+    uint p00 = m0 * t0;
+    uint p01 = m0 * t1;
+    uint p10 = m1 * t0;
+    uint p11 = m1 * t1;
+    uint mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
+    uint lo = (p00 & 0xFFFFu) | (mid << 16u);
+    uint hi = p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u);
+    uint hi_sum = hi + m * T_hi;
+    uint S = (lo >> 23u) | (hi_sum << 9u);
+    uint q = (S >> 26u) & 3u;
+    int fi = int(S & 0x03FFFFFFu);
+    if (fi >= 0x02000000) {
+        fi -= 0x04000000;
+        q = (q + 1u) & 3u;
+    }
+    float r = float(fi) * 2.3406689919625023e-08f;
+    return u_sincos_eval(r, q);
+}
+
+// Accurate float32 sin/cos via 3-part Cody-Waite (|x|<=1e4) and 256-bit Payne-Hanek (|x|>1e4).
+float2 u_sincos(float x) {
+    if (isnan(x) || isinf(x)) {
+        float qnan = asfloat(0x7FC00000u);
+        return float2(qnan, qnan);
+    }
+    if (abs(x) > 64.0f) {
+        float2 sc = u_sincos_payne_hanek(abs(x));
+        if (x < 0.0f) sc.x = -sc.x;
+        return sc;
+    }
+    float q = round(x * (2.0f / U_PI));
+    // Exact 8-bit mantissa splits: q*p1, q*p2, q*p3 are bit-exact even without hardware FMA.
+    const float PIO2_1 = 1.5703125f;
+    const float PIO2_2 = 0.0004825592041015625f;
+    const float PIO2_3 = 1.2665987014770508e-06f;
+    const float PIO2_4 = 9.920935184482005e-10f;
+    float r = (((x - q * PIO2_1) - q * PIO2_2) - q * PIO2_3) - q * PIO2_4;
+    return u_sincos_eval(r, uint(int(q) & 3));
+}
+
+// Accurate float32 exp via FMA Cody-Waite reduction + degree-7 Taylor + split 2^k scaling.
+float u_exp_f32(float x) {
+    if (isnan(x)) return x;
+    if (x >= 88.72283935546875f) return asfloat(0x7F800000u);
+    if (x <= -104.0f) return 0.0f;
+    float kf = round(x * 1.4426950408889634f);
+    int k = int(kf);
+    const float LN2_HI = 0.693145751953125f;
+    const float LN2_LO = 1.4286068207092285e-6f;
+    float r = fma(-kf, LN2_LO, fma(-kf, LN2_HI, x));
+    float p = 1.0f / 5040.0f;
+    p = fma(p, r, 1.0f / 720.0f);
+    p = fma(p, r, 1.0f / 120.0f);
+    p = fma(p, r, 1.0f / 24.0f);
+    p = fma(p, r, 1.0f / 6.0f);
+    p = fma(p, r, 0.5f);
+    p = fma(p, r, 1.0f);
+    p = fma(p, r, 1.0f);
+    if (k <= -125) {
+        // Pure-integer subnormal bit construction prevents driver FTZ flushing in [-104, -87.3].
+        uint pu = asuint(p);
+        int pe = int((pu >> 23u) & 0xFFu) - 127;
+        int eff_e = pe + k;
+        if (eff_e < -126) {
+            if (eff_e < -150) return 0.0f;
+            uint mant = (pu & 0x007FFFFFu) | 0x00800000u;
+            int shift = -126 - eff_e;
+            if (shift >= 25) return 0.0f;
+            uint half_bit = 1u << uint(shift - 1);
+            return asfloat((mant + half_bit) >> uint(shift));
+        }
+    }
+    int k1 = clamp(k, -126, 127);
+    int k2 = k - k1;
+    return p * asfloat(uint(k1 + 127) << 23u) * asfloat(uint(k2 + 127) << 23u);
+}
+
+float u_log1p_f32(float x) {
+    if (isnan(x) || x < -1.0f) return asfloat(0x7FC00000u);
+    if (x == -1.0f) return asfloat(0xFF800000u);
+    if (isinf(x)) return x;
+    if (x == 0.0f) return x;
+    float u = 1.0f + x;
+    if (u == 1.0f) return x;
+    return log(u) * (x / (u - 1.0f));
+}
+
 struct Neg : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return -x; } }
 struct Abs : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return abs(x); } }
-struct Exp : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return exp(x); } }
-struct Log : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return log(x); } }
-struct Sqrt : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return (isnan(x) || x < 0.0f) ? asfloat(0x7FC00000u) : ((x == 0.0f) ? x : sqrt(x)); } }
-struct Sin : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return sin(x); } }
-struct Cos : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return cos(x); } }
-struct Tanh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return tanh(x); } }
+struct Exp : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return u_exp_f32(x); } }
+struct Log : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        uint bits = asuint(x);
+        uint mag = bits & 0x7FFFFFFFu;
+        if (mag > 0x7F800000u) return x;
+        if (mag == 0u) return asfloat(0xFF800000u);
+        if ((bits & 0x80000000u) != 0u) return asfloat(0x7FC00000u);
+        if ((mag & 0x7F800000u) == 0u) {
+            // Normalize positive subnormal purely in integer ops so FTZ drivers cannot flush to -inf.
+            uint m = mag;
+            int e = -126;
+            while ((m & 0x00800000u) == 0u) {
+                m <<= 1u;
+                e -= 1;
+            }
+            float norm = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
+            return log(norm) + float(e) * U_LN2;
+        }
+        return log(x);
+    }
+}
+struct Sqrt : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        uint bits = asuint(x);
+        uint mag = bits & 0x7FFFFFFFu;
+        if (mag > 0x7F800000u) return x;
+        if (mag == 0u) return x;
+        if ((bits & 0x80000000u) != 0u) return asfloat(0x7FC00000u);
+        if ((mag & 0x7F800000u) == 0u) {
+            // Normalize positive subnormal purely in integer ops so FTZ drivers compute exact sqrt.
+            uint m = mag;
+            int e = -126;
+            while ((m & 0x00800000u) == 0u) {
+                m <<= 1u;
+                e -= 1;
+            }
+            float odd_factor = 1.0f;
+            if ((e & 1) != 0) {
+                e -= 1;
+                odd_factor = 1.4142135623730951f;
+            }
+            float norm = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
+            float scale = asfloat(uint((e >> 1) + 127) << 23u);
+            return sqrt(norm) * odd_factor * scale;
+        }
+        return sqrt(x);
+    }
+}
+struct Sin : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return (x == 0.0f) ? x : u_sincos(x).x; } }
+struct Cos : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return (x == 0.0f) ? 1.0f : u_sincos(x).y; } }
+struct Tanh : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x) || x == 0.0f) return x;
+        float ax = abs(x);
+        if (ax >= 9.02f) return (x < 0.0f) ? -1.0f : 1.0f;
+        if (ax < 0.25f) {
+            float x2 = x * x;
+            return x * (1.0f + x2 * (-1.0f / 3.0f + x2 * (2.0f / 15.0f + x2 * (-17.0f / 315.0f + x2 * (62.0f / 2835.0f)))));
+        }
+        float e = u_exp_f32(2.0f * ax) - 1.0f;
+        float r = e / (e + 2.0f);
+        return (x < 0.0f) ? -r : r;
+    }
+}
 struct Square : IUnaryOp  { static float apply(float x, uint i, float p0, float p1) { return x * x; } }
 struct Recip : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return 1.0f / x; } }
 struct Relu : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return max(x, 0.0f); } }
-struct Sigmoid : IUnaryOp { static float apply(float x, uint i, float p0, float p1) { return 1.0f / (1.0f + exp(-x)); } }
-struct Silu : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return x / (1.0f + exp(-x)); } }
+struct Sigmoid : IUnaryOp { static float apply(float x, uint i, float p0, float p1) { return 1.0f / (1.0f + u_exp_f32(-x)); } }
+struct Silu : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return x / (1.0f + u_exp_f32(-x)); } }
 struct Gelu : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
         float c = 0.7978845608f * (x + 0.044715f * x * x * x);
-        return 0.5f * x * (1.0f + tanh(c));
+        return 0.5f * x * (1.0f + Tanh::apply(c, i, p0, p1));
     }
 }
 struct Clip : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return clamp(x, p0, p1); } }
@@ -65,19 +262,14 @@ struct Expm1 : IUnaryOp {
         if (abs(x) < 0.5f) {
             return x * (1.0f + x * (0.5f + x * (1.0f / 6.0f + x * (1.0f / 24.0f + x * (1.0f / 120.0f + x * (1.0f / 720.0f + x * (1.0f / 5040.0f + x * (1.0f / 40320.0f))))))));
         }
-        return exp(x) - 1.0f;
+        return u_exp_f32(x) - 1.0f;
     }
 }
 struct Log2 : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return log2(x); } }
 struct Log10 : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return log10(x); } }
 struct Log1p : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
-        if (isnan(x) || x < -1.0f) return asfloat(0x7FC00000u);
-        if (x == -1.0f) return asfloat(0xFF800000u);
-        if (isinf(x)) return x;
-        float u = 1.0f + x;
-        if (u == 1.0f) return x;
-        return log(u) * (x / (u - 1.0f));
+        return u_log1p_f32(x);
     }
 }
 struct Cbrt : IUnaryOp {
@@ -89,9 +281,43 @@ struct Cbrt : IUnaryOp {
         return asfloat((asuint(y) & 0x7FFFFFFFu) | (asuint(x) & 0x80000000u));
     }
 }
-struct Tan : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return tan(x); } }
-struct Sinh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return sinh(x); } }
-struct Cosh : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return cosh(x); } }
+struct Tan : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (x == 0.0f) return x;
+        float2 sc = u_sincos(x);
+        float q = sc.x / sc.y;
+        if (!isfinite(q) || sc.y == 0.0f) return q;
+        return fma(fma(-q, sc.y, sc.x), 1.0f / sc.y, q);
+    }
+}
+struct Sinh : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x) || isinf(x) || x == 0.0f) return x;
+        float ax = abs(x);
+        if (ax < 0.5f) {
+            float x2 = x * x;
+            return x * (1.0f + x2 * ((1.0f / 6.0f) + x2 * ((1.0f / 120.0f) + x2 * ((1.0f / 5040.0f) + x2 * (1.0f / 362880.0f)))));
+        }
+        float r;
+        if (ax > 88.0f) {
+            r = u_exp_f32(ax - U_LN2);
+        } else {
+            float e = u_exp_f32(ax);
+            r = 0.5f * (e - 1.0f / e);
+        }
+        return (x < 0.0f) ? -r : r;
+    }
+}
+struct Cosh : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x)) return x;
+        float ax = abs(x);
+        if (isinf(ax)) return ax;
+        if (ax > 88.0f) return u_exp_f32(ax - U_LN2);
+        float e = u_exp_f32(ax);
+        return 0.5f * (e + 1.0f / e);
+    }
+}
 // asin/acos via atan2 + sqrt avoids Intel ANV's low-accuracy Asin/Acos approximations (~4e-4 rel near +-1).
 struct Asin : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
@@ -109,9 +335,24 @@ struct Acos : IUnaryOp {
     }
 }
 struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return atan(x); } }
-struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return asinh(x); } }
+struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return (x == 0.0f) ? x : asinh(x); } }
 struct Acosh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return acosh(x); } }
-struct Atanh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return atanh(x); } }
+struct Atanh : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x) || x == 0.0f) return x;
+        float ax = abs(x);
+        if (ax > 1.0f) return asfloat(0x7FC00000u);
+        if (ax == 1.0f) return asfloat(0x7F800000u | (asuint(x) & 0x80000000u));
+        float r;
+        if (ax < 0.125f) {
+            float x2 = ax * ax;
+            r = ax * (1.0f + x2 * ((1.0f / 3.0f) + x2 * ((1.0f / 5.0f) + x2 * ((1.0f / 7.0f) + x2 * (1.0f / 9.0f)))));
+        } else {
+            r = 0.5f * u_log1p_f32((2.0f * ax) / (1.0f - ax));
+        }
+        return (x < 0.0f) ? -r : r;
+    }
+}
 
 void run_unary<Op : IUnaryOp>(uint tid_x) {
     uint base = tid_x * 4u;

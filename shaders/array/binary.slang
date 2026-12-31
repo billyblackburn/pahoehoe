@@ -35,6 +35,19 @@ float f_copysign(float a, float b) {
     return asfloat((asuint(a) & 0x7FFFFFFFu) | (asuint(b) & 0x80000000u));
 }
 
+float f_atan2(float y, float x) {
+    if (isnan(y) || isnan(x)) return asfloat(0x7FC00000u);
+    if (y == 0.0f) {
+        bool x_neg = (asuint(x) & 0x80000000u) != 0u;
+        return x_neg ? f_copysign(3.14159265358979323846f, y) : y;
+    }
+    if (isinf(y) && isinf(x)) {
+        bool x_neg = (asuint(x) & 0x80000000u) != 0u;
+        return f_copysign(x_neg ? 2.35619449019234492885f : 0.78539816339744830962f, y);
+    }
+    return atan2(y, x);
+}
+
 float f_logaddexp(float a, float b) {
     if (isnan(a) || isnan(b)) return asfloat(0x7FC00000u);
     float hi = max(a, b);
@@ -51,6 +64,7 @@ float f_signed_zero_f32(float x) {
 
 float f_div_ieee(float a, float b) {
     float q = a / b;
+    if (!isfinite(q) || !isfinite(a) || !isfinite(b) || b == 0.0f) return q;
     float r = fma(-q, b, a);
     return fma(r, 1.0f / b, q);
 }
@@ -166,7 +180,7 @@ struct Div : IBinaryOp { static float apply(float a, float b) { return f_div_iee
 struct Pow : IBinaryOp { static float apply(float a, float b) { return f_pow(a, b); } }
 struct Max : IBinaryOp { static float apply(float a, float b) { return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : max(a, b); } }
 struct Min : IBinaryOp { static float apply(float a, float b) { return (isnan(a) || isnan(b)) ? asfloat(0x7FC00000u) : min(a, b); } }
-struct Atan2 : IBinaryOp     { static float apply(float a, float b) { return atan2(a, b); } }
+struct Atan2 : IBinaryOp     { static float apply(float a, float b) { return f_atan2(a, b); } }
 struct Hypot : IBinaryOp     { static float apply(float a, float b) { return f_hypot(a, b); } }
 struct Copysign : IBinaryOp  { static float apply(float a, float b) { return f_copysign(a, b); } }
 struct Fmax : IBinaryOp      { static float apply(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); } }
