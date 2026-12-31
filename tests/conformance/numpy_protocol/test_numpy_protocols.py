@@ -304,9 +304,9 @@ def test_nep13_and_operator_deferral(dev):
     np.testing.assert_array_equal(ma_res.mask, [True, False, False])
     np.testing.assert_allclose(ma_res.compressed(), [22.0, 33.0])
 
-    # Unsupported ufunc methods return NotImplemented
-    assert x.__array_ufunc__(np.add, "at", x, np.array([0])) is NotImplemented
-    assert x.__array_ufunc__(np.add, "reduceat", x, np.array([0])) is NotImplemented
+    # Unsupported ufunc (datetime-only isnat) and unknown ufunc methods return NotImplemented
+    assert x.__array_ufunc__(np.isnat, "__call__", x) is NotImplemented
+    assert x.__array_ufunc__(np.add, "unknown_method", x, np.array([0])) is NotImplemented
 
 
 def test_nep18_array_function_dispatch_core(dev):
@@ -689,3 +689,235 @@ void double_copy(uint3 tid : SV_DispatchThreadID) {
     np.testing.assert_array_equal(out_flat.to_numpy(), (base_np.T * 2.0).ravel())
     with pytest.raises(ValueError, match="Writable kernel argument"):
         kern(x=out_flat, y=a.T, grid=(1, 1, 1))
+
+
+def test_ndarray_methods_and_inplace_sort_partition(dev):
+    base_np = np.array([[3.0, 1.0, 4.0], [1.0, 5.0, 2.0]], dtype=np.float32)
+    a = pahoe.asarray(base_np, device=dev)
+
+    # View-returning methods
+    assert a.transpose()._storage_buffer is a._storage_buffer
+    np.testing.assert_array_equal(a.transpose().to_numpy(), base_np.transpose())
+    np.testing.assert_array_equal(a.transpose(1, 0).to_numpy(), base_np.transpose(1, 0))
+    np.testing.assert_array_equal(a.swapaxes(0, 1).to_numpy(), base_np.swapaxes(0, 1))
+    s1 = a.reshape(1, 2, 3).squeeze(axis=0)
+    assert s1._storage_buffer is a._storage_buffer and s1.shape == (2, 3)
+    np.testing.assert_array_equal(a.diagonal().to_numpy(), base_np.diagonal())
+    np.testing.assert_allclose(a.trace().to_numpy(), base_np.trace())
+
+    # ravel / flatten ("C" and "F")
+    assert a.ravel()._storage_buffer is a._storage_buffer
+    np.testing.assert_array_equal(a.ravel("F").to_numpy(), base_np.ravel("F"))
+    fl_c = a.flatten("C")
+    assert fl_c.base is None and fl_c._storage_buffer is not a._storage_buffer
+    np.testing.assert_array_equal(fl_c.to_numpy(), base_np.flatten("C"))
+    np.testing.assert_array_equal(a.flatten("F").to_numpy(), base_np.flatten("F"))
+
+    # clip, round, take, put, repeat, compress, nonzero, dot, conjugate, tolist, item, fill
+    np.testing.assert_array_equal(a.clip(1.5, 4.0).to_numpy(), np.clip(base_np, 1.5, 4.0))
+    np.testing.assert_array_equal(a.clip(min=2.0).to_numpy(), np.clip(base_np, 2.0, None))
+    np.testing.assert_array_equal(pahoe.asarray([1.23, 2.67], device=dev).round(1).to_numpy(), np.round(np.array([1.23, 2.67], dtype=np.float32), 1))
+    np.testing.assert_array_equal(a.take([0, 2], axis=1).to_numpy(), base_np.take([0, 2], axis=1))
+    np.testing.assert_array_equal(a.repeat(2, axis=1).to_numpy(), base_np.repeat(2, axis=1))
+    np.testing.assert_array_equal(a.compress([True, False, True], axis=1).to_numpy(), base_np.compress([True, False, True], axis=1))
+    nz_g = a.nonzero()
+    nz_r = base_np.nonzero()
+    for g, r in zip(nz_g, nz_r):
+        np.testing.assert_array_equal(g.to_numpy(), r)
+    np.testing.assert_allclose(a.dot(a.T).to_numpy(), base_np.dot(base_np.T), rtol=1e-5)
+    c_np = np.array([1.0 + 2.0j, 3.0 - 4.0j], dtype=np.complex64)
+    np.testing.assert_array_equal(pahoe.asarray(c_np, device=dev).conjugate().to_numpy(), c_np.conjugate())
+    assert a.tolist() == base_np.tolist()
+    assert a.item(4) == pytest.approx(base_np.item(4))
+    assert a.item(-1) == pytest.approx(base_np.item(-1))
+    assert a.item(1, 2) == pytest.approx(base_np.item(1, 2))
+    assert pahoe.asarray(np.float32(7.5), device=dev).item() == pytest.approx(7.5)
+    with pytest.raises(ValueError):
+        a.item()
+    with pytest.raises(IndexError):
+        a.item(99)
+
+    p = a.copy()
+    p.put([0, 5], [9.0, 8.0])
+    p_np = base_np.copy()
+    p_np.put([0, 5], [9.0, 8.0])
+    np.testing.assert_array_equal(p.to_numpy(), p_np)
+    p.fill(4.0)
+    assert np.all(p.to_numpy() == 4.0)
+    with pytest.raises(ValueError, match="read-only"):
+        a.diagonal().fill(0.0)
+
+    # In-place sort() & partition() + view mutation + read-only rejection + order= rejection
+    s = pahoe.asarray(base_np.copy(), device=dev)
+    s_np = base_np.copy()
+    assert s.sort(axis=1) is None
+    s_np.sort(axis=1)
+    np.testing.assert_array_equal(s.to_numpy(), s_np)
+    sv_base = pahoe.asarray(base_np.copy(), device=dev)
+    sv_view = sv_base.T
+    assert sv_view.sort(axis=0) is None
+    sb_np = base_np.copy()
+    sb_np.T.sort(axis=0)
+    np.testing.assert_array_equal(sv_base.to_numpy(), sb_np)
+    with pytest.raises(ValueError, match="read-only"):
+        a.diagonal().sort()
+    with pytest.raises(NotImplementedError):
+        s.sort(order="x")
+
+    pt = pahoe.asarray(np.array([4.0, 1.0, 3.0, 2.0], dtype=np.float32), device=dev)
+    assert pt.partition(2) is None
+    pt_np = pt.to_numpy()
+    assert pt_np[2] == 3.0 and np.all(pt_np[:2] <= 3.0) and np.all(pt_np[3:] >= 3.0)
+    ap = pahoe.asarray(np.array([4.0, 1.0, 3.0, 2.0], dtype=np.float32), device=dev).argpartition(1)
+    assert ap.shape == (4,)
+
+    # Reduction out= & var/std ddof=
+    out_sum = pahoe.zeros((2,), dtype=pahoe.float32, device=dev)
+    assert a.sum(axis=1, out=out_sum) is out_sum
+    np.testing.assert_allclose(out_sum.to_numpy(), base_np.sum(axis=1), rtol=1e-5)
+    np.testing.assert_allclose(a.var(axis=1, ddof=1).to_numpy(), base_np.var(axis=1, ddof=1), rtol=1e-5)
+    np.testing.assert_allclose(a.std(axis=1, ddof=1).to_numpy(), base_np.std(axis=1, ddof=1), rtol=1e-5)
+
+    # flat iterator (contiguous & transposed view + read-only rejection)
+    f_arr = pahoe.asarray(base_np.copy(), device=dev)
+    f_np = base_np.copy()
+    assert len(f_arr.flat) == 6
+    assert f_arr.flat[4] == f_np.flat[4]
+    np.testing.assert_array_equal(list(f_arr.flat), list(f_np.flat))
+    f_arr.flat[2] = 77.0
+    f_np.flat[2] = 77.0
+    np.testing.assert_array_equal(f_arr.to_numpy(), f_np)
+    f_arr.T.flat[1] = 88.0
+    f_np.T.flat[1] = 88.0
+    np.testing.assert_array_equal(f_arr.to_numpy(), f_np)
+    with pytest.raises(ValueError, match="read-only"):
+        f_arr.diagonal().flat[0] = 1.0
+
+    # Chained view indexing & self-aliasing out= on views
+    ch = pahoe.asarray(base_np.copy(), device=dev)
+    ch[0][0] = 99.0
+    assert ch.to_numpy()[0, 0] == 99.0
+    np.add(ch, 1.0, out=ch)
+    np.add(ch[:, ::2], 1.0, out=ch[:, ::2])
+    sq2 = pahoe.asarray(np.arange(4, dtype=np.float32).reshape(2, 2), device=dev)
+    sq2_np = np.arange(4, dtype=np.float32).reshape(2, 2)
+    np.negative(sq2.T, out=sq2)
+    np.negative(sq2_np.T, out=sq2_np)
+    np.testing.assert_array_equal(sq2.to_numpy(), sq2_np)
+
+
+def test_ufunc_reduce_initial_where_at_reduceat(dev):
+    a_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    w_np = np.array([True, False, True, False], dtype=np.bool_)
+    a = pahoe.asarray(a_np, device=dev)
+    w = pahoe.asarray(w_np, device=dev)
+
+    # reduce with initial= and where=
+    np.testing.assert_allclose(np.add.reduce(a, initial=10.0).to_numpy(), np.add.reduce(a_np, initial=10.0))
+    np.testing.assert_allclose(np.multiply.reduce(a, initial=2.0).to_numpy(), np.multiply.reduce(a_np, initial=2.0))
+    np.testing.assert_allclose(np.add.reduce(a, where=w).to_numpy(), np.add.reduce(a_np, where=w_np))
+    np.testing.assert_allclose(np.add.reduce(a, where=w, initial=5.0).to_numpy(), np.add.reduce(a_np, where=w_np, initial=5.0))
+    np.testing.assert_allclose(np.maximum.reduce(a, where=w, initial=-1.0).to_numpy(), np.maximum.reduce(a_np, where=w_np, initial=-1.0))
+    with pytest.raises(ValueError, match="identity"):
+        np.maximum.reduce(a, where=w)
+    emp = pahoe.zeros((0, 3), dtype=pahoe.float32, device=dev)
+    np.testing.assert_array_equal(np.add.reduce(emp, axis=0, initial=7.0).to_numpy(), np.add.reduce(np.zeros((0, 3), dtype=np.float32), axis=0, initial=7.0))
+
+    # where= without out= on __call__ (deterministic zero-fill at False positions)
+    res_w = np.add(a, 10.0, where=w)
+    expected_w = np.where(w_np, a_np + 10.0, 0.0)
+    np.testing.assert_array_equal(res_w.to_numpy(), expected_w)
+
+    # ufunc.at (unbuffered duplicate indices + unary + view + read-only rejection)
+    t_np = np.zeros(4, dtype=np.float32)
+    t = pahoe.asarray(t_np, device=dev)
+    np.add.at(t, [0, 0, 2], 1.0)
+    np.add.at(t_np, [0, 0, 2], 1.0)
+    np.testing.assert_array_equal(t.to_numpy(), t_np)
+    np.negative.at(t, [0, 2])
+    np.negative.at(t_np, [0, 2])
+    np.testing.assert_array_equal(t.to_numpy(), t_np)
+    with pytest.raises(ValueError, match="read-only"):
+        np.add.at(pahoe.broadcast_to(pahoe.ones((1,), device=dev), (4,)), [0], 1.0)
+
+    # ufunc.reduceat (including indices[i] >= indices[i+1], OOB, out=, dtype=)
+    r_np = np.array([1.0, 2.0, 3.0, 4.0, 5.0], dtype=np.float32)
+    r = pahoe.asarray(r_np, device=dev)
+    idx = [0, 3, 2, 4]
+    np.testing.assert_allclose(np.add.reduceat(r, idx).to_numpy(), np.add.reduceat(r_np, idx))
+    r_out = pahoe.zeros((4,), dtype=pahoe.float32, device=dev)
+    assert np.add.reduceat(r, idx, out=r_out) is r_out
+    np.testing.assert_allclose(r_out.to_numpy(), np.add.reduceat(r_np, idx))
+    with pytest.raises(IndexError):
+        np.add.reduceat(r, [0, 99])
+
+
+def test_staged_ops_and_cpu_fallback(dev, monkeypatch):
+    a_np = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    b_np = np.array([1.0, 2.0], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+
+    # Pure GPU path keeps staged_ops == 0 and leaves DeviceStats.__str__ unchanged.
+    dev.reset_stats()
+    _ = a + a
+    _ = np.sin(a)
+    st_gpu = dev.stats()
+    assert st_gpu.staged_ops == 0
+    assert "staged_ops" not in str(st_gpu)
+    assert "staged_ops" in st_gpu.summary(color=False)
+
+    # Host-staged ops increment staged_ops and surface in advised() + DeviceStats.__str__.
+    dev.reset_stats()
+    with pahoe.advised("staged", device=dev, quiet=True) as rep:
+        _ = np.gcd(pahoe.asarray([12, 18], dtype=pahoe.int32, device=dev), pahoe.asarray([8, 24], dtype=pahoe.int32, device=dev))
+        _ = np.convolve(a, b)
+    st_staged = dev.stats()
+    assert st_staged.staged_ops >= 2
+    assert f"staged_ops={st_staged.staged_ops}" in str(st_staged)
+    assert rep.staged_ops >= 2
+    assert "staged op" in rep.summary()
+
+    # Nested cpu_fallback(False) restores fail-loud default.
+    m4 = pahoe.asarray(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), device=dev)
+    with pytest.raises(TypeError):
+        np.linalg.tensorinv(m4)
+    with pahoe.cpu_fallback():
+        got = np.linalg.tensorinv(m4)
+        assert isinstance(got, pahoe.Array)
+        with pahoe.cpu_fallback(False):
+            with pytest.raises(TypeError):
+                np.linalg.tensorinv(m4)
+
+    # Foreign deferral MUST still win inside cpu_fallback().
+    foreign = _ForeignUfuncObj()
+    ma = np.ma.array(a_np, mask=[True, False, False, False])
+    with pahoe.cpu_fallback():
+        assert np.add(a, foreign) == ("handled", "foreign", "add", "__call__")
+        assert a.__array_ufunc__(np.add, "__call__", a, ma) is NotImplemented
+        assert isinstance(a + ma, np.ma.MaskedArray)
+
+    # Monkeypatched has_float64=False: fails loudly outside cpu_fallback(), stages cleanly inside.
+    orig_info = dev.info
+    no_f64_info = orig_info()
+    import dataclasses
+    fake_info = dataclasses.replace(no_f64_info, has_float64=False)
+    monkeypatch.setattr(dev, "info", lambda: fake_info)
+
+    f64_np = np.array([1.5, 2.5, 3.5], dtype=np.float64)
+    with pytest.raises(RuntimeError, match="shaderFloat64"):
+        pahoe.asarray(f64_np, device=dev)
+
+    dev.reset_stats()
+    with pahoe.cpu_fallback():
+        x64 = pahoe.asarray(f64_np, device=dev)
+        y64 = x64 + x64
+        s64 = np.sin(x64)
+        sum64 = np.sum(x64)
+        c32 = x64.astype(pahoe.float32)
+        assert x64.dtype == np.float64 and y64.dtype == np.float64 and s64.dtype == np.float64
+        np.testing.assert_allclose(y64.to_numpy(), f64_np + f64_np)
+        np.testing.assert_allclose(s64.to_numpy(), np.sin(f64_np))
+        np.testing.assert_allclose(sum64.to_numpy(), np.sum(f64_np))
+        np.testing.assert_allclose(c32.to_numpy(), f64_np.astype(np.float32))
+    assert dev.stats().staged_ops >= 4

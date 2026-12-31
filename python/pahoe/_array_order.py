@@ -357,6 +357,7 @@ def _sort_axis_core(
 ) -> Tuple[Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("rankdata")
         arr = x.to_numpy()
         if axis is None:
             flat = arr.reshape((-1,))
@@ -419,6 +420,7 @@ def sort(x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = Fals
     """GPU sort along ``axis`` (flattened for ``axis=None``); stable on ties."""
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("sort")
         arr = x.to_numpy()
         kind = "stable" if stable else "quicksort"
         key = np.invert(arr) if descending else arr
@@ -442,6 +444,7 @@ def argsort(
         # Reversing an ascending order flips equal-element groups; instead sort
         # by an order-reversing key so equal elements preserve original order.
         if _is_host_int_dtype(x.dtype):
+            x.device._record_staged("argsort")
             arr = x.to_numpy()
             idx_np = np.argsort(np.invert(arr), axis=axis, kind="stable")
             return _array_from_numpy(idx_np, int32, x.device)
@@ -455,11 +458,13 @@ def argsort(
             _, idxs = _sort_axis_core(key, axis, carry_indices=True, want_values=False)
             assert idxs is not None
             return idxs
+        x.device._record_staged("argsort")
         arr = x.to_numpy()
         key = -arr if np.issubdtype(arr.dtype, np.floating) else np.invert(arr)
         idx_np = np.argsort(key, axis=axis, kind="stable")
         return _array_from_numpy(idx_np, int32, x.device)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("argsort")
         arr = x.to_numpy()
         kind = "stable" if stable else "quicksort"
         key = np.invert(arr) if descending else arr
@@ -1738,6 +1743,7 @@ def rankdata(
         raise NotImplementedError(f"rankdata is not implemented for dtype {x.dtype}")
     dev = x.device
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("rankdata")
         arr = x.to_numpy()
         if axis is None:
             ax = None

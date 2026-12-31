@@ -808,6 +808,7 @@ def _ufunc_bitwise_count(x: Any) -> "Array":
     arr = _as_gpu(x)
     if not np.issubdtype(arr.dtype, np.integer):
         raise TypeError("ufunc 'bitwise_count' not supported for the input types")
+    arr.device._record_staged("bitwise_count")
     return asarray(np.bitwise_count(arr.to_numpy()), dtype=uint8, device=arr.device)
 
 
@@ -816,6 +817,7 @@ def _ufunc_frexp(x: Any) -> Tuple["Array", "Array"]:
     if _is_complex_dtype(arr.dtype):
         raise TypeError("ufunc 'frexp' not supported for complex input types")
     xf = _ensure_float_gpu(arr)
+    xf.device._record_staged("frexp")
     mantissa, exp = np.frexp(xf.to_numpy())
     return (
         asarray(mantissa, dtype=xf.dtype, device=xf.device),
@@ -832,6 +834,7 @@ def _ufunc_ldexp(x1: Any, x2: Any) -> "Array":
     if not np.issubdtype(b.dtype, np.integer):
         raise TypeError("ufunc 'ldexp' exponent must have an integer dtype")
     af = _ensure_float_gpu(a)
+    af.device._record_staged("ldexp")
     res = np.ldexp(af.to_numpy(), b.to_numpy())
     return asarray(res, dtype=res.dtype, device=af.device)
 
@@ -842,6 +845,7 @@ def _ufunc_gcd(a: Any, b: Any) -> "Array":
     gb = _as_gpu(b, device=ga.device)
     if not (np.issubdtype(ga.dtype, np.integer) and np.issubdtype(gb.dtype, np.integer)):
         raise TypeError("ufunc 'gcd' not supported for non-integer input types")
+    ga.device._record_staged("gcd")
     res = np.gcd(ga.to_numpy(), gb.to_numpy())
     return asarray(res, dtype=res.dtype, device=ga.device)
 
@@ -852,6 +856,7 @@ def _ufunc_lcm(a: Any, b: Any) -> "Array":
     gb = _as_gpu(b, device=ga.device)
     if not (np.issubdtype(ga.dtype, np.integer) and np.issubdtype(gb.dtype, np.integer)):
         raise TypeError("ufunc 'lcm' not supported for non-integer input types")
+    ga.device._record_staged("lcm")
     res = np.lcm(ga.to_numpy(), gb.to_numpy())
     return asarray(res, dtype=res.dtype, device=ga.device)
 

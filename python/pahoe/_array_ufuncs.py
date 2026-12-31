@@ -260,6 +260,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
         fn = _NP_UNARY_COMPLEX_FUNCS.get(entry)
         if fn is not None:
             try:
+                x.device._record_staged(f"complex_unary_{entry}")
                 z_np = x.to_numpy()
                 with np.errstate(all="ignore"):
                     res = np.asarray(fn(z_np))
@@ -278,6 +279,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
         else:
             if entry in ("unary_neg", "unary_abs", "unary_square", "unary_sign"):
                 fn = _NP_UNARY_COMPLEX_FUNCS[entry]
+                x.device._record_staged(f"int_unary_{entry}")
                 res_np = fn(x.to_numpy())
                 return _array_from_numpy(res_np, x.dtype, x.device)
             if entry == "unary_relu":
@@ -367,6 +369,7 @@ def _typed_unary(
                         flags=is_bool_out,
                     )
             return Array(out_buf, x.shape, dtype=out_dtype)
+        x.device._record_staged(f"int_pred_{entry}")
         arr = x.to_numpy()
         if entry in ("unary_isnan", "unary_isinf"):
             res = np.zeros(arr.shape, dtype=np.bool_)

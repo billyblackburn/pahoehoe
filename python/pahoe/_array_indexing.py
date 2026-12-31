@@ -103,6 +103,7 @@ def where(condition, x, y) -> Array:
     out_shape = _broadcast_shapes(_broadcast_shapes(c_arr.shape, x_arr.shape), y_arr.shape)
     n = _prod(out_shape)
     if len(out_shape) > 4:
+        dev._record_staged("where")
         res = np.where(
             c_arr.to_numpy().astype(np.bool_, copy=False),
             x_arr.to_numpy(),
@@ -135,6 +136,7 @@ def where(condition, x, y) -> Array:
                         (nwords + 255) // 256, p0=n, dt_a=_INT_OP_CODES[result_dtype],
                     )
             return Array(out_buf, out_shape, dtype=result_dtype)
+        dev._record_staged("where")
         res = np.where(
             c_arr.to_numpy().astype(np.bool_, copy=False),
             x_arr.to_numpy(),
@@ -163,6 +165,7 @@ def where(condition, x, y) -> Array:
             _require_float64(dev, "complex128 where")
         if c_arr.dtype != bool_:
             c_arr = astype(c_arr, bool_)
+        dev._record_staged("where")
         res = np.where(c_arr.to_numpy(), x_arr.to_numpy(), y_arr.to_numpy())
         return _array_from_numpy(res, result_dtype, dev)
     c_arr = c_arr.contiguous()
@@ -331,6 +334,7 @@ def take(
     arr = _as_gpu(a, device=dev)
     idx = _as_index_array(indices, dev, "indices")
     if _is_host_int_dtype(arr.dtype) or arr.dtype == complex128:
+        dev._record_staged("take")
         arr_np = arr.to_numpy()
         idx_np = idx.to_numpy()
         if axis is None:
@@ -464,6 +468,7 @@ def put(a: Array, ind: Any, v: Any, mode: str = "raise") -> None:
     if _is_host_int_dtype(a.dtype) or a.dtype == complex128:
         if idx.size == 0:
             return
+        dev._record_staged("put")
         arr_np = a.to_numpy().copy()
         idx_np = _host_normalize_indices(idx.to_numpy(), a.size, mode)
         vals_np = v.to_numpy() if isinstance(v, Array) else np.asarray(v)

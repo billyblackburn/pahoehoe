@@ -539,13 +539,14 @@ def test_numpy_array_ufunc_gpu_dispatch(dev):
         assert isinstance(cmp_got, pahoe.Array) and cmp_got.dtype == np.bool_
         np.testing.assert_array_equal(cmp_got.to_numpy(), np.greater(a_np, b_np))
 
-    # Unsupported kwargs (out=) or methods fail cleanly via NEP-13 NotImplemented -> TypeError
+    # Unsupported kwargs (host out=) or unsupported ufuncs (datetime isnat) fail cleanly via NEP-13 NotImplemented -> TypeError
     x = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
     buf = np.empty(3, dtype=np.float32)
     with pytest.raises(TypeError):
         np.exp(x, out=buf)
     with pytest.raises(TypeError):
-        np.add.reduceat(x, [0])
+        np.isnat(x)
+    np.testing.assert_allclose(np.add.reduceat(x, [0]).to_numpy(), np.add.reduceat(np.array([1.0, 2.0, 3.0], dtype=np.float32), [0]))
 
 
 def test_extended_unary_ufuncs_and_predicates(dev):

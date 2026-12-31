@@ -33,11 +33,16 @@ if TYPE_CHECKING:
         take,
         where,
     )
+    from ._array_indexing import compress as _op_compress
+    from ._array_indexing import nonzero as _op_nonzero
+    from ._array_indexing import put as _op_put
+    from ._array_order import argpartition as _op_argpartition
     from ._array_order import (
         argsort,
         searchsorted,
         sort,
     )
+    from ._array_order import partition as _op_partition
     from ._array_ufuncs import (
         _c64_dispatch,
         _c128_shape_kernel,
@@ -60,7 +65,11 @@ if TYPE_CHECKING:
         isnan,
         less,
         less_equal,
+        logical_and,
         logical_not,
+        logical_or,
+        maximum,
+        minimum,
         multiply,
         negative,
         not_equal,
@@ -72,6 +81,8 @@ if TYPE_CHECKING:
         square,
         subtract,
     )
+    from ._array_ufuncs import clip as _op_clip
+    from ._array_ufuncs import round as _op_round
 
 __array_api_version__ = "2025.12"
 float32 = np.dtype(np.float32)
@@ -120,9 +131,41 @@ _DEFAULT_DEVICE: Optional[Device] = None
 _ARRAY_FUNCTIONS: Dict[Any, Callable[..., Any]] = {}
 
 
+class _Float64UnavailableError(RuntimeError):
+    """Raised when a device lacks Vulkan shaderFloat64 for float64/complex128 ops."""
+
+
+_CPU_FALLBACK_LOCAL = threading.local()
+
+
+def _is_cpu_fallback_enabled() -> builtins.bool:
+    stack = getattr(_CPU_FALLBACK_LOCAL, "stack", None)
+    return builtins.bool(stack[-1]) if stack else False
+
+
+@contextlib.contextmanager
+def cpu_fallback(enabled: builtins.bool = True) -> Iterator[None]:
+    """Opt in (thread-locally) to host NumPy staging for unimplemented ops or missing shaderFloat64.
+
+    By default pahoehoe fails loudly (returning ``NotImplemented`` -> ``TypeError`` for
+    unimplemented NEP-13/18 calls, and raising ``RuntimeError`` when ``shaderFloat64`` is
+    absent). Foreign ``__array_ufunc__`` / ``__array_function__`` objects and ``ndarray``
+    subclasses such as ``MaskedArray`` still defer cleanly inside this context.
+    """
+    stack = getattr(_CPU_FALLBACK_LOCAL, "stack", None)
+    if stack is None:
+        stack = []
+        _CPU_FALLBACK_LOCAL.stack = stack
+    stack.append(builtins.bool(enabled))
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
 def _require_float64(dev: Device, op: str = "float64/complex128") -> None:
     if not dev.info().has_float64:
-        raise RuntimeError(
+        raise _Float64UnavailableError(
             f"Device {dev.name!r} does not support Vulkan shaderFloat64 required for {op}"
         )
 
@@ -343,6 +386,82 @@ def _array_from_numpy(value: Any, dtype: np.dtype, device: Device) -> "Array":
     return asarray(arr, dtype=dt, device=device)
 
 
+def _array_from_numpy_staged(value: Any, dtype: Optional[object], dev: Device) -> "Array":
+    """Upload raw NumPy array bytes without invoking shaderFloat64 checks or GPU fill shaders."""
+    arr = np.asarray(value)
+    sem = _normalize_dtype(dtype) if dtype is not None else _infer_dtype(arr, preserve_numpy=True)
+    sem_arr = np.array(arr, dtype=sem, copy=True, order="C")
+    storage_arr = np.ascontiguousarray(sem_arr.astype(_storage_dtype(sem)))
+    if storage_arr.shape != sem_arr.shape:
+        storage_arr = storage_arr.reshape(sem_arr.shape)
+    buf_shape = _pad_buffer_shape(storage_arr.shape)
+    buf = dev.buffer(buf_shape, _storage_dtype(sem))
+    if storage_arr.size > 0:
+        buf.upload(storage_arr.reshape(buf_shape))
+    return Array(buf, storage_arr.shape, dtype=sem)
+
+
+def _unwrap_arrays(obj: Any) -> Any:
+    if isinstance(obj, Array):
+        return obj.to_numpy()
+    if isinstance(obj, tuple):
+        return tuple(_unwrap_arrays(x) for x in obj)
+    if isinstance(obj, list):
+        return [_unwrap_arrays(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _unwrap_arrays(v) for k, v in obj.items()}
+    return obj
+
+
+def _rewrap_arrays(obj: Any, dev: Device, *, allow_f64_stage: builtins.bool = False) -> Any:
+    if isinstance(obj, np.ndarray):
+        dt = _normalize_dtype(obj.dtype)
+        if allow_f64_stage and _is_64bit_dtype(dt) and not dev.info().has_float64:
+            return _array_from_numpy_staged(obj, dt, dev)
+        return asarray(obj, dtype=dt, device=dev)
+    if isinstance(obj, np.generic):
+        return obj.item() if isinstance(obj, (np.bool_,)) else obj
+    if isinstance(obj, tuple):
+        return tuple(_rewrap_arrays(x, dev, allow_f64_stage=allow_f64_stage) for x in obj)
+    if isinstance(obj, list):
+        return [_rewrap_arrays(x, dev, allow_f64_stage=allow_f64_stage) for x in obj]
+    return obj
+
+
+def _stage_np_call(
+    dev: Device,
+    op_name: str,
+    np_func: Callable[..., Any],
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+    *,
+    allow_f64_stage: builtins.bool = False,
+) -> Any:
+    u_args = _unwrap_arrays(args)
+    u_kwargs = _unwrap_arrays(kwargs)
+    dev._record_staged(op_name)
+    res = np_func(*u_args, **u_kwargs)
+    return _rewrap_arrays(res, dev, allow_f64_stage=allow_f64_stage)
+
+
+def _stage_write_out(out_arg: Any, res_np: Any, dev: Device, *, casting: str = "same_kind") -> Any:
+    out_tuple = out_arg if isinstance(out_arg, tuple) else (out_arg,)
+    is_multi = isinstance(res_np, tuple)
+    res_tuple = res_np if is_multi else (res_np,)
+    if len(out_tuple) != len(res_tuple):
+        raise ValueError(f"Expected {len(res_tuple)} output array(s), got {len(out_tuple)}")
+    outs = []
+    for r_np, dst in zip(res_tuple, out_tuple):
+        if dst is None:
+            outs.append(_rewrap_arrays(r_np, dev, allow_f64_stage=True))
+        elif isinstance(dst, Array):
+            r_arr = _array_from_numpy_staged(r_np, np.asarray(r_np).dtype, dev)
+            outs.append(_write_into(dst, r_arr, casting=casting))
+        else:
+            outs.append(r_np)
+    return tuple(outs) if is_multi else outs[0]
+
+
 def _accum_dtype(x_dtype: np.dtype, dtype_kwarg: Optional[object]) -> np.dtype:
     """Array API 2025.12 accumulation result dtype for sum/prod/scans."""
     if dtype_kwarg is not None:
@@ -514,6 +633,7 @@ def _strided_copy_gpu(dst: "Array", src: "Array") -> None:
         len(shp_c) <= 4
         and not _is_sub32_int_dtype(dst._dtype)
         and (not _is_int64_dtype(dst._dtype) or _has_int64(dev))
+        and (not _is_64bit_dtype(dst._dtype) or dev.info().has_float64)
     )
     if can_gpu:
         # Pad on the left or right with unit dims and 0 strides (order doesn't matter for unravel).
@@ -541,7 +661,8 @@ def _strided_copy_gpu(dst: "Array", src: "Array") -> None:
         kern.dispatch([src._storage_buffer, dst._storage_buffer], ((n + 255) // 256, 1, 1), push=push)
         return
 
-    # Exact host NumPy fallback for >4D collapsed views, sub-32-bit packed dtypes, or missing shaderInt64.
+    # Exact host NumPy fallback for >4D collapsed views, sub-32-bit packed dtypes, or missing shaderInt64/shaderFloat64.
+    dev._record_staged("strided_copy")
     raw_dst = dst._storage_buffer.to_numpy().ravel().copy()
     item = raw_dst.dtype.itemsize
     dst_view = np.ndarray(
@@ -570,6 +691,7 @@ def _strided_copy_into_flat(src: "Array") -> "Array":
         len(shp_c) <= 4
         and not _is_sub32_int_dtype(src._dtype)
         and (not _is_int64_dtype(src._dtype) or _has_int64(dev))
+        and (not _is_64bit_dtype(src._dtype) or dev.info().has_float64)
     )
     if can_gpu:
         dst = Array(out_buf, src._shape, dtype=src._dtype)
@@ -598,6 +720,7 @@ def _strided_copy_into_flat(src: "Array") -> "Array":
         )
         return Array(out_buf, src._shape, dtype=src._dtype)
     # Memory-safe bounded NumPy view over the full 1D backing buffer (handles negative strides & bool_ 4B slots).
+    dev._record_staged("strided_copy")
     raw_src = src._storage_buffer.to_numpy().ravel()
     item = raw_src.dtype.itemsize
     src_view = np.ndarray(
@@ -676,6 +799,11 @@ def _apply_ufunc_out(
     outs = []
     for r, dst in zip(res_tuple, out_tuple):
         if dst is None:
+            if where_mask is not None:
+                w_b = _as_gpu(where_mask, device=r.device)
+                if w_b.dtype != bool_:
+                    w_b = _cast(w_b, bool_)
+                r = where(w_b, r, zeros_like(r))
             outs.append(r)
         elif not isinstance(dst, Array):
             return NotImplemented
@@ -686,7 +814,10 @@ def _apply_ufunc_out(
                         f"Cannot cast output from dtype('{r.dtype}') to dtype('{dst.dtype}') "
                         f"with casting rule '{casting}'"
                     )
-                r = where(where_mask, r, dst)
+                w_b = _as_gpu(where_mask, device=dst.device)
+                if w_b.dtype != bool_:
+                    w_b = _cast(w_b, bool_)
+                r = where(w_b, r, dst)
             outs.append(_write_into(dst, r, casting=casting))
     return tuple(outs) if is_multi else outs[0]
 
@@ -1006,6 +1137,11 @@ def _cast(x: "Array", dtype: object) -> "Array":
     x = x.contiguous()
     dev = x.device
     n = x.size
+    if (_is_64bit_dtype(x.dtype) or _is_64bit_dtype(target)) and not dev.info().has_float64:
+        if _is_cpu_fallback_enabled():
+            dev._record_staged("cast")
+            return _array_from_numpy_staged(x.to_numpy().astype(target, copy=False), target, dev)
+        _require_float64(dev, f"cast {x.dtype} -> {target}")
     if _is_host_int_dtype(x.dtype) or _is_host_int_dtype(target):
         # Native GPU casts across {int8, uint8, int16, uint16, uint32, int32, bool_, float32}
         # and capability-gated {int64, uint64, float64} (fallback to NumPy for complex or missing int64).
@@ -1084,6 +1220,7 @@ def _cast(x: "Array", dtype: object) -> "Array":
                     dt_b=_INT_OP_CODES[target],
                 )
             return Array(out_buf, x.shape, dtype=target)
+        dev._record_staged("cast")
         res_np = x.to_numpy().astype(target, copy=False)
         return asarray(res_np, dtype=target, device=dev)
     if _is_64bit_dtype(target):
@@ -1365,6 +1502,31 @@ class Array:
             raise ValueError(f"Unsupported Array API version: {api_version!r}")
         return array_api
 
+    def _stage_ufunc_fallback(self, ufunc, method: str, inputs: tuple, kwargs: dict):
+        dev = self.device
+        out_kw = kwargs.get("out")
+        call_kwargs = {k: v for k, v in kwargs.items() if k != "out"}
+        u_inputs = _unwrap_arrays(inputs)
+        u_kwargs = _unwrap_arrays(call_kwargs)
+        dev._record_staged(f"{ufunc.__name__}.{method}")
+        fn = getattr(ufunc, method)
+        if method == "at":
+            if not isinstance(inputs[0], Array):
+                return NotImplemented
+            a = inputs[0]
+            if not a._writeable:
+                raise ValueError("assignment destination is read-only")
+            a_np = u_inputs[0].copy()
+            fn(a_np, *u_inputs[1:], **u_kwargs)
+            _write_into(a, _array_from_numpy_staged(a_np, a.dtype, a.device), casting="unsafe")
+            return None
+        res_np = fn(*u_inputs, **u_kwargs)
+        if out_kw is not None:
+            return _stage_write_out(out_kw, res_np, dev, casting=kwargs.get("casting", "same_kind"))
+        if isinstance(res_np, (np.number, np.bool_)):
+            return _array_from_numpy_staged(np.asarray(res_np), res_np.dtype, dev)
+        return _rewrap_arrays(res_np, dev, allow_f64_stage=True)
+
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NEP-13 bridge: route standard NumPy ufuncs (np.exp, np.add, np.matmul, ...) to Vulkan/Slang kernels."""
         if builtins.any(_is_foreign_ufunc_operand(x) for x in inputs):
@@ -1378,6 +1540,55 @@ class Array:
         if where_kw is not _NO_VALUE and _is_foreign_ufunc_operand(where_kw):
             return NotImplemented
 
+        try:
+            res = self._dispatch_ufunc(ufunc, method, inputs, dict(kwargs))
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                return self._stage_ufunc_fallback(ufunc, method, inputs, dict(kwargs))
+            raise
+        if res is NotImplemented and _is_cpu_fallback_enabled() and ufunc is not np.isnat:
+            return self._stage_ufunc_fallback(ufunc, method, inputs, dict(kwargs))
+        return res
+
+    def _dispatch_ufunc(self, ufunc, method, inputs, kwargs):
+        if method == "at":
+            if ufunc is np.isnat or len(inputs) not in (2, 3) or kwargs:
+                return NotImplemented
+            if not isinstance(inputs[0], Array):
+                return NotImplemented
+            a = inputs[0]
+            if not a._writeable:
+                raise ValueError("assignment destination is read-only")
+            a_np = a.to_numpy().copy()
+            idx_np = _unwrap_arrays(inputs[1])
+            a.device._record_staged(f"{ufunc.__name__}.at")
+            if len(inputs) == 2:
+                ufunc.at(a_np, idx_np)
+            else:
+                ufunc.at(a_np, idx_np, _unwrap_arrays(inputs[2]))
+            _write_into(a, _array_from_numpy_staged(a_np, a.dtype, a.device), casting="unsafe")
+            return None
+
+        if method == "reduceat":
+            if ufunc is np.isnat or len(inputs) != 2 or ufunc.nin != 2:
+                return NotImplemented
+            axis = kwargs.pop("axis", 0)
+            dtype = kwargs.pop("dtype", None)
+            out = kwargs.pop("out", None)
+            if kwargs:
+                return NotImplemented
+            if out is not None:
+                out_items = out if isinstance(out, tuple) else (out,)
+                if not builtins.all(o is None or isinstance(o, Array) for o in out_items):
+                    return NotImplemented
+            dev = self.device
+            a_np = _unwrap_arrays(inputs[0])
+            idx_np = _unwrap_arrays(inputs[1])
+            dev._record_staged(f"{ufunc.__name__}.reduceat")
+            res_np = ufunc.reduceat(a_np, idx_np, axis=axis, dtype=dtype)
+            res = _rewrap_arrays(res_np, dev, allow_f64_stage=_is_cpu_fallback_enabled())
+            return _apply_ufunc_out(res, out) if out is not None else res
+
         if method == "reduce":
             if len(inputs) != 1:
                 return NotImplemented
@@ -1387,36 +1598,56 @@ class Array:
             keepdims = bool(kwargs.pop("keepdims", False))
             initial = kwargs.pop("initial", _NO_VALUE)
             where_arg = kwargs.pop("where", _NO_VALUE)
-            if (
-                kwargs
-                or (initial is not _NO_VALUE and initial is not None)
-                or (where_arg is not _NO_VALUE and where_arg is not True and where_arg is not None)
-            ):
+            if kwargs:
                 return NotImplemented
-            if ufunc is np.add:
-                res = sum(inputs[0], axis=axis, keepdims=keepdims, dtype=dtype)
-            elif ufunc is np.multiply:
-                res = prod(inputs[0], axis=axis, keepdims=keepdims, dtype=dtype)
-            elif ufunc is np.maximum:
-                x = _as_gpu(inputs[0], device=self.device)
-                if dtype is not None:
-                    x = _cast(x, dtype)
-                res = max(x, axis=axis, keepdims=keepdims)
-            elif ufunc is np.minimum:
-                x = _as_gpu(inputs[0], device=self.device)
-                if dtype is not None:
-                    x = _cast(x, dtype)
-                res = min(x, axis=axis, keepdims=keepdims)
-            elif ufunc is np.logical_and:
-                if dtype is not None and _normalize_dtype(dtype) != bool_:
-                    return NotImplemented
-                res = all(inputs[0], axis=axis, keepdims=keepdims)
-            elif ufunc is np.logical_or:
-                if dtype is not None and _normalize_dtype(dtype) != bool_:
-                    return NotImplemented
-                res = any(inputs[0], axis=axis, keepdims=keepdims)
+            reduce_spec = {
+                np.add: (sum, add, 0, True),
+                np.multiply: (prod, multiply, 1, True),
+                np.maximum: (max, maximum, None, False),
+                np.minimum: (min, minimum, None, False),
+                np.logical_and: (all, logical_and, True, False),
+                np.logical_or: (any, logical_or, False, False),
+            }.get(ufunc)
+            if reduce_spec is None:
+                return NotImplemented
+            red_fn, bin_fn, identity, accepts_dtype = reduce_spec
+            has_initial = initial is not _NO_VALUE and initial is not None
+            has_where = where_arg is not _NO_VALUE and where_arg is not None and where_arg is not True
+            if ufunc in (np.logical_and, np.logical_or) and dtype is not None and _normalize_dtype(dtype) != bool_:
+                return NotImplemented
+            x = _as_gpu(inputs[0], device=self.device)
+            if dtype is not None:
+                x = _cast(x, dtype)
+            if ufunc in (np.logical_and, np.logical_or) and x.dtype != bool_:
+                x = _cast(x, bool_)
+            out_dt = _accum_dtype(x.dtype, dtype) if accepts_dtype else (bool_ if ufunc in (np.logical_and, np.logical_or) else x.dtype)
+            if has_where:
+                if identity is None and not has_initial:
+                    raise ValueError(f"reduction operation '{ufunc.__name__}' does not have an identity")
+                w_arr = _as_gpu(where_arg, device=x.device)
+                if w_arr.dtype != bool_:
+                    w_arr = _cast(w_arr, bool_)
+                fill_val = initial if identity is None else identity
+                x = where(w_arr, x, full((), fill_val, dtype=x.dtype, device=x.device))
+            if has_initial:
+                axes = _normalize_axes(axis, x.ndim)
+                is_empty_red = (x.size == 0) if axes is None else builtins.any(x.shape[a] == 0 for a in axes)
+                if is_empty_red:
+                    if axes is None:
+                        out_shape = (1,) * x.ndim if keepdims else ()
+                    elif keepdims:
+                        out_shape = tuple(1 if i in axes else d for i, d in enumerate(x.shape))
+                    else:
+                        out_shape = tuple(d for i, d in enumerate(x.shape) if i not in axes)
+                    res = full(out_shape, initial, dtype=out_dt, device=x.device)
+                    return _apply_ufunc_out(res, out) if out is not None else res
+            if accepts_dtype:
+                res = red_fn(x, axis=axis, keepdims=keepdims, dtype=dtype)
             else:
-                return NotImplemented
+                res = red_fn(x, axis=axis, keepdims=keepdims)
+            if has_initial:
+                init_arr = full((), initial, dtype=res.dtype, device=res.device)
+                res = bin_fn(res, init_arr)
             return _apply_ufunc_out(res, out) if out is not None else res
 
         if method == "accumulate":
@@ -1476,18 +1707,20 @@ class Array:
 
         where_mask = None
         if where_arg is not _NO_VALUE and where_arg is not True:
-            if out is None:
-                return NotImplemented
-            out_items = out if isinstance(out, tuple) else (out,)
-            if builtins.any(o is None for o in out_items):
-                return NotImplemented
             where_mask = where_arg
 
         if _NP_VECDEC is not None and ufunc is _NP_VECDEC and len(inputs) == 2:
             if not (set(kwargs) <= {"axis"}):
                 return NotImplemented
             res = vecdot(inputs[0], inputs[1], **kwargs)
-            return _apply_ufunc_out(res, out, casting=casting, where_mask=where_mask) if out is not None else res
+            if out is not None:
+                return _apply_ufunc_out(res, out, casting=casting, where_mask=where_mask)
+            if where_mask is not None:
+                w_b = _as_gpu(where_mask, device=res.device)
+                if w_b.dtype != bool_:
+                    w_b = _cast(w_b, bool_)
+                res = where(w_b, res, zeros_like(res))
+            return res
 
         if kwargs:
             return NotImplemented
@@ -1523,16 +1756,51 @@ class Array:
                 else:
                     return NotImplemented
 
-        return _apply_ufunc_out(res, out, casting=casting, where_mask=where_mask) if out is not None else res
+        if out is not None:
+            return _apply_ufunc_out(res, out, casting=casting, where_mask=where_mask)
+        if where_mask is not None:
+            if isinstance(res, tuple):
+                outs = []
+                for r in res:
+                    w_b = _as_gpu(where_mask, device=r.device)
+                    if w_b.dtype != bool_:
+                        w_b = _cast(w_b, bool_)
+                    outs.append(where(w_b, r, zeros_like(r)))
+                return tuple(outs)
+            w_b = _as_gpu(where_mask, device=res.device)
+            if w_b.dtype != bool_:
+                w_b = _cast(w_b, bool_)
+            return where(w_b, res, zeros_like(res))
+        return res
 
     def __array_function__(self, func, types_, args, kwargs):
         """NEP-18 bridge: route NumPy array functions (np.sum, np.where, np.concatenate, ...) to GPU."""
         if not builtins.all(issubclass(t, Array) or t is np.ndarray for t in types_):
             return NotImplemented
         handler = _ARRAY_FUNCTIONS.get(func)
-        if handler is None:
+        if handler is not None:
+            try:
+                res = handler(*args, **kwargs)
+            except _Float64UnavailableError:
+                if not _is_cpu_fallback_enabled():
+                    raise
+                res = NotImplemented
+            if res is not NotImplemented:
+                return res
+        if not _is_cpu_fallback_enabled():
             return NotImplemented
-        return handler(*args, **kwargs)
+        dev = self.device
+        out_kw = kwargs.get("out")
+        call_kwargs = {k: v for k, v in kwargs.items() if k != "out"}
+        u_args = _unwrap_arrays(args)
+        u_kwargs = _unwrap_arrays(call_kwargs)
+        dev._record_staged(getattr(func, "__name__", str(func)))
+        res_np = func(*u_args, **u_kwargs)
+        if out_kw is not None:
+            return _stage_write_out(out_kw, res_np, dev, casting=kwargs.get("casting", "same_kind"))
+        if isinstance(res_np, (np.number, np.bool_)):
+            return _array_from_numpy_staged(np.asarray(res_np), res_np.dtype, dev)
+        return _rewrap_arrays(res_np, dev, allow_f64_stage=True)
 
     def __dlpack_device__(self) -> Tuple[int, int]:
         """Return DLPack ``(device_type, device_id)`` tuple (`kDLCPU = 1`, `0`)."""
@@ -1642,139 +1910,195 @@ class Array:
         return reshape(self, target, copy=copy)
 
     # --- Arithmetic, bitwise & comparison operators ---
-    def __neg__(self) -> "Array": return negative(self)
-    def __pos__(self) -> "Array": return positive(self)
-    def __abs__(self) -> "Array": return abs(self)
-    def __invert__(self) -> "Array": return bitwise_invert(self)
+    def _unary_op(self, fn, np_ufunc) -> "Array":
+        try:
+            return fn(self)
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                return np_ufunc(self)
+            raise
 
-    def __add__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else add(self, other)
-    def __radd__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else add(other, self)
-    def __sub__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else subtract(self, other)
-    def __rsub__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else subtract(other, self)
-    def __mul__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else multiply(self, other)
-    def __rmul__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else multiply(other, self)
-    def __truediv__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else divide(self, other)
-    def __rtruediv__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else divide(other, self)
-    def __floordiv__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else floor_divide(self, other)
-    def __rfloordiv__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else floor_divide(other, self)
-    def __mod__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else remainder(self, other)
-    def __rmod__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else remainder(other, self)
-    def __pow__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else pow(self, other)
-    def __rpow__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else pow(other, self)
-    def __matmul__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else matmul(self, other)
-    def __rmatmul__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else matmul(other, self)
+    def _bin_op(self, other, fn, np_ufunc, *, reverse: builtins.bool = False):
+        if _is_foreign_ufunc_operand(other):
+            return NotImplemented
+        try:
+            return fn(other, self) if reverse else fn(self, other)
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                return np_ufunc(other, self) if reverse else np_ufunc(self, other)
+            raise
 
-    def __and__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_and(self, other)
-    def __rand__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_and(other, self)
-    def __or__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_or(self, other)
-    def __ror__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_or(other, self)
-    def __xor__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_xor(self, other)
-    def __rxor__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_xor(other, self)
-    def __lshift__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_left_shift(self, other)
-    def __rlshift__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_left_shift(other, self)
-    def __rshift__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_right_shift(self, other)
-    def __rrshift__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else bitwise_right_shift(other, self)
+    def __neg__(self) -> "Array": return self._unary_op(negative, np.negative)
+    def __pos__(self) -> "Array": return self._unary_op(positive, np.positive)
+    def __abs__(self) -> "Array": return self._unary_op(abs, np.abs)
+    def __invert__(self) -> "Array": return self._unary_op(bitwise_invert, np.bitwise_invert)
+
+    def __add__(self, other) -> "Array": return self._bin_op(other, add, np.add)
+    def __radd__(self, other) -> "Array": return self._bin_op(other, add, np.add, reverse=True)
+    def __sub__(self, other) -> "Array": return self._bin_op(other, subtract, np.subtract)
+    def __rsub__(self, other) -> "Array": return self._bin_op(other, subtract, np.subtract, reverse=True)
+    def __mul__(self, other) -> "Array": return self._bin_op(other, multiply, np.multiply)
+    def __rmul__(self, other) -> "Array": return self._bin_op(other, multiply, np.multiply, reverse=True)
+    def __truediv__(self, other) -> "Array": return self._bin_op(other, divide, np.divide)
+    def __rtruediv__(self, other) -> "Array": return self._bin_op(other, divide, np.divide, reverse=True)
+    def __floordiv__(self, other) -> "Array": return self._bin_op(other, floor_divide, np.floor_divide)
+    def __rfloordiv__(self, other) -> "Array": return self._bin_op(other, floor_divide, np.floor_divide, reverse=True)
+    def __mod__(self, other) -> "Array": return self._bin_op(other, remainder, np.remainder)
+    def __rmod__(self, other) -> "Array": return self._bin_op(other, remainder, np.remainder, reverse=True)
+    def __pow__(self, other) -> "Array": return self._bin_op(other, pow, np.power)
+    def __rpow__(self, other) -> "Array": return self._bin_op(other, pow, np.power, reverse=True)
+    def __matmul__(self, other) -> "Array": return self._bin_op(other, matmul, np.matmul)
+    def __rmatmul__(self, other) -> "Array": return self._bin_op(other, matmul, np.matmul, reverse=True)
+
+    def __and__(self, other) -> "Array": return self._bin_op(other, bitwise_and, np.bitwise_and)
+    def __rand__(self, other) -> "Array": return self._bin_op(other, bitwise_and, np.bitwise_and, reverse=True)
+    def __or__(self, other) -> "Array": return self._bin_op(other, bitwise_or, np.bitwise_or)
+    def __ror__(self, other) -> "Array": return self._bin_op(other, bitwise_or, np.bitwise_or, reverse=True)
+    def __xor__(self, other) -> "Array": return self._bin_op(other, bitwise_xor, np.bitwise_xor)
+    def __rxor__(self, other) -> "Array": return self._bin_op(other, bitwise_xor, np.bitwise_xor, reverse=True)
+    def __lshift__(self, other) -> "Array": return self._bin_op(other, bitwise_left_shift, np.left_shift)
+    def __rlshift__(self, other) -> "Array": return self._bin_op(other, bitwise_left_shift, np.left_shift, reverse=True)
+    def __rshift__(self, other) -> "Array": return self._bin_op(other, bitwise_right_shift, np.right_shift)
+    def __rrshift__(self, other) -> "Array": return self._bin_op(other, bitwise_right_shift, np.right_shift, reverse=True)
 
     def __eq__(self, other) -> "Array":  # type: ignore[override]
-        return NotImplemented if _is_foreign_ufunc_operand(other) else equal(self, other)
+        return self._bin_op(other, equal, np.equal)
     def __ne__(self, other) -> "Array":  # type: ignore[override]
-        return NotImplemented if _is_foreign_ufunc_operand(other) else not_equal(self, other)
-    def __lt__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else less(self, other)
-    def __le__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else less_equal(self, other)
-    def __gt__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else greater(self, other)
-    def __ge__(self, other) -> "Array":
-        return NotImplemented if _is_foreign_ufunc_operand(other) else greater_equal(self, other)
+        return self._bin_op(other, not_equal, np.not_equal)
+    def __lt__(self, other) -> "Array": return self._bin_op(other, less, np.less)
+    def __le__(self, other) -> "Array": return self._bin_op(other, less_equal, np.less_equal)
+    def __gt__(self, other) -> "Array": return self._bin_op(other, greater, np.greater)
+    def __ge__(self, other) -> "Array": return self._bin_op(other, greater_equal, np.greater_equal)
 
     # --- In-place operators (write back into self or view) ---
-    def _inplace(self, other, op_fn):
+    def _inplace(self, other, op_fn, np_ufunc):
         if _is_foreign_ufunc_operand(other):
             return NotImplemented
         if not self._writeable:
             raise ValueError("assignment destination is read-only")
-        res = op_fn(self, other)
+        try:
+            res = op_fn(self, other)
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                res = np_ufunc(self, other)
+            else:
+                raise
         return _write_into(self, res, casting="same_kind")
 
-    def __iadd__(self, other) -> "Array": return self._inplace(other, add)
-    def __isub__(self, other) -> "Array": return self._inplace(other, subtract)
-    def __imul__(self, other) -> "Array": return self._inplace(other, multiply)
-    def __itruediv__(self, other) -> "Array": return self._inplace(other, divide)
-    def __ifloordiv__(self, other) -> "Array": return self._inplace(other, floor_divide)
-    def __imod__(self, other) -> "Array": return self._inplace(other, remainder)
-    def __ipow__(self, other) -> "Array": return self._inplace(other, pow)
-    def __iand__(self, other) -> "Array": return self._inplace(other, bitwise_and)
-    def __ior__(self, other) -> "Array": return self._inplace(other, bitwise_or)
-    def __ixor__(self, other) -> "Array": return self._inplace(other, bitwise_xor)
-    def __ilshift__(self, other) -> "Array": return self._inplace(other, bitwise_left_shift)
-    def __irshift__(self, other) -> "Array": return self._inplace(other, bitwise_right_shift)
+    def __iadd__(self, other) -> "Array": return self._inplace(other, add, np.add)
+    def __isub__(self, other) -> "Array": return self._inplace(other, subtract, np.subtract)
+    def __imul__(self, other) -> "Array": return self._inplace(other, multiply, np.multiply)
+    def __itruediv__(self, other) -> "Array": return self._inplace(other, divide, np.divide)
+    def __ifloordiv__(self, other) -> "Array": return self._inplace(other, floor_divide, np.floor_divide)
+    def __imod__(self, other) -> "Array": return self._inplace(other, remainder, np.remainder)
+    def __ipow__(self, other) -> "Array": return self._inplace(other, pow, np.power)
+    def __iand__(self, other) -> "Array": return self._inplace(other, bitwise_and, np.bitwise_and)
+    def __ior__(self, other) -> "Array": return self._inplace(other, bitwise_or, np.bitwise_or)
+    def __ixor__(self, other) -> "Array": return self._inplace(other, bitwise_xor, np.bitwise_xor)
+    def __ilshift__(self, other) -> "Array": return self._inplace(other, bitwise_left_shift, np.left_shift)
+    def __irshift__(self, other) -> "Array": return self._inplace(other, bitwise_right_shift, np.right_shift)
 
-    # --- Reductions ---
-    def sum(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> "Array":
-        return sum(self, axis=axis, keepdims=keepdims, dtype=dtype)
+    # --- Reductions & scans ---
+    def _call_with_out(self, fn, np_fn, out, args, kwargs) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        try:
+            res = fn(self, *args, **kwargs)
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                res = _stage_np_call(self.device, np_fn.__name__, np_fn, (self, *args), kwargs, allow_f64_stage=True)
+            else:
+                raise
+        return _maybe_out(res, out)
 
-    def prod(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> "Array":
-        return prod(self, axis=axis, keepdims=keepdims, dtype=dtype)
+    def sum(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(sum, np.sum, out, (), {"axis": axis, "keepdims": keepdims, "dtype": dtype})
 
-    def all(self, axis: AxisArg = None, keepdims: bool = False) -> "Array":
-        return all(self, axis=axis, keepdims=keepdims)
+    def prod(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(prod, np.prod, out, (), {"axis": axis, "keepdims": keepdims, "dtype": dtype})
 
-    def any(self, axis: AxisArg = None, keepdims: bool = False) -> "Array":
-        return any(self, axis=axis, keepdims=keepdims)
+    def all(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(all, np.all, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def mean(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> "Array":
-        return mean(self, axis=axis, keepdims=keepdims, dtype=dtype)
+    def any(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(any, np.any, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def max(self, axis: AxisArg = None, keepdims: bool = False) -> "Array":
-        return max(self, axis=axis, keepdims=keepdims)
+    def mean(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(mean, np.mean, out, (), {"axis": axis, "keepdims": keepdims, "dtype": dtype})
 
-    def min(self, axis: AxisArg = None, keepdims: bool = False) -> "Array":
-        return min(self, axis=axis, keepdims=keepdims)
+    def max(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(max, np.max, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def var(self, axis: AxisArg = None, correction: float = 0.0, keepdims: bool = False) -> "Array":
-        return var(self, axis=axis, correction=correction, keepdims=keepdims)
+    def min(self, axis: AxisArg = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(min, np.min, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def std(self, axis: AxisArg = None, correction: float = 0.0, keepdims: bool = False) -> "Array":
-        return std(self, axis=axis, correction=correction, keepdims=keepdims)
+    def var(
+        self,
+        axis: AxisArg = None,
+        correction: Optional[float] = None,
+        keepdims: bool = False,
+        *,
+        ddof: Optional[float] = None,
+        dtype: Optional[object] = None,
+        out: Optional["Array"] = None,
+    ) -> "Array":
+        if correction is not None and ddof is not None:
+            raise ValueError("Cannot specify both 'correction' and 'ddof'")
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        corr = 0.0 if (correction is None and ddof is None) else (float(ddof) if ddof is not None else float(correction))
+        try:
+            res = var(self, axis=axis, correction=corr, keepdims=keepdims)
+            if dtype is not None:
+                res = _cast(res, dtype)
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                res = _stage_np_call(
+                    self.device, "var", np.var, (self,), {"axis": axis, "ddof": corr, "keepdims": keepdims, "dtype": dtype}, allow_f64_stage=True
+                )
+            else:
+                raise
+        return _maybe_out(res, out)
 
-    def argmax(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
-        return argmax(self, axis=axis, keepdims=keepdims)
+    def std(
+        self,
+        axis: AxisArg = None,
+        correction: Optional[float] = None,
+        keepdims: bool = False,
+        *,
+        ddof: Optional[float] = None,
+        dtype: Optional[object] = None,
+        out: Optional["Array"] = None,
+    ) -> "Array":
+        if correction is not None and ddof is not None:
+            raise ValueError("Cannot specify both 'correction' and 'ddof'")
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        corr = 0.0 if (correction is None and ddof is None) else (float(ddof) if ddof is not None else float(correction))
+        try:
+            res = std(self, axis=axis, correction=corr, keepdims=keepdims)
+            if dtype is not None:
+                res = _cast(res, dtype)
+        except _Float64UnavailableError:
+            if _is_cpu_fallback_enabled():
+                res = _stage_np_call(
+                    self.device, "std", np.std, (self,), {"axis": axis, "ddof": corr, "keepdims": keepdims, "dtype": dtype}, allow_f64_stage=True
+                )
+            else:
+                raise
+        return _maybe_out(res, out)
 
-    def argmin(self, axis: Optional[int] = None, keepdims: bool = False) -> "Array":
-        return argmin(self, axis=axis, keepdims=keepdims)
+    def argmax(self, axis: Optional[int] = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(argmax, np.argmax, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def cumsum(self, axis: Optional[int] = None, dtype: Optional[object] = None) -> "Array":
-        return cumsum(self, axis=axis, dtype=dtype)
+    def argmin(self, axis: Optional[int] = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(argmin, np.argmin, out, (), {"axis": axis, "keepdims": keepdims})
 
-    def cumprod(self, axis: Optional[int] = None, dtype: Optional[object] = None) -> "Array":
-        return cumprod(self, axis=axis, dtype=dtype)
+    def cumsum(self, axis: Optional[int] = None, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(cumsum, np.cumsum, out, (), {"axis": axis, "dtype": dtype})
+
+    def cumprod(self, axis: Optional[int] = None, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
+        return self._call_with_out(cumprod, np.cumprod, out, (), {"axis": axis, "dtype": dtype})
 
     def cummax(self, axis: Optional[int] = None) -> "Array":
         return cummax(self, axis=axis)
@@ -1782,14 +2106,248 @@ class Array:
     def cummin(self, axis: Optional[int] = None) -> "Array":
         return cummin(self, axis=axis)
 
-    def sort(self, axis: Optional[int] = -1, *, descending: bool = False, stable: bool = True) -> "Array":
-        return sort(self, axis=axis, descending=descending, stable=stable)
+    def sort(
+        self,
+        axis: int = -1,
+        kind: Optional[str] = None,
+        order: Any = None,
+        *,
+        descending: bool = False,
+        stable: bool = True,
+    ) -> None:
+        if not self._writeable:
+            raise ValueError("sort array is read-only")
+        if order is not None:
+            raise NotImplementedError("structured dtype field order is not supported")
+        if axis is None:
+            raise TypeError("'NoneType' object cannot be interpreted as an integer")
+        res = sort(self, axis=int(axis), descending=descending, stable=stable)
+        _write_into(self, res, casting="unsafe")
+        return None
 
-    def argsort(self, axis: Optional[int] = -1, *, descending: bool = False, stable: bool = True) -> "Array":
+    def argsort(
+        self,
+        axis: Optional[int] = -1,
+        kind: Optional[str] = None,
+        order: Any = None,
+        *,
+        descending: bool = False,
+        stable: bool = True,
+    ) -> "Array":
+        if order is not None:
+            raise NotImplementedError("structured dtype field order is not supported")
         return argsort(self, axis=axis, descending=descending, stable=stable)
+
+    def partition(self, kth: Any, axis: int = -1, kind: str = "introselect", order: Any = None) -> None:
+        if not self._writeable:
+            raise ValueError("partition array is read-only")
+        if order is not None:
+            raise NotImplementedError("structured dtype field order is not supported")
+        res = _op_partition(self, kth, axis=axis, kind=kind, order=None)
+        _write_into(self, res, casting="unsafe")
+        return None
+
+    def argpartition(self, kth: Any, axis: int = -1, kind: str = "introselect", order: Any = None) -> "Array":
+        if order is not None:
+            raise NotImplementedError("structured dtype field order is not supported")
+        return _op_argpartition(self, kth, axis=axis, kind=kind, order=None)
 
     def searchsorted(self, v: Any, side: str = "left", sorter: Any = None) -> "Array":
         return searchsorted(self, v, side=side, sorter=sorter)
+
+    # --- Additional ndarray methods & properties ---
+    def transpose(self, *axes) -> "Array":
+        if not axes or (len(axes) == 1 and axes[0] is None):
+            ax = None
+        elif len(axes) == 1 and isinstance(axes[0], (tuple, list)):
+            ax = tuple(int(i) for i in axes[0])
+        else:
+            ax = tuple(int(i) for i in axes)
+        return transpose(self, axes=ax)
+
+    def swapaxes(self, axis1: int, axis2: int) -> "Array":
+        return swapaxes(self, axis1, axis2)
+
+    def squeeze(self, axis: AxisArg = None) -> "Array":
+        return squeeze(self, axis=axis)
+
+    def ravel(self, order: str = "C") -> "Array":
+        if order in ("C", "A", "K"):
+            return ravel(self)
+        if order == "F":
+            return transpose(self).reshape((-1,))
+        raise ValueError(f"order must be one of 'C', 'F', 'A', 'K' (got {order!r})")
+
+    def flatten(self, order: str = "C") -> "Array":
+        res = self.ravel(order=order)
+        if res._base is not None or res._storage_buffer is self._storage_buffer or not res._is_exact_flat:
+            return res.copy()
+        return res
+
+    def diagonal(self, offset: int = 0, axis1: int = 0, axis2: int = 1) -> "Array":
+        return diagonal(self, offset=offset, axis1=axis1, axis2=axis2)
+
+    def trace(
+        self,
+        offset: int = 0,
+        axis1: int = 0,
+        axis2: int = 1,
+        dtype: Optional[object] = None,
+        out: Optional["Array"] = None,
+    ) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        return _maybe_out(trace(self, offset=offset, axis1=axis1, axis2=axis2, dtype=dtype), out)
+
+    def clip(self, min=_NO_VALUE, max=_NO_VALUE, out: Optional["Array"] = None, **kwargs) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        lo = kwargs.pop("a_min", _NO_VALUE)
+        hi = kwargs.pop("a_max", _NO_VALUE)
+        if kwargs:
+            bad = next(iter(kwargs))
+            raise TypeError(f"clip() got an unexpected keyword argument {bad!r}")
+        if min is not _NO_VALUE:
+            lo = min
+        if max is not _NO_VALUE:
+            hi = max
+        return _maybe_out(
+            _op_clip(self, None if lo is _NO_VALUE else lo, None if hi is _NO_VALUE else hi),
+            out,
+        )
+
+    def round(self, decimals: int = 0, out: Optional["Array"] = None) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        return _maybe_out(_op_round(self, decimals=decimals), out)
+
+    def take(self, indices: Any, axis: Optional[int] = None, out: Optional["Array"] = None, mode: str = "raise") -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        return _maybe_out(take(self, indices, axis=axis, mode=mode), out)
+
+    def put(self, indices: Any, values: Any, mode: str = "raise") -> None:
+        if not self._writeable:
+            raise ValueError("assignment destination is read-only")
+        _op_put(self, indices, values, mode=mode)
+        return None
+
+    def repeat(self, repeats: Any, axis: Optional[int] = None) -> "Array":
+        return repeat(self, repeats, axis=axis)
+
+    def compress(self, condition: Any, axis: Optional[int] = None, out: Optional["Array"] = None) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        return _maybe_out(_op_compress(condition, self, axis=axis), out)
+
+    def nonzero(self) -> Tuple["Array", ...]:
+        return _op_nonzero(self)
+
+    def dot(self, b: Any, out: Optional["Array"] = None) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        return _maybe_out(dot(self, b), out)
+
+    def conjugate(self) -> "Array":
+        return conj(self)
+
+    def item(self, *args) -> Any:
+        if len(args) == 0:
+            if self.size != 1:
+                raise ValueError("can only convert an array of size 1 to a Python scalar")
+            return self.to_numpy().item()
+        if len(args) == 1 and isinstance(args[0], tuple):
+            args = args[0]
+            if len(args) == 0:
+                if self.size != 1:
+                    raise ValueError("can only convert an array of size 1 to a Python scalar")
+                return self.to_numpy().item()
+        if len(args) == 1:
+            idx = int(args[0])
+            if idx < 0:
+                idx += self.size
+            if idx < 0 or idx >= self.size:
+                raise IndexError(f"index {args[0]} is out of bounds for size {self.size}")
+            if self.ndim == 0:
+                return self.to_numpy().item()
+            multi = tuple(int(i) for i in np.unravel_index(idx, self._shape))
+            return self[multi].to_numpy().item()
+        if len(args) == self.ndim:
+            multi_list = []
+            for ax, raw in enumerate(args):
+                idx = int(raw)
+                dim = self._shape[ax]
+                if idx < 0:
+                    idx += dim
+                if idx < 0 or idx >= dim:
+                    raise IndexError(f"index {raw} is out of bounds for axis {ax} with size {dim}")
+                multi_list.append(idx)
+            return self[tuple(multi_list)].to_numpy().item()
+        raise ValueError("incorrect number of indices for array")
+
+    def tolist(self) -> Any:
+        return self.to_numpy().tolist()
+
+    def fill(self, value: Any) -> None:
+        if not self._writeable:
+            raise ValueError("assignment destination is read-only")
+        if self.size == 0:
+            return None
+        if _is_64bit_dtype(self.dtype) and not self.device.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                self.device._record_staged("fill")
+                _write_into(self, _array_from_numpy_staged(np.full(self._shape, value, dtype=self.dtype), self.dtype, self.device), casting="unsafe")
+                return None
+            _require_float64(self.device, f"{self.dtype} fill")
+        _write_into(self, broadcast_to(full((), value, dtype=self.dtype, device=self.device), self._shape), casting="unsafe")
+        return None
+
+    @property
+    def flat(self) -> "_FlatIter":
+        return _FlatIter(self)
+
+
+class _FlatIter:
+    """1D flat iterator view over a ``pahoe.Array`` matching ``ndarray.flat`` basics."""
+
+    def __init__(self, arr: Array) -> None:
+        self._arr = arr
+
+    @property
+    def base(self) -> Array:
+        return self._arr
+
+    def copy(self) -> Array:
+        return self._arr.flatten()
+
+    def __len__(self) -> int:
+        return self._arr.size
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._arr.to_numpy().ravel())
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, (int, np.integer)) and not isinstance(key, (bool, np.bool_)):
+            return np.asarray(self._arr.item(int(key)), dtype=self._arr.dtype)[()]
+        if isinstance(key, slice) and self._arr._is_c_contiguous:
+            return self._arr.reshape((-1,))[key]
+        return self._arr.flatten()[key]
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        if not self._arr._writeable:
+            raise ValueError("assignment destination is read-only")
+        if (
+            self._arr._is_c_contiguous
+            and isinstance(key, (int, np.integer, slice))
+            and not isinstance(key, (bool, np.bool_))
+        ):
+            flat_v = self._arr.reshape((-1,))
+            flat_v[key] = value
+            return
+        buf_np = self._arr.to_numpy().copy()
+        buf_np.flat[key] = value.to_numpy() if isinstance(value, Array) else value
+        self._arr.device._record_staged("flat.__setitem__")
+        _write_into(self._arr, _array_from_numpy_staged(buf_np, self._arr.dtype, self._arr.device), casting="unsafe")
 
 
 # ---------------------------------------------------------------------------
@@ -1827,7 +2385,11 @@ def asarray(
         if same:
             return obj.copy() if copy is True else obj
         if _is_64bit_dtype(sem):
-            _require_float64(dev, str(sem))
+            if not dev.info().has_float64:
+                if _is_cpu_fallback_enabled():
+                    dev._record_staged("asarray_f64")
+                    return _array_from_numpy_staged(obj.to_numpy(), sem, dev)
+                _require_float64(dev, str(sem))
         arr = obj.to_numpy()
     else:
         if copy is False:
@@ -1844,7 +2406,9 @@ def asarray(
             sem = _infer_dtype(np_arr, preserve_numpy=preserve_numpy)
             arr = np_arr
         dev = device or default_device()
-        if _is_64bit_dtype(sem):
+        if _is_64bit_dtype(sem) and not dev.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                return _array_from_numpy_staged(arr, sem, dev)
             _require_float64(dev, str(sem))
         if np_arr.ndim == 0 and _is_scalar(obj):
             # Materialize Python/NumPy scalar constants with a GPU fill kernel instead of
@@ -1868,7 +2432,13 @@ def copy(x: Array) -> Array:
         return _strided_copy_into_flat(x)
     dev = x.device
     if _is_host_int_dtype(x.dtype) and not _can_gpu_int(dev, x.dtype):
+        dev._record_staged("copy")
         return asarray(x.to_numpy().copy(), dtype=x.dtype, device=dev)
+    if _is_64bit_dtype(x.dtype) and not dev.info().has_float64:
+        if _is_cpu_fallback_enabled():
+            dev._record_staged("copy")
+            return _array_from_numpy_staged(x.to_numpy().copy(), x.dtype, dev)
+        _require_float64(dev, f"{x.dtype} copy")
     n = x.size
     out_buf = _alloc_out(dev, x.shape, x.dtype)
     _copy_buffer_gpu(dev, x._storage_buffer, out_buf, n, x.dtype)
@@ -1881,7 +2451,10 @@ def empty(
     dev = device or default_device()
     shp = _normalize_shape(shape)
     sem = _normalize_dtype(dtype, default=float32)
-    if _is_64bit_dtype(sem):
+    if _is_64bit_dtype(sem) and not dev.info().has_float64:
+        if _is_cpu_fallback_enabled():
+            dev._record_staged("empty")
+            return Array(_alloc_out(dev, shp, sem), shp, dtype=sem)
         _require_float64(dev, str(sem))
     return Array(_alloc_out(dev, shp, sem), shp, dtype=sem)
 
@@ -1911,7 +2484,11 @@ def full(
             return Array(out_buf, shp, dtype=sem)
         return asarray(np.full(shp, fill_value, dtype=sem), dtype=sem, device=dev)
     if sem == float64:
-        _require_float64(dev, str(sem))
+        if not dev.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                dev._record_staged("full")
+                return _array_from_numpy_staged(np.full(shp, fill_value, dtype=sem), sem, dev)
+            _require_float64(dev, str(sem))
         out_buf = _alloc_out(dev, shp, sem)
         if n > 0:
             kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
@@ -1919,7 +2496,11 @@ def full(
             kern.dispatch([out_buf, out_buf], ((n + 255) // 256, 1, 1), push=push)
         return Array(out_buf, shp, dtype=sem)
     if _is_64bit_dtype(sem):
-        _require_float64(dev, str(sem))
+        if not dev.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                dev._record_staged("full")
+                return _array_from_numpy_staged(np.full(shp, fill_value, dtype=sem), sem, dev)
+            _require_float64(dev, str(sem))
         out_buf = _alloc_out(dev, shp, sem)
         if n > 0:
             out_buf.upload(np.full(_pad_buffer_shape(shp), fill_value, dtype=sem))
@@ -1975,7 +2556,11 @@ def eye(
     out_shape = (rows, cols)
     n = rows * cols
     if sem == float64:
-        _require_float64(dev, "float64 eye")
+        if not dev.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                dev._record_staged("eye")
+                return _array_from_numpy_staged(np.eye(rows, cols, k=k, dtype=sem), sem, dev)
+            _require_float64(dev, "float64 eye")
         out_buf = _alloc_out(dev, out_shape, sem)
         if n > 0:
             kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_eye", num_buffers=2, push_bytes=80)
@@ -2031,7 +2616,11 @@ def arange(
             )
         return Array(out_buf, (n,), dtype=float32)
     if sem == float64:
-        _require_float64(dev, "float64 arange")
+        if not dev.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                dev._record_staged("arange")
+                return _array_from_numpy_staged(np.arange(start, stop, step, dtype=sem), sem, dev)
+            _require_float64(dev, "float64 arange")
         out_buf = _alloc_out(dev, (n,), float64)
         if n > 0:
             kern = dev.cached_kernel("array/unary_f64.slang", entry="unary_f64", num_buffers=2, push_bytes=32)
@@ -2065,7 +2654,11 @@ def linspace(
         raise NotImplementedError("linspace currently supports float32 and float64 only")
     dev = device or default_device()
     if sem == float64:
-        _require_float64(dev, "float64 linspace")
+        if not dev.info().has_float64:
+            if _is_cpu_fallback_enabled():
+                dev._record_staged("linspace")
+                return _array_from_numpy_staged(np.linspace(start, stop, num, endpoint=endpoint, dtype=sem), sem, dev)
+            _require_float64(dev, "float64 linspace")
     if num <= 1:
         return full((builtins.max(0, int(num)),), start, dtype=sem, device=dev)
     denom = float(num - 1) if endpoint else float(num)
@@ -2281,6 +2874,7 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
     """Roll array elements along one or more axes on GPU."""
     x = _as_contig(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("roll")
         return _array_from_numpy(np.roll(x.to_numpy(), shift, axis=axis), x.dtype, x.device)
     if axis is None:
         sh = int(shift[0]) if isinstance(shift, (tuple, list)) else int(shift)
@@ -2327,6 +2921,7 @@ def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
     """Repeat ``x`` according to ``reps`` along each axis on GPU (up to 4D)."""
     x = _as_contig(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("tile")
         return _array_from_numpy(np.tile(x.to_numpy(), reps), x.dtype, x.device)
     reps_t = (int(reps),) if isinstance(reps, (int, np.integer)) else tuple(int(r) for r in reps)
     if builtins.any(r < 0 for r in reps_t):
@@ -2378,6 +2973,7 @@ def repeat(x: Array, repeats: Union[int, Array], /, *, axis: Optional[int] = Non
             rep_np = np.asarray(rep)
             if rep_np.dtype == np.bool_ or not np.issubdtype(rep_np.dtype, np.integer):
                 raise TypeError(f"repeats must have an integer dtype, got {rep_np.dtype}")
+        dev._record_staged("repeat")
         return _array_from_numpy(np.repeat(x.to_numpy(), rep, axis=axis), x.dtype, dev)
     if not isinstance(repeats, (int, np.integer)) or isinstance(repeats, (bool, np.bool_)):
         if isinstance(repeats, Array):
@@ -2409,6 +3005,7 @@ def repeat(x: Array, repeats: Union[int, Array], /, *, axis: Optional[int] = Non
             # Complex128 gather is not wired to the index kernel yet; repeats is already
             # host-synchronized for its data-dependent shape, so stage this dtype on host.
             _require_float64(dev, "complex128 repeat")
+            dev._record_staged("repeat")
             out_np = np.repeat(x_work.to_numpy(), rep_np, axis=target_axis)
             return asarray(out_np, dtype=complex128, device=dev)
         idx = asarray(idx_np, dtype=int32, device=dev)
@@ -2455,6 +3052,7 @@ def _tri(x: Array, k: int, mode: int) -> Array:
     if x.ndim < 2:
         raise ValueError(f"{'tril' if mode == 0 else 'triu'} requires >= 2D array (got {x.ndim}D)")
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("tri")
         res = np.triu(x.to_numpy(), k=k) if mode == 1 else np.tril(x.to_numpy(), k=k)
         return _array_from_numpy(res, x.dtype, x.device)
     M, N = x.shape[-2], x.shape[-1]
@@ -2520,6 +3118,7 @@ def diagonal(x: Array, offset: int = 0, axis1: int = -2, axis2: int = -1) -> Arr
 def diag(v: Array, k: int = 0) -> Array:
     v = _as_gpu(v)
     if _is_host_int_dtype(v.dtype):
+        v.device._record_staged("diag")
         return _array_from_numpy(np.diag(v.to_numpy(), k=k), v.dtype, v.device)
     if v.ndim == 2:
         return diagonal(v, offset=k, axis1=0, axis2=1)
@@ -2639,6 +3238,7 @@ def matmul(a: Array, b: Array) -> Array:
         if result_dtype in _ALL_INT_DTYPES or result_dtype == bool_:
             if a.ndim == 0 or b.ndim == 0:
                 raise ValueError("matmul does not support 0D scalar inputs")
+            dev._record_staged("matmul")
             res = np.matmul(
                 np.asarray(a.to_numpy(), dtype=result_dtype),
                 np.asarray(b.to_numpy(), dtype=result_dtype),
@@ -2974,6 +3574,7 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
                 lambda a, ax, kd: _int_reduce_step(a, "sum", ax, kd, out_dt),
                 empty_dtype=out_dt,
             )
+        x.device._record_staged("sum")
         res = np.sum(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=out_dt)
         return _array_from_numpy(res, out_dt, x.device)
     if x.dtype == complex64:
@@ -2992,6 +3593,7 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
         return _apply_multi_axis(x, axis, keepdims, c_step, empty_dtype=complex64)
     if x.dtype == complex128:
         _require_float64(x.device, "complex128 sum")
+        x.device._record_staged("sum")
         res_np = np.sum(x.to_numpy(), axis=axis, keepdims=keepdims)
         return asarray(np.asarray(res_np, dtype=np.complex128), dtype=complex128, device=x.device)
     if x.dtype == float64:
@@ -3023,11 +3625,13 @@ def prod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
                 lambda a, ax, kd: _int_reduce_step(a, "prod", ax, kd, out_dt),
                 empty_dtype=out_dt,
             )
+        x.device._record_staged("prod")
         res = np.prod(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=out_dt)
         return _array_from_numpy(res, out_dt, x.device)
     if x.dtype in (complex64, complex128):
         if x.dtype == complex128:
             _require_float64(x.device, "complex128 prod")
+        x.device._record_staged("prod")
         res = np.prod(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=x.dtype)
         return _array_from_numpy(np.asarray(res, dtype=x.dtype), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
@@ -3050,6 +3654,7 @@ def all(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
                 lambda a, ax, kd: _int_reduce_step(a, "all", ax, kd, bool_),
                 empty_dtype=bool_,
             )
+        x.device._record_staged("all")
         res = np.all(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, bool_, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
@@ -3072,6 +3677,7 @@ def any(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
                 lambda a, ax, kd: _int_reduce_step(a, "any", ax, kd, bool_),
                 empty_dtype=bool_,
             )
+        x.device._record_staged("any")
         res = np.any(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, bool_, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
@@ -3130,6 +3736,7 @@ def max(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
                 lambda a, ax, kd: _int_reduce_step(a, "max", ax, kd, x.dtype),
                 empty_dtype=x.dtype,
             )
+        x.device._record_staged("max")
         return _array_from_numpy(np.max(x.to_numpy(), axis=axis, keepdims=keepdims), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
@@ -3151,6 +3758,7 @@ def min(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
                 lambda a, ax, kd: _int_reduce_step(a, "min", ax, kd, x.dtype),
                 empty_dtype=x.dtype,
             )
+        x.device._record_staged("min")
         return _array_from_numpy(np.min(x.to_numpy(), axis=axis, keepdims=keepdims), x.dtype, x.device)
     def step(a: Array, ax: Optional[int], kd: bool) -> Array:
         if a.dtype == float32:
@@ -3164,6 +3772,7 @@ def min(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 def argmax(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("argmax")
         res = np.argmax(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, int32, x.device)
     if x.dtype == float64:
@@ -3174,6 +3783,7 @@ def argmax(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Arra
 def argmin(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("argmin")
         res = np.argmin(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, int32, x.device)
     if x.dtype == float64:
@@ -3184,6 +3794,7 @@ def argmin(x: Array, axis: Optional[int] = None, keepdims: bool = False) -> Arra
 def count_nonzero(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype):
+        x.device._record_staged("count_nonzero")
         res = np.count_nonzero(x.to_numpy(), axis=axis, keepdims=keepdims)
         return _array_from_numpy(res, int32, x.device)
     return sum(x != 0, axis=axis, keepdims=keepdims)
@@ -3590,6 +4201,7 @@ def _host_cumulative_np(
     else:
         out_dt = requested_dtype if requested_dtype is not None else x.dtype
         init_val = None
+    x.device._record_staged(f"cumulative_{op}")
     arr = np.asarray(x.to_numpy(), dtype=out_dt)
     if axis is None:
         flat = arr.reshape((-1,))
@@ -3742,6 +4354,7 @@ def diff(
             kwargs["prepend"] = prepend.to_numpy() if isinstance(prepend, Array) else prepend
         if append is not _NO_VALUE:
             kwargs["append"] = append.to_numpy() if isinstance(append, Array) else append
+        x.device._record_staged("diff")
         res = np.diff(x.to_numpy(), n=n, axis=axis, **kwargs)
         return _array_from_numpy(res, x.dtype, x.device)
     if x.dtype not in (float32, float64, int32, complex64, complex128):

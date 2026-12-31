@@ -45,6 +45,7 @@ class AdvisedReport:
     downloads: int = 0
     download_bytes: int = 0
     syncs: int = 0
+    staged_ops: int = 0
     allocs: int = 0
     allocated_delta_bytes: int = 0
     reserved_delta_bytes: int = 0
@@ -62,6 +63,7 @@ class AdvisedReport:
             "downloads": self.downloads,
             "download_bytes": self.download_bytes,
             "syncs": self.syncs,
+            "staged_ops": self.staged_ops,
             "allocs": self.allocs,
             "allocated_delta_bytes": self.allocated_delta_bytes,
             "reserved_delta_bytes": self.reserved_delta_bytes,
@@ -76,6 +78,7 @@ class AdvisedReport:
             f"{self.uploads} upload(s) {format_bytes(self.upload_bytes)}, "
             f"{self.downloads} download(s) {format_bytes(self.download_bytes)}, "
             f"{self.syncs} explicit sync(s)"
+            + (f", {self.staged_ops} staged op(s)" if self.staged_ops > 0 else "")
         ]
         if self.allocs or self.allocated_delta_bytes or self.reserved_delta_bytes or self.pool_delta_bytes:
             lines.append(
@@ -96,6 +99,8 @@ class AdvisedReport:
             ("downloads", f"{self.downloads:,} ({format_bytes(self.download_bytes)})"),
             ("syncs", f"{self.syncs:,}"),
         ]
+        if self.staged_ops > 0:
+            exec_rows.append(("staged_ops", f"{self.staged_ops:,}"))
         sections: list[tuple[Optional[str], list[tuple[str, str]]]] = [("Timing & Traffic", exec_rows)]
         if self.allocs or self.allocated_delta_bytes or self.reserved_delta_bytes or self.pool_delta_bytes:
             mem_rows = [
@@ -224,7 +229,7 @@ def advised(
                         pass
         report.elapsed_ms = (time.perf_counter() - t0) * 1e3
 
-        uploads = upload_bytes = downloads = download_bytes = syncs = 0
+        uploads = upload_bytes = downloads = download_bytes = syncs = staged_ops = 0
         dispatches = allocs = 0
         alloc_delta = reserved_delta = pool_delta = peak_sum = 0
         for dev in targets:
@@ -239,6 +244,7 @@ def advised(
             downloads += max(0, st_after.downloads - st_before.downloads)
             download_bytes += max(0, st_after.download_bytes - st_before.download_bytes)
             syncs += max(0, st_after.syncs - st_before.syncs)
+            staged_ops += max(0, st_after.staged_ops - st_before.staged_ops)
             dispatches += max(0, st_after.dispatches - st_before.dispatches)
             allocs += max(0, int(mem_after["total_allocs"]) - int(mem_before["total_allocs"]))
             alloc_delta += int(mem_after["allocated_bytes"]) - int(mem_before["allocated_bytes"])
@@ -253,6 +259,7 @@ def advised(
         report.downloads = downloads
         report.download_bytes = download_bytes
         report.syncs = syncs
+        report.staged_ops = staged_ops
         report.allocs = allocs
         report.allocated_delta_bytes = alloc_delta
         report.reserved_delta_bytes = reserved_delta
@@ -281,6 +288,8 @@ def advised(
             hints.append(
                 f"{allocs} new buffer allocation(s); warm up once or reuse arrays to avoid allocation churn."
             )
+        if staged_ops:
+            hints.append(f"{staged_ops} host-staged op(s) ran via NumPy fallback.")
         if dispatches == 0 and uploads == 0 and downloads == 0 and syncs == 0:
             if report.elapsed_ms >= 0.1:
                 hints.append("no GPU work or host transfers were detected in this block.")

@@ -229,14 +229,18 @@ class DeviceStats:
     downloads: int = 0
     download_bytes: int = 0
     syncs: int = 0
+    staged_ops: int = 0
 
     def __str__(self) -> str:
-        return (
+        s = (
             f"dispatches={self.dispatches} | "
             f"uploads={self.uploads} ({fmt_bytes(self.upload_bytes)}) | "
             f"downloads={self.downloads} ({fmt_bytes(self.download_bytes)}) | "
             f"syncs={self.syncs}"
         )
+        if self.staged_ops > 0:
+            s += f" | staged_ops={self.staged_ops}"
+        return s
 
     def summary(self, *, color: Optional[bool] = None) -> str:
         """Return a formatted Unicode box of dispatch and transfer counters."""
@@ -245,6 +249,7 @@ class DeviceStats:
             ("uploads", f"{self.uploads:,} ({fmt_bytes(self.upload_bytes)})"),
             ("downloads", f"{self.downloads:,} ({fmt_bytes(self.download_bytes)})"),
             ("syncs", f"{self.syncs:,}"),
+            ("staged_ops", f"{self.staged_ops:,}"),
         ]
         return render_box("DeviceStats", [(None, rows)], color=color)
 
@@ -1325,6 +1330,7 @@ class Device:
             "downloads": 0,
             "download_bytes": 0,
             "syncs": 0,
+            "staged_ops": 0,
         }
         _LIVE_DEVICES.add(self)
 
@@ -1336,6 +1342,12 @@ class Device:
             self._stats["download_bytes"] += int(nbytes)
         if detail and _trace_enabled():
             print(f"[pahoe-trace] {detail}", file=sys.stderr)
+
+    def _record_staged(self, op: str = "") -> None:
+        with self._lock:
+            self._stats["staged_ops"] += 1
+        if _trace_enabled():
+            print(f"[pahoe-trace] staged op={op}", file=sys.stderr)
 
     def stats(self) -> DeviceStats:
         """Return a snapshot of dispatch and host<->device transfer counters."""

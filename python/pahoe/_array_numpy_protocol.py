@@ -12,12 +12,17 @@ from ._array_core import (
     _ARRAY_FUNCTIONS,
     _NO_VALUE,
     Array,
+    _array_from_numpy_staged,
     _as_gpu,
     _cast,
     _implements,
     _is_complex_dtype,
+    _is_cpu_fallback_enabled,
     _maybe_out,
     _normalize_dtype,
+    _stage_np_call,
+    _unwrap_arrays,
+    _write_into,
     all,
     any,
     argmax,
@@ -382,7 +387,7 @@ def _np_broadcast_to(array, shape, subok=False):
 
 @_implements(np.broadcast_arrays)
 def _np_broadcast_arrays(*args, subok=False):
-    return list(broadcast_arrays(*args))
+    return tuple(broadcast_arrays(*args))
 
 
 @_implements(getattr(np, "broadcast_shapes", None))
@@ -588,7 +593,7 @@ def _np_trace(a, offset=0, axis1=0, axis2=1, dtype=None, out=None):
 def _np_meshgrid(*xi, copy=True, sparse=False, indexing="xy"):
     if sparse:
         return NotImplemented
-    return list(meshgrid(*xi, indexing=indexing))
+    return tuple(meshgrid(*xi, indexing=indexing))
 
 
 @_implements(np.copy)
@@ -2008,3 +2013,188 @@ def _np_einsum(*operands, out=None, casting="safe", optimize=False, **kwargs):
 
     res = _einsum_reduce_single(cur_arr, cur_labels, out_labels)
     return _maybe_out(res, out, casting=casting)
+
+
+# ---------------------------------------------------------------------------
+# Additional numeric NEP-18 handlers (shape/index zero-download & staged ops)
+# ---------------------------------------------------------------------------
+
+def _first_device(*objs: Any) -> Any:
+    for obj in objs:
+        if isinstance(obj, Array):
+            return obj.device
+        if isinstance(obj, (tuple, list)):
+            found = _first_device(*obj)
+            if found is not None:
+                return found
+        elif isinstance(obj, dict):
+            found = _first_device(*obj.values())
+            if found is not None:
+                return found
+    return None
+
+
+def _dummy_shape_array(a: Array) -> np.ndarray:
+    """Zero-byte broadcast dummy ndarray matching ``a.shape`` and ``a.dtype`` (zero host download)."""
+    return np.broadcast_to(np.empty((), dtype=a.dtype), a.shape)
+
+
+@_implements(np.einsum_path)
+def _np_einsum_path(*operands, optimize="greedy", einsum_call=False):
+    if not operands or not isinstance(operands[0], str):
+        return NotImplemented
+    conv = [_dummy_shape_array(op) if isinstance(op, Array) else op for op in operands[1:]]
+    return np.einsum_path(operands[0], *conv, optimize=optimize, einsum_call=einsum_call)
+
+
+@_implements(np.min_scalar_type)
+def _np_min_scalar_type(a):
+    if not isinstance(a, Array):
+        return NotImplemented
+    if a.ndim == 0:
+        return np.min_scalar_type(a.to_numpy().reshape(()))
+    return a.dtype
+
+
+@_implements(np.diag_indices_from)
+def _np_diag_indices_from(arr):
+    if not isinstance(arr, Array):
+        return NotImplemented
+    idx_tuple = np.diag_indices_from(_dummy_shape_array(arr))
+    return tuple(asarray(i, dtype=i.dtype, device=arr.device) for i in idx_tuple)
+
+
+@_implements(np.tril_indices_from)
+def _np_tril_indices_from(arr, k=0):
+    if not isinstance(arr, Array):
+        return NotImplemented
+    idx_tuple = np.tril_indices_from(_dummy_shape_array(arr), k=k)
+    return tuple(asarray(i, dtype=i.dtype, device=arr.device) for i in idx_tuple)
+
+
+@_implements(np.triu_indices_from)
+def _np_triu_indices_from(arr, k=0):
+    if not isinstance(arr, Array):
+        return NotImplemented
+    idx_tuple = np.triu_indices_from(_dummy_shape_array(arr), k=k)
+    return tuple(asarray(i, dtype=i.dtype, device=arr.device) for i in idx_tuple)
+
+
+@_implements(np.ix_)
+def _np_ix(*args):
+    dev = _first_device(*args)
+    if dev is None:
+        return NotImplemented
+    ndim = len(args)
+    out = []
+    for k, arg in enumerate(args):
+        a = arg if isinstance(arg, Array) else asarray(np.asarray(arg), device=dev)
+        if a.ndim != 1:
+            raise ValueError("Cross index must be 1 dimensional")
+        if a.dtype == bool_:
+            (a,) = nonzero(a)
+        elif not np.issubdtype(a.dtype, np.integer):
+            raise TypeError(f"ix_ indices must be integer or bool (got {a.dtype})")
+        sh = [1] * ndim
+        sh[k] = a.shape[0]
+        out.append(a.reshape(tuple(sh)))
+    return tuple(out)
+
+
+@_implements(np.place)
+def _np_place(arr, mask, vals):
+    if not isinstance(arr, Array):
+        return NotImplemented
+    if not arr._writeable:
+        raise ValueError("assignment destination is read-only")
+    arr_np = arr.to_numpy().copy()
+    mask_np = _unwrap_arrays(mask)
+    vals_np = _unwrap_arrays(vals)
+    arr.device._record_staged("place")
+    np.place(arr_np, mask_np, vals_np)
+    _write_into(arr, _array_from_numpy_staged(arr_np, arr.dtype, arr.device), casting="unsafe")
+    return None
+
+
+@_implements(np.putmask)
+def _np_putmask(a, mask, values):
+    if not isinstance(a, Array):
+        return NotImplemented
+    if not a._writeable:
+        raise ValueError("assignment destination is read-only")
+    a_np = a.to_numpy().copy()
+    mask_np = _unwrap_arrays(mask)
+    vals_np = _unwrap_arrays(values)
+    a.device._record_staged("putmask")
+    np.putmask(a_np, mask_np, vals_np)
+    _write_into(a, _array_from_numpy_staged(a_np, a.dtype, a.device), casting="unsafe")
+    return None
+
+
+@_implements(np.choose)
+def _np_choose(a, choices, out=None, mode="raise"):
+    if out is not None and not isinstance(out, Array):
+        return NotImplemented
+    dev = _first_device(a, choices, out)
+    if dev is None:
+        return NotImplemented
+    res = _stage_np_call(dev, "choose", np.choose, (a, choices), {"mode": mode}, allow_f64_stage=_is_cpu_fallback_enabled())
+    return _maybe_out(res, out)
+
+
+def _make_staged_handler(np_func: Callable[..., Any], op_name: str):
+    def handler(*args, **kwargs):
+        dev = _first_device(args, kwargs)
+        if dev is None:
+            return NotImplemented
+        return _stage_np_call(
+            dev, op_name, np_func, args, kwargs, allow_f64_stage=_is_cpu_fallback_enabled()
+        )
+    return handler
+
+
+def _make_staged_space_handler(np_func: Callable[..., Any], op_name: str):
+    def handler(*args, **kwargs):
+        dev = _first_device(args, kwargs)
+        if dev is None:
+            return NotImplemented
+        req_dev = kwargs.get("device")
+        if req_dev is not None and req_dev is not dev:
+            return NotImplemented
+        return _stage_np_call(
+            dev, op_name, np_func, args, kwargs, allow_f64_stage=_is_cpu_fallback_enabled()
+        )
+    return handler
+
+
+for _fn_obj, _fn_name in (
+    (np.block, "block"),
+    (np.convolve, "convolve"),
+    (np.correlate, "correlate"),
+    (np.delete, "delete"),
+    (np.insert, "insert"),
+    (np.interp, "interp"),
+    (np.unwrap, "unwrap"),
+    (np.lexsort, "lexsort"),
+    (np.sort_complex, "sort_complex"),
+    (np.resize, "resize"),
+    (np.trim_zeros, "trim_zeros"),
+    (np.vander, "vander"),
+    (np.unravel_index, "unravel_index"),
+    (np.ravel_multi_index, "ravel_multi_index"),
+    (np.histogram_bin_edges, "histogram_bin_edges"),
+    (np.histogram2d, "histogram2d"),
+    (np.histogramdd, "histogramdd"),
+    (np.packbits, "packbits"),
+    (np.unpackbits, "unpackbits"),
+    (np.i0, "i0"),
+    (np.piecewise, "piecewise"),
+):
+    _implements(_fn_obj)(_make_staged_handler(_fn_obj, _fn_name))
+
+for _sp_obj, _sp_name in (
+    (np.linspace, "linspace"),
+    (np.logspace, "logspace"),
+    (np.geomspace, "geomspace"),
+):
+    _implements(_sp_obj)(_make_staged_space_handler(_sp_obj, _sp_name))
