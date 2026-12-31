@@ -5,7 +5,7 @@ autodiff-style forward/backward passes, checkpoint I/O, and GGUF/Safetensors for
 loading. For production Llama training or inference, use PyTorch/Transformers,
 llama.cpp, or ExecuTorch instead; pahoehoe stays a zero-dependency compute bridge.
 Every forward pass, backward pass, and AdamW update runs on Vulkan via Slang
-(`shaders/nn/mini_llama.slang` + `pahoe.Array` tiled GEMM). Zero CUDA, zero PyTorch.
+(`shaders/nn/mini_llama.slang` + `pahoe.Array` tiled GEMM). Vulkan + Slang only; no PyTorch required.
 """
 
 from __future__ import annotations

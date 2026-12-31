@@ -548,7 +548,7 @@ def _build_panels() -> list[Image.Image]:
         fill=TEXT,
         spacing=10,
     )
-    chips = [("numpy only", GREEN), ("zero CUDA", CYAN), ("Slang kernels", PINK)]
+    chips = [("numpy only", GREEN), ("Linux · Vulkan", CYAN), ("Slang kernels", PINK)]
     cy = 482
     cx = TEXT_X
     chip_font = _font(FONT_MONO_BOLD, 17)
@@ -623,7 +623,7 @@ def _build_panels() -> list[Image.Image]:
     d.text((TEXT_X + 18, 434), "pip install pahoehoe", font=_font(FONT_MONO_BOLD, 22), fill=GREEN)
     d.text((TEXT_X + 18, 472), "github.com/billyblackburn/pahoehoe", font=_font(FONT_MONO, 17), fill=MUTED)
     d.text((TEXT_X, 552), "4,096 stars · real-time GPU compute", font=_font(FONT_REG, 20), fill=MUTED)
-    d.text((TEXT_X, 590), "Zero CUDA. Zero LLVM. Zero rewrite.", font=_font(FONT_BOLD, 22), fill=TEXT)
+    d.text((TEXT_X, 590), "Stock Vulkan. Bundled Slang. No rewrite.", font=_font(FONT_BOLD, 22), fill=TEXT)
     panels.append(im)
     return panels
 

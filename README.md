@@ -96,10 +96,10 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 **pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
 
-- **Linux + Vulkan, RADV primary.** Linux Mesa ships both **RADV** (AMD, primary reference target on SteamOS/Steam Deck and Linux desktops) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA drivers and CPU Lavapipe. Slang is bundled in-process, so no vendor compute toolkit or C/shader toolchain install is required.
-- **Python as thin orchestrator, `numpy` as the contract and the only dependency.** Hot loops compile to Slang/SPIR-V; Python handles arrays, orchestration, glue, and existing libraries. `numpy` is both the universal array/semantics contract on this stack (NEP-13/18, Array API) and the only dependency the core wheel requires; everything else is opt-in/lazy or reached through a standard protocol — no CUDA, ROCm, PyTorch, or JAX runtime.
-- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 let existing array code and libraries target `pahoe.Array`; DLPack moves tensors to/from framework and GPU memory; Arrow C Data meets columnar engines at zero-copy boundaries; Linux DMA-BUF/DRM sync (`pahoe.Image`) meets FFmpeg, GStreamer, OBS, Wayland, and EGL. Without conformance it would be another GPU array silo; conformance tests make the claim falsifiable.
-- **Familiar syntax, explicit ownership, honest fallbacks.** Supported `np.*` / Array API calls dispatch to Slang kernels; one `pahoe.Device` per array; niche dtype/rank paths (`int64`, `complex128`, >4D) stage via NumPy and show up in `device.stats()`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 instead of silently copying to CPU; `pahoe.show(kern)` reflects the actual ABI and SHA-256 SPIR-V cache.
+- **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD, primary target on SteamOS/Steam Deck) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
+- **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
+- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares GPU tensors; Arrow C Data & Stream meet columnar engines zero-copy; Linux DMA-BUF/DRM sync (`pahoe.Image`) meets FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
+- **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; niche dtype/rank paths (`int64`, `complex128`, >4D) stage via NumPy and count in `device.stats()`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 instead of silently copying to CPU.
 
 ### How it differs
 
@@ -131,10 +131,10 @@ One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbin
 
 | Standard | Entry point & status |
 | --- | --- |
-| [**Array API 2025.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1496 pass / 0 fail / 5 skip` · SciPy 2.0rc1 verified |
-| [**DLPack**](docs/standards/dlpack.md) | `pahoe.dlpack` — CPU default `(1, 0)` + zero-copy `kDLVulkan` (`vkinterop` v0.3.0) |
-| [**Arrow C Data**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — Arrow capsules, Kleene nulls (`tests/conformance/arrow/`) |
-| [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — GPU hot paths (`tests/conformance/numpy_protocol/`) |
+| [**Array API 2025.12**](docs/standards/array-api.md) | `pahoe.array_api` — `1496 pass / 0 fail / 5 skip` · SciPy 2.0 & scikit-learn verified |
+| [**DLPack**](docs/standards/dlpack.md) | `pahoe.dlpack` — CPU `(1, 0)` + zero-copy `kDLVulkan` (`v1.0`/`v0.8`, 12-dtype manifest, read-only & `stream=` enforced) |
+| [**Arrow C Data & Stream**](docs/standards/arrow-c-data.md) | `pahoe.arrow` — zero-PyArrow `Column` & `Table` (`__arrow_c_stream__`), format-code manifest, Kleene nulls |
+| [**NumPy NEP-13/18**](docs/standards/numpy-protocol.md) | `__array_ufunc__` / `__array_function__` — `105/105` numeric ufuncs · `200` handlers · strict dtypes · `np.__all__` manifest |
 
 - **Core 2D primitive:** [`pahoe.Image`](docs/design/pahoe-image.md) — `DMA_BUF`/`OPAQUE_FD` 2D & NV12 images, Slang image/sampler kernels, GPU color/resize conversions, and [FFmpeg · GStreamer · Wayland · EGL](examples/integrations/media/m3_video_display.md).
 - **Optional lazy plugins:** [NetworkX](examples/integrations/plugins/networkx_backend_example.py) (`backend="pahoe"`), [Zarr v3 codecs](examples/integrations/plugins/zarr_example.py), and [Awkward Array 2.x](examples/integrations/plugins/awkward_example.py).
@@ -179,7 +179,10 @@ pahoe.show(kern)
 
 *(Inline raw-string shaders still work; a separate `.slang` file avoids Python string-blob highlighting and keeps shader tooling/LSP happy.)*
 
-`pahoe.elementwise(...)` is a shorthand over the same API — see [`shaders/README.md`](shaders/README.md) for `module=`, `buffers=`, and raw `push=<bytes>`:
+<details>
+<summary>Shorthand: <code>pahoe.elementwise(...)</code> + generated Slang</summary>
+
+See [`shaders/README.md`](shaders/README.md) for `module=`, `buffers=`, and raw `push=<bytes>`:
 
 ```python
 import pahoe
@@ -194,9 +197,6 @@ with pahoe.use_device(0):
     pahoe.show(kern)
     kern(x=x, y=y, out=out, a=1.75)
 ```
-
-<details>
-<summary>Generated pure Slang (<code>print(kern.slang_source)</code>)</summary>
 
 ```slang
 [[vk::binding(0, 0)]] StructuredBuffer<float> x;
@@ -223,23 +223,6 @@ void saxpy_sin(uint3 tid : SV_DispatchThreadID) {
 
 </details>
 
-```text
-╭─ Kernel · saxpy_sin ─────────────────────────────╮
-├─ Execution ──────────────────────────────────────┤
-│ threadgroup : (64, 1, 1)                         │
-│ device      : AMD Custom GPU 0405 (RADV VANGOGH) │
-│ spirv       : 1572 B in 15.0 ms                  │
-├─ Buffers ────────────────────────────────────────┤
-│ [0] ro      : x                                  │
-│ [1] ro      : y                                  │
-│ [2] rw      : out                                │
-├─ Push constants ─────────────────────────────────┤
-│ n           : uint32 (auto)                      │
-│ a           : float32                            │
-│ total       : 8 B                                │
-╰──────────────────────────────────────────────────╯
-```
-
 ## Drop into SciPy
 
 SciPy keeps ownership of the optimizer; `pahoehoe` evaluates objectives and gradients on Vulkan.
@@ -260,7 +243,7 @@ res = minimize(pahoe.scipy_objective(quadratic, shape=x0.shape), x0, method="L-B
 np.testing.assert_allclose(res.x, target.to_numpy(), atol=1e-4)
 ```
 
-Or fuse that exact quadratic objective and its reverse-mode gradient in one pure Slang kernel with `[Differentiable]` and `bwd_diff()` (`pahoe.show(k_quad)`):
+Or fuse that exact quadratic objective and its reverse-mode gradient in one pure Slang kernel with `[Differentiable]` and `bwd_diff()`:
 
 ```slang
 [[vk::binding(0, 0)]] StructuredBuffer<float> x;
@@ -285,23 +268,6 @@ void quadratic_bwd(uint3 tid : SV_DispatchThreadID) {
     bwd_diff(quad_term)(dx, target[i], 1.0f);
     grad[i] = dx.d;
 }
-```
-
-```text
-╭─ Kernel · quadratic_bwd ─────────────────────────╮
-├─ Execution ──────────────────────────────────────┤
-│ threadgroup : (64, 1, 1)                         │
-│ device      : AMD Custom GPU 0405 (RADV VANGOGH) │
-│ spirv       : 2716 B in 18.1 ms                  │
-├─ Buffers ────────────────────────────────────────┤
-│ [0] ro      : x                                  │
-│ [1] ro      : target                             │
-│ [2] rw      : loss                               │
-│ [3] rw      : grad                               │
-├─ Push constants ─────────────────────────────────┤
-│ n           : uint32 (auto)                      │
-│ total       : 4 B                                │
-╰──────────────────────────────────────────────────╯
 ```
 
 See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy drop-in and [`examples/scipy_quickstart.py`](examples/scipy_quickstart.py) for reverse-mode Slang `bwd_diff()` optimization.

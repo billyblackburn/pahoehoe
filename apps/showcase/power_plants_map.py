@@ -286,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         legend = _legend_html(engine["color_mode"])
         description = (
             f"<p>All <b>{n_plants:,} WRI power plants</b> rendered live as additive GPU glow splats on "
-            f"<code>{info.name}</code> — zero CUDA, zero plotting library.</p>"
+            f"<code>{info.name}</code> — standard Linux Vulkan, no plotting library.</p>"
             f"<p>Year <code>{int(engine['year'])}</code> · color <code>{args.color_mode}</code> · "
             f"region <code>{args.region}</code> · min <code>{engine['min_mw']:.0f} MW</code> · "
             f"play <code>{engine['playing']}</code></p>{legend}"

@@ -7,15 +7,17 @@ Vulkan/Slang runtime and one `pahoe.Array`.
   [`array-api-tests`](https://github.com/data-apis/array-api-tests) runner
   [`scripts/run_array_api_tests.sh`](../../scripts/run_array_api_tests.sh). Docs:
   [`docs/standards/array-api.md`](../../docs/standards/array-api.md).
-- **DLPack** — [`dlpack/`](dlpack/) protocol tests (CPU-staged default + native `kDLVulkan`).
-  Docs: [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
-- **Arrow C Data** — [`arrow/`](arrow/) capsule/Kleene/lifetime tests. Wider integration
-  suites live in [`tests/test_arrow.py`](../test_arrow.py),
-  [`tests/test_arrow_table.py`](../test_arrow_table.py), and
-  [`tests/test_interop.py`](../test_interop.py). Docs:
+- **DLPack** — [`dlpack/`](dlpack/) protocol tests (CPU-staged default + native `kDLVulkan`,
+  12-dtype manifest, `stream=` & read-only flag enforcement). Docs:
+  [`docs/standards/dlpack.md`](../../docs/standards/dlpack.md).
+- **Arrow C Data & Stream** — [`arrow/`](arrow/) capsule, Kleene, lifetime, format-code manifest,
+  and `Table.__arrow_c_stream__` tests. Wider integration suites live in
+  [`tests/test_arrow.py`](../test_arrow.py), [`tests/test_arrow_table.py`](../test_arrow_table.py),
+  and [`tests/test_interop.py`](../test_interop.py). Docs:
   [`docs/standards/arrow-c-data.md`](../../docs/standards/arrow-c-data.md).
-- **NumPy protocols (NEP-13/18)** — [`numpy_protocol/`](numpy_protocol/) ufunc/function
-  dispatch and residency tests. Broader parity coverage lives in [`tests/test_array.py`](../test_array.py),
+- **NumPy protocols (NEP-13/18)** — [`numpy_protocol/`](numpy_protocol/) ufunc/function dispatch,
+  residency, and machine-checked `np.__all__` manifest tests (`test_numpy_manifest.py`). Broader
+  parity coverage lives in [`tests/test_array.py`](../test_array.py),
   [`tests/test_ops.py`](../test_ops.py), [`tests/test_fft.py`](../test_fft.py), and
   [`tests/test_sort_scan.py`](../test_sort_scan.py). Docs:
   [`docs/standards/numpy-protocol.md`](../../docs/standards/numpy-protocol.md).

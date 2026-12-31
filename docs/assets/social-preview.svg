@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="pahoehoe: Vulkan + Slang GPU runtime for Python with sibling core primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by internal vkinterop, four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="pahoehoe: GPU compute and external-memory bridge for the Linux Python stack with sibling core primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by internal vkinterop, four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#09090b"/>
@@ -42,14 +42,14 @@
   <rect x="234" y="72" width="136" height="34" rx="17" fill="#18181b" stroke="#3f3f46" stroke-width="1.2"/>
   <text x="302" y="94" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14.5" font-weight="600" text-anchor="middle" fill="#e4e4e7">1 dep: numpy</text>
 
-  <rect x="382" y="72" width="128" height="34" rx="17" fill="#18181b" stroke="#3f3f46" stroke-width="1.2"/>
-  <text x="446" y="94" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14.5" font-weight="600" text-anchor="middle" fill="#e4e4e7">Vulkan 1.2+</text>
+  <rect x="382" y="72" width="148" height="34" rx="17" fill="#18181b" stroke="#3f3f46" stroke-width="1.2"/>
+  <text x="456" y="94" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="14.5" font-weight="600" text-anchor="middle" fill="#e4e4e7">Linux · Vulkan</text>
 
   <!-- Title -->
   <text x="68" y="192" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="66" font-weight="700" fill="#fafafa" letter-spacing="-1">pahoehoe</text>
 
   <!-- Subtitle -->
-  <text x="68" y="242" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="24" font-weight="500" fill="#e4e4e7">Vulkan + Slang GPU runtime for Python</text>
+  <text x="68" y="242" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="22.5" font-weight="500" fill="#e4e4e7">Linux Python GPU bridge · Vulkan + Slang</text>
   <text x="68" y="276" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="18.5" fill="#a1a1aa">Two core primitives · Four open standards · Lazy plugins</text>
 
   <!-- Core Runtime card: THE ONLY molten lava / orange element -->
@@ -79,20 +79,20 @@
   <rect x="926" y="106" width="286" height="148" rx="16" fill="#141418" stroke="#60a5fa" stroke-width="1.5"/>
   <text x="952" y="146" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">NumPy</text>
   <text x="952" y="176" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">NEP-13 / 18 dispatch</text>
-  <rect x="952" y="196" width="158" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
-  <text x="1031" y="217" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">Runs on GPU</text>
+  <rect x="952" y="196" width="206" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
+  <text x="1055" y="217" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">105 ufuncs · 200 ops</text>
 
   <rect x="616" y="272" width="286" height="148" rx="16" fill="#141418" stroke="#60a5fa" stroke-width="1.5"/>
   <text x="642" y="312" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">Apache Arrow</text>
-  <text x="642" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">C Data zero-copy columns</text>
+  <text x="642" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">C Data &amp; C Stream capsules</text>
   <rect x="642" y="362" width="166" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
   <text x="725" y="383" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">Tables + nulls</text>
 
   <rect x="926" y="272" width="286" height="148" rx="16" fill="#141418" stroke="#60a5fa" stroke-width="1.5"/>
   <text x="952" y="312" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="21" font-weight="700" fill="#fafafa">DLPack</text>
   <text x="952" y="342" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" fill="#a1a1aa">Zero-copy tensor sharing</text>
-  <rect x="952" y="362" width="198" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
-  <text x="1051" y="383" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">Native GPU sharing</text>
+  <rect x="952" y="362" width="206" height="32" rx="16" fill="#0b221a" stroke="#10b981" stroke-width="1.2"/>
+  <text x="1055" y="383" font-family="DejaVu Sans Mono, Adwaita Mono, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#6ee7b7">Zero-copy kDLVulkan</text>
 
   <!-- Optional lazy plugins (indigo) & 2D/Media consumers (cyan) -->
   <text x="616" y="444" font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif" font-size="12.5" font-weight="700" letter-spacing="1.4" fill="#a5b4fc">LAZY PLUGINS &amp; 2D MEDIA</text>

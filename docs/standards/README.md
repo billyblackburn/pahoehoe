@@ -31,17 +31,22 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   `reciprocal` are GPU-native).
 - **DLPack** — [`pahoe.dlpack`](../../python/pahoe/dlpack.py), [`docs/standards/dlpack.md`](dlpack.md),
   [`tests/conformance/dlpack/`](../../tests/conformance/dlpack/). CPU-staged default `(1, 0)` +
-  zero-copy `kDLVulkan = 7` via vendored `vkinterop` (v1.0 & legacy capsules, `OPAQUE_FD`/`DMA_BUF`,
-  external timeline semaphores; `SYNC_FD` binary semaphores also available in vendored `vkinterop`).
-  Tested on RADV + VVL and Lavapipe + VVL.
-- **Arrow C Data** — [`pahoe.arrow`](../../python/pahoe/arrow/),
+  zero-copy `kDLVulkan = 7` via vendored `vkinterop` (v1.0 & v0.8 capsules, `OPAQUE_FD`/`DMA_BUF`,
+  external timeline/binary semaphores, 12-dtype manifest, `stream=` validation, and
+  `DLPACK_FLAG_BITMASK_READ_ONLY` enforcement). Tested on RADV + VVL and Lavapipe + VVL.
+- **Arrow C Data & Stream** — [`pahoe.arrow`](../../python/pahoe/arrow/),
   [`docs/standards/arrow-c-data.md`](arrow-c-data.md),
-  [`tests/conformance/arrow/`](../../tests/conformance/arrow/). Implemented and tested
-  (PyArrow/Polars/DuckDB/pandas/Geo) with focused capsule/Kleene/lifetime conformance tests.
+  [`tests/conformance/arrow/`](../../tests/conformance/arrow/). Dependency-free PyCapsule protocol
+  for both `Column` (`__arrow_c_schema__`/`__arrow_c_array__`) and `Table`
+  (`__arrow_c_stream__`, `Table.from_arrow` multi-batch merging), format-code manifest (`27`
+  roundtrip + `2` view-import + `22` explicit `NotImplementedError` rejections), Kleene nulls, and
+  capsule lifetime tests.
 - **NumPy NEP-13/18** — `pahoe.Array` ufunc/function tables,
   [`docs/standards/numpy-protocol.md`](numpy-protocol.md),
-  [`tests/conformance/numpy_protocol/`](../../tests/conformance/numpy_protocol/). Working and
-  tested compatibility layer with focused NEP-13/18 dispatch and residency conformance tests.
+  [`tests/conformance/numpy_protocol/`](../../tests/conformance/numpy_protocol/). `105/105` numeric
+  top-level ufuncs (`100` native Vulkan + `5` explicitly host-staged), `200` registered NEP-18
+  handlers, strict NumPy dtype preservation/promotion, machine-checked `np.__all__` manifest
+  (`test_numpy_manifest.py`), and NEP-18 `NotImplemented` deferral.
 
 ## Optional verticals & native extensions
 
@@ -130,9 +135,9 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
 - [x] **Array API 2025.12:** Pass full official suite (`1496 passed / 0 failed / 5 skipped` at `max-examples=2` and `10`; `tests/conformance/array_api/`).
 - [x] **Array API 2025.12:** Audit host-staged fallbacks (non-`int32` integer widths, complex math, `eig`/`eigvals`, >4D / slice assignment, scalar control-flow readbacks) and ship native GPU `complex64` `exp`/`exp2`/`log`/`log2`/`log10`/`log1p`/`expm1`/`sqrt`/trig/hyperbolic/inverse-trig/`pow` + `complex128` `neg`/`square`/`reciprocal` kernels (`docs/standards/array-api.md`).
 - [x] **DLPack:** Wire `vkinterop` external memory/semaphore into native `kDLVulkan` hooks (`pahoe.dlpack`, vendored `vkinterop` `v0.3.0` commit `06c0ad3` with `SYNC_FD` and multi-plane DRM/DMA-BUF plane-layout support).
-- [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, 62 passed / 1 skipped).
-- [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py`; integration suites kept in `test_arrow*.py` / `test_interop.py`); native zero-copy C SDK example [`examples/c/arrow_c_data.c`](../../examples/c/arrow_c_data.c) with optional PyArrow `_import_from_c` check in `tests/test_c_sdk.py`.
-- [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`).
+- [x] **DLPack:** Flip `kDLVulkan` capability flags once native roundtrip passes conformance tests (`tests/conformance/dlpack/`, including the 12-dtype, `stream=`, and read-only flag manifest).
+- [x] **Arrow C Data:** Populate dedicated Arrow conformance suite (`tests/conformance/arrow/test_arrow_cdata_protocol.py` — format-code manifest + `Table.__arrow_c_stream__`; integration suites kept in `test_arrow*.py` / `test_interop.py`); native zero-copy C SDK example [`examples/c/arrow_c_data.c`](../../examples/c/arrow_c_data.c) with optional PyArrow `_import_from_c` check in `tests/test_c_sdk.py`.
+- [x] **NumPy NEP-13/18:** Populate focused ufunc/function conformance and manifest tests (`tests/conformance/numpy_protocol/test_numpy_protocols.py`, `test_numpy_manifest.py`).
 
 ### P1 — Verticals & Bridges
 - [x] **SciPy 2.0:** Run SciPy 2.0rc1 Array API dispatch verification on Python 3.12+ / NumPy 2.0+ (`scipy_bridge.py`, `test_scipy2_array_api.py` — RADV + VVL and Lavapipe + VVL, 65 passed / 0 skipped).
