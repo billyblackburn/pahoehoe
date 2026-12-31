@@ -106,8 +106,9 @@ def test_nep13_extended_ufuncs(dev):
 
     int_np = np.array([-3, 0, 4], dtype=np.int32)
     fabs_got = np.fabs(pahoe.asarray(int_np, device=dev))
-    assert isinstance(fabs_got, pahoe.Array) and fabs_got.dtype == np.float32
-    np.testing.assert_allclose(fabs_got.to_numpy(), np.fabs(int_np).astype(np.float32))
+    exp_dt = np.float64 if dev.info().has_float64 else np.float32
+    assert isinstance(fabs_got, pahoe.Array) and fabs_got.dtype == exp_dt
+    np.testing.assert_allclose(fabs_got.to_numpy(), np.fabs(int_np).astype(exp_dt))
     with pytest.raises(TypeError):
         np.fabs(pahoe.asarray(np.array([1.0 + 2.0j], dtype=np.complex64), device=dev))
 

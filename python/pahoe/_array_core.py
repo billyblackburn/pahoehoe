@@ -632,19 +632,33 @@ def _normalize_dtype(dtype: object, *, default: Optional[np.dtype] = None) -> np
     )
 
 
-def _infer_dtype(arr: np.ndarray, *, preserve_int: builtins.bool = False) -> np.dtype:
+def _infer_dtype(arr: np.ndarray, *, preserve_int: builtins.bool = False, preserve_numpy: builtins.bool = False) -> np.dtype:
     dt = np.dtype(arr.dtype)
     if dt == bool_:
         return bool_
     if np.issubdtype(dt, np.integer):
-        if preserve_int and dt in _ALL_INT_DTYPES:
+        if (preserve_int or preserve_numpy) and dt in _ALL_INT_DTYPES:
             return dt
         return int32
     if np.issubdtype(dt, np.floating):
-        # Preserve backwards-compatible float32 default; pass dtype=pahoe.float64 explicitly.
+        if preserve_numpy:
+            if dt in (float32, float64):
+                return dt
+            raise NotImplementedError(
+                "pahoe.Array supports bool, int8/16/32/64, uint8/16/32/64, float32/64, "
+                f"complex64/128; cannot infer from {dt}"
+            )
+        # Python lists/scalars follow Array API default_dtypes() (float32).
         return float32
     if np.issubdtype(dt, np.complexfloating):
-        # Default complex to complex64; pass dtype=pahoe.complex128 explicitly.
+        if preserve_numpy:
+            if dt in (complex64, complex128):
+                return dt
+            raise NotImplementedError(
+                "pahoe.Array supports bool, int8/16/32/64, uint8/16/32/64, float32/64, "
+                f"complex64/128; cannot infer from {dt}"
+            )
+        # Python lists/scalars follow Array API default_dtypes() (complex64).
         return complex64
     raise NotImplementedError(
         "pahoe.Array supports bool, int8/16/32/64, uint8/16/32/64, float32/64, "
@@ -1459,8 +1473,8 @@ def asarray(
             np_arr = arr
         else:
             np_arr = np.asarray(obj)
-            preserve_int = isinstance(obj, (np.ndarray, np.generic))
-            sem = _infer_dtype(np_arr, preserve_int=preserve_int)
+            preserve_numpy = isinstance(obj, (np.ndarray, np.generic))
+            sem = _infer_dtype(np_arr, preserve_numpy=preserve_numpy)
             arr = np_arr
         dev = device or default_device()
         if _is_64bit_dtype(sem):

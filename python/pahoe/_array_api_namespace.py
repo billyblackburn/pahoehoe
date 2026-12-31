@@ -719,8 +719,11 @@ def _ensure_float_gpu(x: Any, *, device: Optional[Device] = None) -> "Array":
     arr = _as_gpu(x, device=device)
     if arr.dtype in (float32, float64, complex64, complex128):
         return arr
-    target = float64 if (arr.dtype in (int64, uint64) and arr.device.info().has_float64) else float32
-    return _cast(arr, target)
+    # Match NumPy 2.5.5: 32/64-bit ints promote to float64 when shaderFloat64 is available;
+    # 8/16-bit ints and bool promote to float32 (float16 is not a storage dtype).
+    if arr.dtype in (int32, uint32, int64, uint64) and arr.device.info().has_float64:
+        return _cast(arr, float64)
+    return _cast(arr, float32)
 
 
 def _ufunc_fabs(x: Any) -> "Array":

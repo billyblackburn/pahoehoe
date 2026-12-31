@@ -593,3 +593,71 @@ def test_strict_guardrail_edge_cases(dev):
         assert len(got) == len(ref)
         for g, r in zip(got, ref):
             np.testing.assert_array_equal(g, r)
+
+
+def test_strict_numpy_dtype_promotion_and_validation(dev):
+    """Strict NumPy dtype preservation/promotion, cov weight validation, and ptp(bool) guard."""
+    has_f64 = dev.info().has_float64
+    f_exp = np.float64 if has_f64 else np.float32
+    c_exp = np.complex128 if has_f64 else np.complex64
+
+    # Python lists keep Array API default_dtypes() (float32 / complex64)
+    assert pahoe.asarray([1.0, 2.0], device=dev).dtype == np.float32
+    assert pahoe.asarray([1.0 + 2.0j], device=dev).dtype == np.complex64
+
+    # Explicit NumPy float64 / complex128 ndarrays preserve exact dtype when shaderFloat64 is supported
+    if has_f64:
+        assert pahoe.asarray(np.array([1.0, 2.0], dtype=np.float64), device=dev).dtype == np.float64
+        assert pahoe.asarray(np.array([1.0 + 2.0j], dtype=np.complex128), device=dev).dtype == np.complex128
+
+    f32 = pahoe.asarray(np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 7.0]], dtype=np.float32), device=dev)
+    c64 = pahoe.asarray(np.array([[1.0 + 1.0j, 2.0 + 0.0j], [0.0 + 1.0j, 3.0 - 1.0j]], dtype=np.complex64), device=dev)
+    i32 = pahoe.asarray(np.array([1, 2, 3], dtype=np.int32), device=dev)
+    w_f32 = pahoe.asarray(np.array([1.0, 2.0, 1.0], dtype=np.float32), device=dev)
+    w_i32 = pahoe.asarray(np.array([1, 2, 1], dtype=np.int32), device=dev)
+
+    # cov / corrcoef promote float32 -> float64, complex64 -> complex128
+    assert np.cov(f32).dtype == f_exp
+    assert np.cov(c64).dtype == c_exp
+    assert np.corrcoef(f32).dtype == f_exp
+
+    # average matches NumPy's 16-case dtype promotion matrix
+    assert np.average(i32).dtype == f_exp
+    assert np.average(i32, weights=w_f32).dtype == f_exp
+    assert np.average(f32[0], weights=w_i32).dtype == f_exp
+    assert np.average(f32[0], weights=w_f32).dtype == np.float32
+    assert np.average(c64[0], weights=w_i32[:2]).dtype == c_exp
+
+    # Integer inputs to float-promoting ufuncs / NEP-18 ops promote to float64
+    assert np.spacing(i32).dtype == f_exp
+    assert np.frexp(i32)[0].dtype == f_exp
+    assert np.ldexp(i32, i32).dtype == f_exp
+    assert np.sinc(i32).dtype == f_exp
+    assert np.mean(i32).dtype == f_exp
+    assert np.var(i32).dtype == f_exp
+    assert np.std(i32).dtype == f_exp
+
+    # cov weight validation matches NumPy errors
+    with pytest.raises(TypeError, match="fweights must be integer"):
+        np.cov(f32, fweights=[1, 2.5, 1])
+    with pytest.raises(ValueError, match="fweights cannot be negative"):
+        np.cov(f32, fweights=[1, -1, 1])
+    with pytest.raises(RuntimeError, match="multidimensional fweights"):
+        np.cov(f32, fweights=[[1, 2, 1]])
+    with pytest.raises(ValueError, match="aweights cannot be negative"):
+        np.cov(f32, aweights=[1.0, -0.5, 1.0])
+    with pytest.raises(RuntimeError, match="multidimensional aweights"):
+        np.cov(f32, aweights=[[1.0, 1.0, 1.0]])
+
+    # ptp on bool rejects boolean subtract like NumPy
+    with pytest.raises(TypeError, match="boolean subtract"):
+        np.ptp(pahoe.asarray(np.array([True, False, True], dtype=np.bool_), device=dev))
+
+    # 0-d outputs stay 0-d pahoe.Array (GPU-resident) rather than host NumPy scalars
+    z0_f = pahoe.asarray(np.float32(3.0), device=dev)
+    z0_i = pahoe.asarray(np.int32(7), device=dev)
+    m0, e0 = np.frexp(z0_f)
+    assert isinstance(m0, pahoe.Array) and m0.shape == ()
+    assert isinstance(e0, pahoe.Array) and e0.shape == ()
+    bc0 = np.bitwise_count(z0_i)
+    assert isinstance(bc0, pahoe.Array) and bc0.shape == () and bc0.dtype == np.uint8

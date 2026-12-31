@@ -18,7 +18,6 @@ from ._array_core import (
     _is_complex_dtype,
     _maybe_out,
     _normalize_dtype,
-    _promote,
     all,
     any,
     argmax,
@@ -162,13 +161,31 @@ def _check_reduction_kwargs(where_arg: Any, initial: Any) -> builtins.bool:
     return True
 
 
-def _make_reduce_handler(fn: Callable[..., Any], *, accept_dtype: builtins.bool = False):
+def _promote_f64(dt: np.dtype, dev: Any) -> np.dtype:
+    dt = np.dtype(dt)
+    if dt == float64 and not dev.info().has_float64:
+        return float32
+    if dt == complex128 and not dev.info().has_float64:
+        return complex64
+    return _normalize_dtype(dt)
+
+
+def _make_reduce_handler(
+    fn: Callable[..., Any],
+    *,
+    accept_dtype: builtins.bool = False,
+    promote_int_to_float64: builtins.bool = False,
+):
     def handler(a, axis=None, dtype=None, out=None, keepdims=_NO_VALUE, initial=_NO_VALUE, where=_NO_VALUE):
         if not _check_reduction_kwargs(where, initial):
             return NotImplemented
         if out is not None and not isinstance(out, Array):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
+        if promote_int_to_float64 and dtype is None:
+            arr = _as_gpu(a)
+            if not np.issubdtype(arr.dtype, np.inexact):
+                a = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
         if accept_dtype:
             res = fn(a, axis=axis, keepdims=kd, dtype=dtype)
         elif dtype is not None:
@@ -189,6 +206,9 @@ def _make_var_std_handler(fn: Callable[..., Any]):
             return NotImplemented
         if mean is not _NO_VALUE and mean is not None:
             return NotImplemented
+        arr = _as_gpu(a)
+        if not np.issubdtype(arr.dtype, np.inexact):
+            a = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
         corr = ddof if correction is _NO_VALUE else correction
         return _maybe_out(fn(a, axis=axis, correction=float(corr), keepdims=kd), out)
@@ -206,14 +226,14 @@ def _make_argext_handler(fn: Callable[..., Any]):
 
 _implements(np.sum)(_make_reduce_handler(sum, accept_dtype=True))
 _implements(np.prod)(_make_reduce_handler(prod, accept_dtype=True))
-_implements(np.mean)(_make_reduce_handler(mean, accept_dtype=True))
+_implements(np.mean)(_make_reduce_handler(mean, accept_dtype=True, promote_int_to_float64=True))
 _implements(np.max, getattr(np, "amax", None))(_make_reduce_handler(max))
 _implements(np.min, getattr(np, "amin", None))(_make_reduce_handler(min))
 _implements(np.all)(_make_reduce_handler(all))
 _implements(np.any)(_make_reduce_handler(any))
 _implements(np.nansum)(_make_reduce_handler(nansum, accept_dtype=True))
 _implements(np.nanprod)(_make_reduce_handler(nanprod, accept_dtype=True))
-_implements(np.nanmean)(_make_reduce_handler(nanmean, accept_dtype=True))
+_implements(np.nanmean)(_make_reduce_handler(nanmean, accept_dtype=True, promote_int_to_float64=True))
 _implements(np.nanmax)(_make_reduce_handler(nanmax))
 _implements(np.nanmin)(_make_reduce_handler(nanmin))
 _implements(np.var)(_make_var_std_handler(var))
@@ -1029,7 +1049,9 @@ def _np_fix(x, out=None):
 
 @_implements(np.sinc)
 def _np_sinc(x):
-    arr = _as_float_array(x)
+    arr = _as_gpu(x)
+    if not np.issubdtype(arr.dtype, np.inexact):
+        arr = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
     y = arr * pi
     return where(y == 0, ones_like(arr), sin(y) / where(y == 0, ones_like(arr), y))
 
@@ -1231,6 +1253,11 @@ def _np_ptp(a, axis=None, out=None, keepdims=False):
     if out is not None and not isinstance(out, Array):
         return NotImplemented
     arr = _as_gpu(a)
+    if arr.dtype == bool_:
+        raise TypeError(
+            "numpy boolean subtract, the `-` operator, is not supported, "
+            "use the bitwise_xor, the `^` operator, or the logical_xor function instead."
+        )
     res = max(arr, axis=axis, keepdims=keepdims) - min(arr, axis=axis, keepdims=keepdims)
     return _maybe_out(res, out)
 
@@ -1239,12 +1266,13 @@ def _np_ptp(a, axis=None, out=None, keepdims=False):
 def _np_average(a, axis=None, weights=None, returned=False, keepdims=False):
     arr = _as_gpu(a)
     if weights is None:
-        avg = mean(arr, axis=axis, keepdims=keepdims)
+        arr_t = arr if np.issubdtype(arr.dtype, np.inexact) else _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
+        avg = mean(arr_t, axis=axis, keepdims=keepdims)
         if not returned:
             return avg
         if avg.size == 0:
             raise ZeroDivisionError("Weights sum to zero, can't be normalized")
-        scl = full(avg.shape, float(arr.size // avg.size), dtype=avg.dtype, device=arr.device)
+        scl = full(avg.shape, float(arr_t.size // avg.size), dtype=avg.dtype, device=arr_t.device)
         return avg, scl
 
     w = _as_gpu(weights, device=arr.device)
@@ -1259,9 +1287,11 @@ def _np_average(a, axis=None, weights=None, returned=False, keepdims=False):
         w_shape = [1] * arr.ndim
         w_shape[ax] = w.shape[0]
         w = reshape(w, tuple(w_shape))
-    target = _promote(arr.dtype, w.dtype)
-    if target not in (float32, float64, complex64, complex128):
-        target = float64 if (target in (np.dtype(np.int64), np.dtype(np.uint64)) and arr.device.info().has_float64) else float32
+    if np.issubdtype(arr.dtype, np.inexact):
+        raw_t = np.result_type(arr.dtype, w.dtype)
+    else:
+        raw_t = np.result_type(arr.dtype, w.dtype, np.float64)
+    target = _promote_f64(raw_t, arr.device)
     arr_t = _cast(arr, target)
     w_t = _cast(w, target)
     scl = sum(w_t, axis=axis, keepdims=keepdims)
@@ -1394,9 +1424,16 @@ def _prepare_cov_matrix(m, y, rowvar, dtype):
     arr = _as_gpu(m)
     if arr.ndim > 2:
         raise ValueError("m has more than 2 dimensions")
-    target = _normalize_dtype(dtype) if dtype is not None else arr.dtype
-    if target not in (float32, float64, complex64, complex128):
-        target = float64 if arr.device.info().has_float64 else float32
+    yg = None
+    if y is not None:
+        yg = _as_gpu(y, device=arr.device)
+        if yg.ndim > 2:
+            raise ValueError("y has more than 2 dimensions")
+    if dtype is not None:
+        target = _normalize_dtype(dtype)
+    else:
+        raw_t = np.result_type(arr.dtype, yg.dtype, np.float64) if yg is not None else np.result_type(arr.dtype, np.float64)
+        target = _promote_f64(raw_t, arr.device)
     x = _cast(arr, target)
     if x.ndim == 0:
         x = reshape(x, (1, 1))
@@ -1404,10 +1441,7 @@ def _prepare_cov_matrix(m, y, rowvar, dtype):
         x = reshape(x, (1, x.shape[0]))
     elif not rowvar and x.shape[0] != 1:
         x = permute_dims(x, (1, 0))
-    if y is not None:
-        yg = _as_gpu(y, device=x.device)
-        if yg.ndim > 2:
-            raise ValueError("y has more than 2 dimensions")
+    if yg is not None:
         y_t = _cast(yg, target)
         if y_t.ndim == 0:
             y_t = reshape(y_t, (1, 1))
@@ -1431,14 +1465,25 @@ def _np_cov(m, y=None, rowvar=True, bias=False, ddof=None, fweights=None, aweigh
 
     w = None
     if fweights is not None:
+        fw_dt = fweights.dtype if isinstance(fweights, Array) else np.asarray(fweights).dtype
+        if not np.issubdtype(fw_dt, np.integer):
+            raise TypeError("fweights must be integer")
         fw = _as_gpu(fweights, device=x.device)
-        if fw.ndim > 1 or fw.shape[0] != x.shape[1]:
+        if fw.ndim > 1:
+            raise RuntimeError("cannot handle multidimensional fweights")
+        if fw.ndim == 0 or fw.shape[0] != x.shape[1]:
             raise RuntimeError("incompatible numbers of samples and fweights")
+        if builtins.bool(any(fw < 0).to_numpy()):
+            raise ValueError("fweights cannot be negative")
         w = _cast(fw, x.dtype) if w is None else w * _cast(fw, x.dtype)
     if aweights is not None:
         aw = _as_gpu(aweights, device=x.device)
-        if aw.ndim > 1 or aw.shape[0] != x.shape[1]:
+        if aw.ndim > 1:
+            raise RuntimeError("cannot handle multidimensional aweights")
+        if aw.ndim == 0 or aw.shape[0] != x.shape[1]:
             raise RuntimeError("incompatible numbers of samples and aweights")
+        if builtins.bool(any(aw < 0).to_numpy()):
+            raise ValueError("aweights cannot be negative")
         aw_t = _cast(aw, x.dtype)
         w = aw_t if w is None else w * aw_t
 
