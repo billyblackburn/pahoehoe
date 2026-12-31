@@ -1044,3 +1044,68 @@ def test_python_protocol_contains_eq_divmod_format_pickle(dev):
         rt_ro = pickle.loads(pickle.dumps(ro))
         assert isinstance(rt_ro, pahoe.Array) and rt_ro.writeable is False
         np.testing.assert_array_equal(rt_ro.to_numpy(), np.broadcast_to(a_np[0], (2, 3)))
+
+
+def test_sliding_window_view_and_array_flags(dev):
+    swv = np.lib.stride_tricks.sliding_window_view
+    a_np = np.arange(12, dtype=np.float32).reshape(3, 4)
+    a = pahoe.asarray(a_np, device=dev)
+
+    # O(1) zero-copy sliding_window_view: 2D, 1D axis=, negative axis=, repeated axes
+    dev.reset_stats()
+    w2 = swv(a, (2, 2))
+    w1 = swv(a, 3, axis=1)
+    wn = swv(a, 2, axis=-1)
+    wr = swv(a, (2, 2), axis=(1, 1))
+    st = dev.stats()
+    assert st.uploads == 0 and st.downloads == 0 and st.staged_ops == 0
+
+    for got, ref in (
+        (w2, swv(a_np, (2, 2))),
+        (w1, swv(a_np, 3, axis=1)),
+        (wn, swv(a_np, 2, axis=-1)),
+        (wr, swv(a_np, (2, 2), axis=(1, 1))),
+    ):
+        assert isinstance(got, pahoe.Array)
+        assert got._storage_buffer is a._storage_buffer and got.base is a
+        assert got.shape == ref.shape and got.strides == ref.strides
+        assert got.flags.writeable is False
+        np.testing.assert_array_equal(got.to_numpy(), ref)
+
+    # writeable=True mutates base; default read-only refuses write and flags.writeable=True
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        w2.flags.writeable = True
+    w_rw = swv(a, 2, axis=1, writeable=True)
+    assert w_rw.flags.writeable is True
+    w_rw[0, 0, 1] = 99.0
+    assert a.to_numpy()[0, 1] == 99.0
+
+    # Validation errors
+    with pytest.raises(ValueError, match="larger"):
+        swv(a, (5, 2))
+    with pytest.raises(ValueError, match="negative"):
+        swv(a, (-1, 2))
+
+    # Array.flags & setflags
+    b = pahoe.asarray(a_np, device=dev)
+    assert b.flags.c_contiguous is True and b.flags.f_contiguous is False
+    assert b.flags.owndata is True and b.flags.writeable is True
+    assert b.flags["C"] is True and b.flags["W"] is True and b.flags["O"] is True
+    assert b.T.flags.c_contiguous is False and b.T.flags.f_contiguous is True
+    assert b.T.flags.owndata is False and b.T.flags["FNC"] is True
+    assert "C_CONTIGUOUS" in repr(b.flags)
+
+    b.setflags(write=False)
+    assert b.flags.writeable is False
+    with pytest.raises(ValueError, match="read-only"):
+        b[0, 0] = 1.0
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        b[0:].flags.writeable = True
+    b.setflags(write=True)
+    b[0, 0] = 42.0
+    assert b.to_numpy()[0, 0] == 42.0
+
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        pahoe.broadcast_to(b[0], (3, 4)).flags.writeable = True
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        b.diagonal().flags.writeable = True

@@ -1352,6 +1352,7 @@ class Array:
             )
         self._dtype = sem
         self._writeable = builtins.bool(writeable)
+        self._readonly_view = builtins.bool(self._base is not None and not self._writeable)
         self._is_c_contiguous = _compute_is_c_contiguous(self._shape, self._elem_strides)
         self._is_exact_flat = (
             self._offset == 0
@@ -1416,6 +1417,23 @@ class Array:
     @property
     def writeable(self) -> builtins.bool:
         return self._writeable
+
+    @property
+    def flags(self) -> "_ArrayFlags":
+        return _ArrayFlags(self)
+
+    def setflags(
+        self,
+        write: Optional[builtins.bool] = None,
+        align: Optional[builtins.bool] = None,
+        uic: Optional[builtins.bool] = None,
+    ) -> None:
+        if align is False:
+            raise ValueError("cannot set ALIGNED flag to False on a Vulkan pahoe.Array")
+        if uic is True:
+            raise ValueError("cannot set WRITEBACKIFCOPY flag to True")
+        if write is not None:
+            self.flags.writeable = builtins.bool(write)
 
     def _root_base(self) -> "Array":
         return self._base if self._base is not None else self
@@ -2478,6 +2496,130 @@ class Array:
     @property
     def flat(self) -> "_FlatIter":
         return _FlatIter(self)
+
+
+class _ArrayFlags:
+    """NumPy-compatible ``ndarray.flags`` view over a ``pahoe.Array``."""
+
+    def __init__(self, arr: Array) -> None:
+        self._arr = arr
+
+    @property
+    def c_contiguous(self) -> builtins.bool:
+        return self._arr._is_c_contiguous
+
+    contiguous = c_contiguous
+
+    @property
+    def f_contiguous(self) -> builtins.bool:
+        return _compute_is_f_contiguous(self._arr._shape, self._arr._elem_strides)
+
+    fortran = f_contiguous
+
+    @property
+    def owndata(self) -> builtins.bool:
+        return self._arr._base is None
+
+    @property
+    def aligned(self) -> builtins.bool:
+        return True
+
+    @property
+    def writebackifcopy(self) -> builtins.bool:
+        return False
+
+    @property
+    def writeable(self) -> builtins.bool:
+        return self._arr._writeable
+
+    @writeable.setter
+    def writeable(self, value: builtins.bool) -> None:
+        v = builtins.bool(value)
+        if v and (self._arr._readonly_view or (self._arr._base is not None and not self._arr._base._writeable)):
+            raise ValueError("cannot set WRITEABLE flag to True of this array")
+        self._arr._writeable = v
+
+    @property
+    def carray(self) -> builtins.bool:
+        return self.c_contiguous and self.writeable and self.aligned
+
+    @property
+    def farray(self) -> builtins.bool:
+        return self.f_contiguous and self.writeable and self.aligned
+
+    @property
+    def fnc(self) -> builtins.bool:
+        return self.f_contiguous and not self.c_contiguous
+
+    @property
+    def forc(self) -> builtins.bool:
+        return self.f_contiguous or self.c_contiguous
+
+    @property
+    def behaved(self) -> builtins.bool:
+        return self.aligned and self.writeable
+
+    def __getitem__(self, key: str) -> builtins.bool:
+        mapping = {
+            "C": self.c_contiguous,
+            "C_CONTIGUOUS": self.c_contiguous,
+            "CONTIGUOUS": self.c_contiguous,
+            "F": self.f_contiguous,
+            "F_CONTIGUOUS": self.f_contiguous,
+            "FORTRAN": self.f_contiguous,
+            "O": self.owndata,
+            "OWNDATA": self.owndata,
+            "W": self.writeable,
+            "WRITEABLE": self.writeable,
+            "A": self.aligned,
+            "ALIGNED": self.aligned,
+            "CA": self.carray,
+            "CARRAY": self.carray,
+            "FA": self.farray,
+            "FARRAY": self.farray,
+            "FNC": self.fnc,
+            "FORC": self.forc,
+            "B": self.behaved,
+            "BEHAVED": self.behaved,
+            "WIF": self.writebackifcopy,
+            "WRITEBACKIFCOPY": self.writebackifcopy,
+        }
+        if key not in mapping:
+            raise KeyError(f"Unknown flag {key!r}")
+        return mapping[key]
+
+    def __setitem__(self, key: str, value: builtins.bool) -> None:
+        if key in ("W", "WRITEABLE"):
+            self.writeable = value
+            return
+        if key in ("A", "ALIGNED") and builtins.bool(value):
+            return
+        if key in ("WIF", "WRITEBACKIFCOPY") and not builtins.bool(value):
+            return
+        raise ValueError(f"Cannot set flag {key!r} to {value!r}")
+
+    def __repr__(self) -> str:
+        return (
+            f"  C_CONTIGUOUS : {self.c_contiguous}\n"
+            f"  F_CONTIGUOUS : {self.f_contiguous}\n"
+            f"  OWNDATA : {self.owndata}\n"
+            f"  WRITEABLE : {self.writeable}\n"
+            f"  ALIGNED : {self.aligned}\n"
+            f"  WRITEBACKIFCOPY : {self.writebackifcopy}"
+        )
+
+
+def _compute_is_f_contiguous(shape: Tuple[int, ...], elem_strides: Tuple[int, ...]) -> builtins.bool:
+    if _prod(shape) == 0:
+        return True
+    expected = 1
+    for d, s in zip(shape, elem_strides):
+        if d == 1:
+            continue
+        if s != expected:
+            return False
+        expected *= d
+    return True
 
 
 class _FlatIter:

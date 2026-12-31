@@ -2231,6 +2231,44 @@ for _sp_obj, _sp_name in (
 ):
     _implements(_sp_obj)(_make_staged_space_handler(_sp_obj, _sp_name))
 
+
+@_implements(np.lib.stride_tricks.sliding_window_view)
+def _np_sliding_window_view(x, window_shape, axis=None, *, subok=False, writeable=False):
+    if not isinstance(x, Array):
+        return NotImplemented
+    win = (int(window_shape),) if isinstance(window_shape, (int, np.integer)) else tuple(int(w) for w in window_shape)
+    if builtins.any(w < 0 for w in win):
+        raise ValueError("`window_shape` cannot contain negative values")
+    if axis is None:
+        if len(win) != x.ndim:
+            raise ValueError(
+                f"Since axis is `None`, must provide window_shape for all dimensions of `x`; "
+                f"got {len(win)} window_shape elements and `x.ndim` is {x.ndim}."
+            )
+        axes = tuple(range(x.ndim))
+    else:
+        raw_axes = (int(axis),) if isinstance(axis, (int, np.integer)) else tuple(int(a) for a in axis)
+        norm_axes = []
+        for a in raw_axes:
+            ax = a + x.ndim if a < 0 else a
+            if ax < 0 or ax >= x.ndim:
+                raise ValueError(f"axis {a} is out of bounds for array of dimension {x.ndim}")
+            norm_axes.append(ax)
+        axes = tuple(norm_axes)
+        if len(win) != len(axes):
+            raise ValueError(
+                f"`window_shape` and `axis` must have the same length; got {len(win)} and {len(axes)}"
+            )
+    out_shape = list(x.shape)
+    for ax, w in zip(axes, win):
+        out_shape[ax] -= w - 1
+        if out_shape[ax] < 0:
+            raise ValueError("window shape cannot be larger than input array shape")
+    full_shape = tuple(out_shape) + win
+    full_strides = tuple(x._elem_strides) + tuple(x._elem_strides[ax] for ax in axes)
+    off = 0 if 0 in full_shape else x._offset
+    return x._make_view(full_shape, full_strides, off, writeable=builtins.bool(writeable))
+
 for _fn_obj, _fn_name in (
     (np.apply_along_axis, "apply_along_axis"),
     (np.apply_over_axes, "apply_over_axes"),
