@@ -115,7 +115,7 @@ def __getattr__(name: str):
             from importlib.metadata import version as _pkg_version
             value = _pkg_version("pahoehoe")
         except PackageNotFoundError:
-            value = "0.5.0"
+            value = "0.6.0"
         globals()["__version__"] = value
         return value
     if name in _LAZY_SUBMODULES:

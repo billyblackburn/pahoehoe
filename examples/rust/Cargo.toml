@@ -1,6 +1,6 @@
 [package]
 name = "pahoe-rs"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 description = "Minimal zero-dependency Rust FFI crate over libpahoe.so (and optional libpahoe_slang.so)"

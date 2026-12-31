@@ -14,7 +14,7 @@
 
 ## API stability & module scope
 
-`pahoehoe` is pre-1.0 (`v0.5.0`). During `0.x`, core runtime APIs aim for stability; minor releases may adjust adapter/extension internals with migration notes in `CHANGELOG.md`. The modules below have different stability expectations:
+`pahoehoe` is pre-1.0 (`v0.6.0`). During `0.x`, core runtime APIs aim for stability; minor releases may adjust adapter/extension internals with migration notes in `CHANGELOG.md`. The modules below have different stability expectations:
 
 | Tier | Modules / APIs | Role |
 | --- | --- | --- |
