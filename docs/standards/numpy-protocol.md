@@ -17,13 +17,15 @@
   - Supports GPU `out=` (including self-aliasing, broadcasting, `casting=` validation, `where=` paired with `out=`, `where=` without `out=` with deterministic zero-fill at `False` positions, and multi-output `out=(q, r)` / `(q, None)`).
   - Defers cleanly (`NotImplemented`) to third-party `__array_ufunc__` objects (in `inputs`, `out=`, or `where=`) and `np.ndarray` subclasses (e.g. `np.ma.MaskedArray`), both in `__array_ufunc__` and Python arithmetic/bitwise/comparison/`@` operators — even inside `pahoe.cpu_fallback()`.
 - **NEP-18 (`__array_function__`):**
-  - Registers **241 unique handlers** covering **196 / 218** top-level `np` NEP-18 array functions (`22` out of scope, **0** explicit `NotImplemented`), **31 / 31** `np.linalg` functions (`tensorinv`/`tensorsolve` now stage through NumPy), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
-  - Newly added zero-download shape/index handlers include `np.einsum_path`, `np.min_scalar_type`, `np.diag_indices_from`, `np.tril_indices_from`, `np.triu_indices_from`, GPU-native `np.ix_`, and staged `np.apply_along_axis`/`np.apply_over_axes`; `np.broadcast_arrays` and `np.meshgrid` now return `tuple` to match NumPy 2.5.5. Additional numeric handlers (`block`, `choose`, `convolve`, `correlate`, `delete`, `insert`, `interp`, `unwrap`, `lexsort`, `sort_complex`, `place`, `putmask`, `resize`, `trim_zeros`, `vander`, `unravel_index`, `ravel_multi_index`, `histogram_bin_edges`, `histogram2d`, `histogramdd`, `packbits`, `unpackbits`, `i0`, `piecewise`, `linspace`, `logspace`, `geomspace`) stage through NumPy for exact parity and increment `DeviceStats.staged_ops`.
+  - Registers **242 unique handlers** covering **196 / 218** top-level `np` NEP-18 array functions (`22` out of scope, **0** explicit `NotImplemented`), **31 / 31** `np.linalg` functions (`tensorinv`/`tensorsolve` now stage through NumPy), **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers), plus `np.lib.stride_tricks.sliding_window_view` (O(1) zero-copy strided view; read-only by default, `writeable=True` opt-in).
+  - Newly added zero-download shape/index handlers include `np.einsum_path`, `np.min_scalar_type`, `np.diag_indices_from`, `np.tril_indices_from`, `np.triu_indices_from`, GPU-native `np.ix_`, `np.reshape(..., order="F"/"A")` (GPU zero-transfer Fortran reshape), and staged `np.apply_along_axis`/`np.apply_over_axes`; `np.broadcast_arrays` and `np.meshgrid` now return `tuple` to match NumPy 2.5.5. Additional numeric handlers (`block`, `choose`, `convolve`, `correlate`, `delete`, `insert`, `interp`, `unwrap`, `lexsort`, `sort_complex`, `place`, `putmask`, `resize`, `trim_zeros`, `vander`, `unravel_index`, `ravel_multi_index`, `histogram_bin_edges`, `histogram2d`, `histogramdd`, `packbits`, `unpackbits`, `i0`, `piecewise`, `linspace`, `logspace`, `geomspace`) stage through NumPy for exact parity and increment `DeviceStats.staged_ops`.
   - Supports GPU `out=` across reductions, `clip`, `round`, `concatenate`, `stack`, `trace`, `dot`, `outer`, scans, quantiles, `take`, `compress`, `ptp`, `fix`, `isposinf`/`isneginf`, `nanargmax`/`nanargmin`, `nancumsum`/`nancumprod`, `choose`, and `einsum`.
+  - NumPy reductions (`sum`, `prod`, `max`, `min`, `all`, `any`, `mean`, `var`, `std`, and `nan*` variants combining `w & ~isnan(x)`) accept `where=`, `initial=` (where supported by NumPy), `dtype=`, and `mean=` on `var`/`std`.
   - Defers cleanly to `np.ndarray` subclasses and foreign `__array_function__` types (`t is np.ndarray`, not `issubclass(t, np.ndarray)`).
-- **`ndarray` method surface:**
-  - `pahoe.Array` now exposes `transpose`, `swapaxes`, `squeeze`, `ptp` (axis/keepdims/out), `ravel("C"/"F")`, `flatten("C"/"F")`, `diagonal`, `trace`, `clip` (`min`/`max` + legacy `a_min`/`a_max`), `round`, `take`, `put`, `repeat`, `compress`, `nonzero`, `dot`, `conjugate`, `partition` (in-place, returns `None`), `argpartition`, `sort` (in-place, returns `None`, enforces `.writeable` and rejects `order=`), `argsort`, `searchsorted`, `item`, `tolist`, `fill` (in-place, GPU zero-transfer), and `.flat` (read/write view on contiguous arrays; staged writeback on transposed views).
-  - Reduction and scan methods (`sum`, `prod`, `mean`, `max`, `min`, `all`, `any`, `var`, `std`, `argmax`, `argmin`, `cumsum`, `cumprod`) accept `out=`; `var` and `std` accept both `correction=` and `ddof=` (mutually exclusive) plus `dtype=`.
+- **`ndarray` method surface & Python protocols:**
+  - `pahoe.Array` now exposes `transpose`, `swapaxes`, `squeeze`, `ptp` (axis/keepdims/out), `ravel("C"/"F")`, `flatten("C"/"F")`, `copy(order=...)`, `reshape(*shape, order="C", copy=None)`, `astype(dtype, order="K", casting="unsafe", subok=True, copy=True)`, `tobytes(order="C")`, `choose(choices, out=None, mode="raise")`, `diagonal`, `trace`, `clip` (`min`/`max` + legacy `a_min`/`a_max`), `round`, `take`, `put`, `repeat`, `compress`, `nonzero`, `dot`, `conjugate`, `partition` (in-place, returns `None`), `argpartition`, `sort` (in-place, returns `None`, enforces `.writeable` and rejects `order=`), `argsort`, `searchsorted`, `item`, `tolist`, `fill` (in-place, GPU zero-transfer), `.flags` / `setflags(write=...)`, and `.flat` (read/write view on contiguous arrays; staged writeback on transposed views).
+  - Reduction and scan methods (`sum`, `prod`, `mean`, `max`, `min`, `all`, `any`, `var`, `std`, `argmax`, `argmin`, `cumsum`, `cumprod`) accept `out=`; `sum`/`prod`/`max`/`min` accept keyword `initial=` and `where=`, `all`/`any`/`mean` accept keyword `where=`, and `var`/`std` accept `where=`, `mean=`, `dtype=`, plus mutually exclusive `correction=` and `ddof=`.
+  - Python protocols: `__contains__`, `== None` / `!= None` / incomparable objects (returning `False`/`True` while preserving foreign deferral first), `__divmod__` / `__rdivmod__`, 0-d `__format__`, GPU-resident `copy.copy` / `copy.deepcopy`, and `pickle` (`__reduce_ex__` / `_unpickle_array`).
 - **Observability & opt-in CPU fallback (`staged_ops`, `pahoe.cpu_fallback()`):**
   - `DeviceStats.staged_ops` (and `AdvisedReport.staged_ops`) count host-staged op fallbacks separately from user `asarray()` / `.to_numpy()` transfers; `DeviceStats.__str__` appends `| staged_ops=...` when non-zero, and `PAHOE_TRACE=1` emits `[pahoe-trace] staged op=...`.
   - Default behavior stays **fail-loud** (`NotImplemented` → `TypeError` for unimplemented ops; `RuntimeError` mentioning `shaderFloat64` when `float64`/`complex128` is used on a device without `shaderFloat64`). Wrap blocks in **`with pahoe.cpu_fallback():`** (thread-local, nestable with `cpu_fallback(False)`) to opt into host NumPy staging for unimplemented ops and missing `shaderFloat64` while keeping foreign deferral intact.
@@ -37,7 +39,7 @@
 | --- | --- | --- |
 | `a[1:]` / `a[:, 1:]` / `a[::-1]` / `a[:, ::2]` / `a[0]` / `a[..., None]` | view sharing memory | **O(1) strided view** sharing `_storage_buffer` (`.base is a`) |
 | `a.T` / `a.mT` / `transpose` / `swapaxes` / `moveaxis` / `flip*` / `rot90` / `squeeze` / `expand_dims` | view sharing memory | **O(1) strided view** sharing `_storage_buffer` (`.base is a`) |
-| `broadcast_to` / `diagonal` | read-only view | **O(1) read-only view** (`writeable=False`; writes raise `ValueError`) |
+| `broadcast_to` / `diagonal` / `sliding_window_view` | read-only view | **O(1) read-only view** (`writeable=False`; writes raise `ValueError`; `sliding_window_view(..., writeable=True)` opts into writes) |
 | `np.reshape(a, ...)` / `reshape(..., copy=False)` / `ravel()` | view when compatible | **O(1) view** when chunk-compatible; `copy=False` raises `ValueError` otherwise; default copies into owning array (`.base is None`) |
 | `b = a.T; b[0, 0] = 77` / `s = a[0]; s[0] = 99` / `s += 10` | mutates `a` | **mutates `a`** in-place via backing buffer |
 | `a[1:] = a[:-1]` / `a[:] = a[::-1]` / `a.T[...] = a` / `np.copyto(a[1:], a[:-1])` | overlap-safe | **overlap-safe** (copies RHS when `src._storage_buffer is dst._storage_buffer`) |
@@ -54,17 +56,17 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 
 ### AMD Custom GPU 0405 (RADV VANGOGH) — Mesa 26.2.0-devel (Vulkan 1.4.350)
 
-*Post-hardening (`shaders/array/unary.slang` + `binary.slang`, commit `d98657c`):*
+*Post-hardening (`shaders/array/unary.slang` + `binary.slang`, commits `d98657c`, `4a660ce`):*
 
 | Op | Domain | Max ULP | Median ULP | Max rel err | Max abs err (vs f64) |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `exp` | `[-20, 20]` | **1** *(was 15)* | 0.0 | 1.12e-07 | 4.30e+01 |
 | `exp2` | `[-100, 100]` | 1 | 0.0 | 7.96e-08 | 5.11e+22 |
 | `expm1` | `[-10, 10]` | 2 | 0.0 | 1.18e-07 | 1.70e-03 |
-| `log` | `[1e-30, 1e30]` | 2 | 1.0 | 1.60e-07 | 9.19e-06 |
-| `log2` | `[1e-30, 1e30]` | 1 | 0.0 | 1.19e-07 | 7.63e-06 |
-| `log10` | `[1e-30, 1e30]` | 2 | 1.0 | 2.10e-07 | 4.59e-06 |
-| `log1p` | `[-0.999, 1e4]` | 7 | 1.0 | 7.58e-07 | 2.05e-06 |
+| `log` | `[1e-30, 1e30]` | 2 | 0.0 | 1.97e-07 | 3.84e-06 |
+| `log2` | `[1e-30, 1e30]` | 3 | 0.0 | 2.26e-07 | 1.03e-05 |
+| `log10` | `[1e-30, 1e30]` | 3 | 0.0 | 2.27e-07 | 3.25e-06 |
+| `log1p` | `[-0.999, 1e4]` | 6 | 0.0 | 6.47e-07 | 1.47e-06 |
 | `sqrt` | `[0, 1e10]` | 1 | 0.0 | 9.04e-08 | 6.92e-03 |
 | `cbrt` | `[-1e10, 1e10]` | 1 | 0.0 | 7.67e-08 | 1.60e-04 |
 | `sinh` | `[-15, 15]` | 2 | 0.0 | 1.37e-07 | 1.48e-01 |
@@ -114,7 +116,7 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 | `atan` | `[-1e4, 1e4]` | **1** *(was 86 builtin)* | — |
 | `asinh` | `[-1e4, 1e4]` | 5 | — |
 | `acosh` | `[1, 1e4]` | 2 | — |
-| `atanh` | `[-0.999, 0.999]` | 4 | — |
+| `atanh` | `[-0.999, 0.999]` | 3 | — |
 
 - **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `8.84e-04`, NumPy abs err vs `f64` = `2.13e-04` (`4.2×` NumPy err).
 
