@@ -297,4 +297,4 @@ See [`examples/quickstart.py`](examples/quickstart.py) for the runnable NumPy dr
 
 ---
 
-[Docs & Repo Layout](docs/README.md) · [Contributing](CONTRIBUTING.md) · [License: MIT](LICENSE)
+[Docs & Repo Layout](docs/README.md) · [Contributing](CONTRIBUTING.md) · [License: MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

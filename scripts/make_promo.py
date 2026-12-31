@@ -543,7 +543,7 @@ def _build_panels() -> list[Image.Image]:
     body_font = _font(FONT_REG, 24)
     d.multiline_text(
         (TEXT_X, 356),
-        "The 1-dependency Vulkan + Slang\nGPU bridge for Python.",
+        "GPU NumPy and custom Slang kernels\non Linux — NumPy is the contract.",
         font=body_font,
         fill=TEXT,
         spacing=10,
