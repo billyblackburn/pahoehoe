@@ -96,13 +96,12 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 ## Why this shape?
 
-**pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
+**Python steers, Slang/Vulkan computes, `numpy` is the contract.** Not a new framework — a thin bridge to the GPU driver Linux already ships.
 
-- **Runs on standard upstream Linux drivers.** Targets the Mesa/Vulkan stack already shipped on most desktop distros — including rolling and fast-moving releases like **Arch, Fedora, and SteamOS** (primary: AMD **RADV** on consumer Radeons and APUs; also Intel **ANV**, NVIDIA, and CPU Lavapipe). Slang is bundled — no multi-gigabyte vendor compute SDK to install, and no pinning your system to an older LTS kernel.
-- **Consumer AMD is the gap.** AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) (`hipDF`, `hipMM`, `hipRAFT`, `hipVS`, `dask-hip`) is packaged and supported for **Instinct datacenter GPUs only** (`MI210`–`MI355X`); consumer Radeons and Ryzen AI APUs are outside its supported install matrix (hipDF 26.03 lists experimental source-build support for some `gfx1100`/`gfx1101`/`gfx1200`/`gfx1201` targets, not packaged consumer support). `pahoehoe` isn’t a drop-in replacement for them — it brings NumPy/Array-API compute and custom Slang kernels to consumer Radeons and APUs over stock Mesa RADV, with no ROCm install.
-- **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
-- **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares tensors (zero-copy `kDLVulkan` across Vulkan contexts; CPU-staged for frameworks without `kDLVulkan`); Arrow C Data & Stream meet columnar engines at the host capsule boundary; Linux DMA-BUF/DRM sync (`pahoe.Image`) shares GPU memory zero-copy with FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
-- **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; host-staged fallback ops count in `device.stats().staged_ops`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 by default, with opt-in `with pahoe.cpu_fallback():` for host staging (preserving foreign deferral).
+- **Stock Linux drivers.** Targets Mesa/Vulkan on Arch, Fedora, and SteamOS (primary: AMD **RADV**; also Intel **ANV**, NVIDIA, CPU Lavapipe). Slang is bundled — no vendor compute SDK or LTS kernel pin.
+- **Consumer AMD is the gap.** AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) is packaged for Instinct datacenter GPUs, not consumer Radeons/APUs *(see FAQ below)*. `pahoehoe` isn’t a drop-in for it — it brings NumPy and custom Slang kernels to consumer hardware over Mesa RADV.
+- **`numpy` is the only dep.** Everything else is opt-in, lazy, or protocol-based (Array API, NEP-13/18, DLPack, Arrow, DMA-BUF).
+- **Honest fallbacks.** Unimplemented `np.*` calls return `NotImplemented` by default; host-staged ops count in `device.stats().staged_ops`, with opt-in `with pahoe.cpu_fallback():`.
 
 ### How it differs
 
