@@ -8,7 +8,7 @@
 
 **GPU NumPy and custom Slang kernels on Linux using stock Mesa.**
 
-Built for AMD APUs and consumer Radeons (RADV), and Intel Arc (ANV) — plus NVIDIA and CPU Lavapipe — with `numpy` as the contract and only dependency, bundled Slang/Vulkan compute, and provable conformance across Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
+Runs on AMD APUs and consumer Radeons (RADV), Intel Arc (ANV), NVIDIA, and CPU Lavapipe. Only requires `numpy` — Slang is bundled, and compatibility is tested against Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=4" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
@@ -34,7 +34,10 @@ X   = np.fft.rfft2(x)                 # complex64 GPU FFT
 np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
 
-> **Dtype, precision & view contract:** `pahoe.asarray(np_ndarray)` preserves the exact NumPy dtype (`float64`/`complex128` raise on GPUs without `shaderFloat64` unless inside `with pahoe.cpu_fallback():` — never silently downcast). Python lists/scalars follow Array API defaults (`float32`, `complex64`, `int32`, `bool`); pass `dtype=pahoe.float64` to opt into 64-bit. Basic slicing, transposes, flips, `broadcast_to`/`diagonal` (read-only), and compatible `reshape` return **true O(1) strided views** with overlap-safe writes (`.strides`, `.base`, `.writeable`, `.contiguous()`), and hardened `float32` trig/exp/hyperbolic kernels (`exp` 1 ULP, `tanh` 2–3 ULP, wide-range `sin`/`cos` `~1.2e-7` up to `1e9`) ship with **documented tolerances, not bitwise identity** — see [`docs/standards/numpy-differences.md`](docs/standards/numpy-differences.md) and [`docs/standards/numpy-protocol.md`](docs/standards/numpy-protocol.md).
+> **Dtypes, views & precision:**
+> - **Dtypes:** `pahoe.asarray(np_ndarray)` keeps the exact dtype (`float64`/`complex128` raise without `shaderFloat64` unless inside `with pahoe.cpu_fallback():`). Python lists and scalars default to `float32`, `complex64`, `int32`, `bool`; pass `dtype=pahoe.float64` to opt in.
+> - **Views:** Basic slicing, transposes, flips, `broadcast_to`/`diagonal` (read-only), and compatible `reshape` return O(1) strided views with overlap-safe writes.
+> - **Precision:** Documented tolerances, not bitwise identity — hardened `float32` kernels (`exp` 1 ULP, `tanh` 2–3 ULP, wide-range `sin`/`cos` `~1.2e-7` up to `1e9`). Details: [`numpy-differences.md`](docs/standards/numpy-differences.md) · [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
 
 Each call compiles to a pure Slang compute shader — e.g. `np.exp(x)` (`pahoe.show(k_exp)`):
 
@@ -96,22 +99,22 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 ## Why this shape?
 
-**Python steers, Slang/Vulkan computes, `numpy` is the contract.** Not a new framework — a thin bridge to the GPU driver Linux already ships.
+**Not a new framework** — it runs NumPy and custom Slang kernels on the GPU driver Linux already ships.
 
-- **Stock Linux drivers.** Targets Mesa/Vulkan on Arch, Fedora, and SteamOS (primary: AMD **RADV**; also Intel **ANV**, NVIDIA, CPU Lavapipe). Slang is bundled — no vendor compute SDK or LTS kernel pin.
-- **Consumer AMD is the gap.** AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) is packaged for Instinct datacenter GPUs, not consumer Radeons/APUs *(see FAQ below)*. `pahoehoe` isn’t a drop-in for it — it brings NumPy and custom Slang kernels to consumer hardware over Mesa RADV.
-- **`numpy` is the only dep.** Everything else is opt-in, lazy, or protocol-based (Array API, NEP-13/18, DLPack, Arrow, DMA-BUF).
-- **Honest fallbacks.** Unimplemented `np.*` calls return `NotImplemented` by default; host-staged ops count in `device.stats().staged_ops`, with opt-in `with pahoe.cpu_fallback():`.
+- **Stock Linux drivers.** Uses Mesa/Vulkan on Arch, Fedora, and SteamOS (primary: AMD **RADV**; also Intel **ANV**, NVIDIA, CPU Lavapipe). Slang is bundled — no vendor SDK or older LTS kernel needed.
+- **Built for consumer AMD.** AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) targets Instinct datacenter GPUs, not consumer Radeons or APUs *(see FAQ below)*. `pahoehoe` isn’t a drop-in for it — it fills the NumPy and Slang kernel gap over Mesa RADV.
+- **Only requires `numpy`.** Everything else is optional, lazy, or connected through open standards (Array API, NEP-13/18, DLPack, Arrow, DMA-BUF).
+- **No silent CPU fallbacks.** Unimplemented `np.*` calls return `NotImplemented` by default. Host-staged ops show up in `device.stats().staged_ops`, and `with pahoe.cpu_fallback():` is opt-in.
 
 ### How it differs
 
-| Project | Primary shape | Where pahoehoe differs |
+| Project | What it is | Where pahoehoe differs |
 | --- | --- | --- |
-| **CuPy** | NumPy-compatible array library on CUDA/ROCm | Cross-vendor Vulkan/Linux bridge with Arrow and DMA-BUF handoff |
-| **JAX / PyTorch** | Full array/ML frameworks and compilers | Thin runtime; upstream libraries own the framework |
-| **Numba / Triton** | JIT/DSL kernel compilers | Prebuilt Slang/Vulkan runtime with array, data, and media ports |
-| **wgpu-py / raw Vulkan** | Low-level GPU API access | Adds NumPy/Array API semantics, DLPack/Arrow, and `pahoe.Image` |
-| **Taichi** | Embedded DSL with its own compiler/runtime | Standards-first; plugs into existing Python libraries |
+| **CuPy** | GPU NumPy for CUDA/ROCm | Runs on Linux Vulkan; adds Arrow and DMA-BUF handoff |
+| **JAX / PyTorch** | Full ML/array frameworks | Stays small so your existing libraries keep control |
+| **Numba / Triton** | JIT kernel compilers | Bundles Slang/Vulkan with array, data, and media interop |
+| **wgpu-py / raw Vulkan** | Low-level GPU bindings | Adds NumPy/Array API arrays, DLPack/Arrow, and `pahoe.Image` |
+| **Taichi** | Its own language and runtime | Built around standard Python array APIs |
 
 > *Built for humans and coding agents — [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
@@ -145,7 +148,7 @@ Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/
 
 ## Core primitives, four open standards
 
-One C11 Vulkan + Slang runtime — with vendored `vkinterop` as internal plumbing — exposes two sibling core primitives: `pahoe.Array` (`VkBuffer` tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (`VkImage` 2D / NV12 images & samplers).
+One runtime exposes two core types — `pahoe.Array` (tensors) and [`pahoe.Image`](docs/design/pahoe-image.md) (2D / NV12 images & samplers) — backed by Vulkan, Slang, and vendored `vkinterop`.
 
 | Standard | Entry point & status |
 | --- | --- |
