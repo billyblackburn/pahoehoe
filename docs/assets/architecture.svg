@@ -72,23 +72,23 @@
   <text x="352" y="336" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle" fill="#eff6ff">NumPy</text>
   <text x="352" y="353" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="11" text-anchor="middle" fill="#bfdbfe">NEP-13 / 18 on GPU</text>
 
-  <!-- Row 3: Lazy plugins (indigo) + 2D / Media consumers (cyan) -->
-  <rect x="22" y="368" width="103" height="54" rx="9" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.4"/>
-  <text x="73.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#eef2ff">NetworkX</text>
-  <text x="73.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#c7d2fe">backend="pahoe"</text>
-  <text x="73.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#a5b4fc">GPU graphs</text>
+  <!-- Row 3: Lazy plugins (fuchsia) + 2D / Media consumers (cyan) -->
+  <rect x="22" y="368" width="103" height="54" rx="9" fill="#1f1126" stroke="#e879f9" stroke-width="1.6"/>
+  <text x="73.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#fdf4ff">NetworkX</text>
+  <text x="73.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#f5d0fe">backend="pahoe"</text>
+  <text x="73.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#f0abfc">GPU graphs</text>
 
-  <rect x="133" y="368" width="103" height="54" rx="9" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.4"/>
-  <text x="184.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#eef2ff">Zarr v3</text>
-  <text x="184.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.2" text-anchor="middle" fill="#c7d2fe">zarr.codecs</text>
-  <text x="184.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#a5b4fc">GPU codecs</text>
+  <rect x="133" y="368" width="103" height="54" rx="9" fill="#1f1126" stroke="#e879f9" stroke-width="1.6"/>
+  <text x="184.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#fdf4ff">Zarr v3</text>
+  <text x="184.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.2" text-anchor="middle" fill="#f5d0fe">zarr.codecs</text>
+  <text x="184.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#f0abfc">GPU codecs</text>
 
-  <rect x="244" y="368" width="103" height="54" rx="9" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.4"/>
-  <text x="295.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#eef2ff">Awkward</text>
-  <text x="295.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#c7d2fe">pahoe.awkward</text>
-  <text x="295.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#a5b4fc">Ragged GPU</text>
+  <rect x="244" y="368" width="103" height="54" rx="9" fill="#1f1126" stroke="#e879f9" stroke-width="1.6"/>
+  <text x="295.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#fdf4ff">Awkward</text>
+  <text x="295.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#f5d0fe">pahoe.awkward</text>
+  <text x="295.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#f0abfc">Ragged GPU</text>
 
-  <rect x="355" y="368" width="103" height="54" rx="9" fill="#0b1b22" stroke="#22d3ee" stroke-width="1.5"/>
+  <rect x="355" y="368" width="103" height="54" rx="9" fill="#08242e" stroke="#22d3ee" stroke-width="1.8"/>
   <text x="406.5" y="387" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" text-anchor="middle" fill="#ecfeff">2D / Media</text>
   <text x="406.5" y="401" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.2" text-anchor="middle" fill="#bae6fd">FFmpeg · Gst</text>
   <text x="406.5" y="414" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8" text-anchor="middle" fill="#7dd3fc">Wayland · EGL</text>
@@ -102,7 +102,7 @@
   <text x="128" y="530" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#fff7ed">pahoe.Array</text>
   <text x="128" y="548" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="9.5" text-anchor="middle" fill="#fed7aa">VkBuffer · linear tensors</text>
 
-  <rect x="246" y="508" width="212" height="58" rx="9" fill="#0b1b22" stroke="#22d3ee" stroke-width="1.5"/>
+  <rect x="246" y="508" width="212" height="58" rx="9" fill="#08242e" stroke="#22d3ee" stroke-width="1.8"/>
   <text x="352" y="527" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="13.5" font-weight="700" text-anchor="middle" fill="#ecfeff">pahoe.Image</text>
   <text x="352" y="543" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.9" text-anchor="middle" fill="#a5f3fc">VkImage · 2D / NV12 · Samplers</text>
   <text x="352" y="557" font-family="Consolas, Liberation Mono, Menlo, monospace" font-size="8.9" text-anchor="middle" fill="#67e8f9">DMA_BUF · OPAQUE_FD</text>
