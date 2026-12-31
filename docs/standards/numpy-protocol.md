@@ -17,17 +17,17 @@
   - Supports GPU `out=` (including self-aliasing, broadcasting, `casting=` validation, `where=` paired with `out=`, `where=` without `out=` with deterministic zero-fill at `False` positions, and multi-output `out=(q, r)` / `(q, None)`).
   - Defers cleanly (`NotImplemented`) to third-party `__array_ufunc__` objects (in `inputs`, `out=`, or `where=`) and `np.ndarray` subclasses (e.g. `np.ma.MaskedArray`), both in `__array_ufunc__` and Python arithmetic/bitwise/comparison/`@` operators — even inside `pahoe.cpu_fallback()`.
 - **NEP-18 (`__array_function__`):**
-  - Registers **237 unique handlers** covering **194 / 218** top-level `np` NEP-18 array functions (only **`2` explicit `NotImplemented`**: `apply_along_axis`, `apply_over_axes`; `22` out of scope), **29 / 31** `np.linalg` functions (only `tensorinv`/`tensorsolve` explicit `NotImplemented`), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
-  - Newly added zero-download shape/index handlers include `np.einsum_path`, `np.min_scalar_type`, `np.diag_indices_from`, `np.tril_indices_from`, `np.triu_indices_from`, and GPU-native `np.ix_`; `np.broadcast_arrays` and `np.meshgrid` now return `tuple` to match NumPy 2.5.5. Additional numeric handlers (`block`, `choose`, `convolve`, `correlate`, `delete`, `insert`, `interp`, `unwrap`, `lexsort`, `sort_complex`, `place`, `putmask`, `resize`, `trim_zeros`, `vander`, `unravel_index`, `ravel_multi_index`, `histogram_bin_edges`, `histogram2d`, `histogramdd`, `packbits`, `unpackbits`, `i0`, `piecewise`, `linspace`, `logspace`, `geomspace`) stage through NumPy for exact parity and increment `DeviceStats.staged_ops`.
+  - Registers **241 unique handlers** covering **196 / 218** top-level `np` NEP-18 array functions (`22` out of scope, **0** explicit `NotImplemented`), **31 / 31** `np.linalg` functions (`tensorinv`/`tensorsolve` now stage through NumPy), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
+  - Newly added zero-download shape/index handlers include `np.einsum_path`, `np.min_scalar_type`, `np.diag_indices_from`, `np.tril_indices_from`, `np.triu_indices_from`, GPU-native `np.ix_`, and staged `np.apply_along_axis`/`np.apply_over_axes`; `np.broadcast_arrays` and `np.meshgrid` now return `tuple` to match NumPy 2.5.5. Additional numeric handlers (`block`, `choose`, `convolve`, `correlate`, `delete`, `insert`, `interp`, `unwrap`, `lexsort`, `sort_complex`, `place`, `putmask`, `resize`, `trim_zeros`, `vander`, `unravel_index`, `ravel_multi_index`, `histogram_bin_edges`, `histogram2d`, `histogramdd`, `packbits`, `unpackbits`, `i0`, `piecewise`, `linspace`, `logspace`, `geomspace`) stage through NumPy for exact parity and increment `DeviceStats.staged_ops`.
   - Supports GPU `out=` across reductions, `clip`, `round`, `concatenate`, `stack`, `trace`, `dot`, `outer`, scans, quantiles, `take`, `compress`, `ptp`, `fix`, `isposinf`/`isneginf`, `nanargmax`/`nanargmin`, `nancumsum`/`nancumprod`, `choose`, and `einsum`.
   - Defers cleanly to `np.ndarray` subclasses and foreign `__array_function__` types (`t is np.ndarray`, not `issubclass(t, np.ndarray)`).
 - **`ndarray` method surface:**
-  - `pahoe.Array` now exposes `transpose`, `swapaxes`, `squeeze`, `ravel("C"/"F")`, `flatten("C"/"F")`, `diagonal`, `trace`, `clip` (`min`/`max` + legacy `a_min`/`a_max`), `round`, `take`, `put`, `repeat`, `compress`, `nonzero`, `dot`, `conjugate`, `partition` (in-place, returns `None`), `argpartition`, `sort` (in-place, returns `None`, enforces `.writeable` and rejects `order=`), `argsort`, `searchsorted`, `item`, `tolist`, `fill` (in-place, GPU zero-transfer), and `.flat` (read/write view on contiguous arrays; staged writeback on transposed views).
+  - `pahoe.Array` now exposes `transpose`, `swapaxes`, `squeeze`, `ptp` (axis/keepdims/out), `ravel("C"/"F")`, `flatten("C"/"F")`, `diagonal`, `trace`, `clip` (`min`/`max` + legacy `a_min`/`a_max`), `round`, `take`, `put`, `repeat`, `compress`, `nonzero`, `dot`, `conjugate`, `partition` (in-place, returns `None`), `argpartition`, `sort` (in-place, returns `None`, enforces `.writeable` and rejects `order=`), `argsort`, `searchsorted`, `item`, `tolist`, `fill` (in-place, GPU zero-transfer), and `.flat` (read/write view on contiguous arrays; staged writeback on transposed views).
   - Reduction and scan methods (`sum`, `prod`, `mean`, `max`, `min`, `all`, `any`, `var`, `std`, `argmax`, `argmin`, `cumsum`, `cumprod`) accept `out=`; `var` and `std` accept both `correction=` and `ddof=` (mutually exclusive) plus `dtype=`.
 - **Observability & opt-in CPU fallback (`staged_ops`, `pahoe.cpu_fallback()`):**
   - `DeviceStats.staged_ops` (and `AdvisedReport.staged_ops`) count host-staged op fallbacks separately from user `asarray()` / `.to_numpy()` transfers; `DeviceStats.__str__` appends `| staged_ops=...` when non-zero, and `PAHOE_TRACE=1` emits `[pahoe-trace] staged op=...`.
   - Default behavior stays **fail-loud** (`NotImplemented` → `TypeError` for unimplemented ops; `RuntimeError` mentioning `shaderFloat64` when `float64`/`complex128` is used on a device without `shaderFloat64`). Wrap blocks in **`with pahoe.cpu_fallback():`** (thread-local, nestable with `cpu_fallback(False)`) to opt into host NumPy staging for unimplemented ops and missing `shaderFloat64` while keeping foreign deferral intact.
-- **Residency & manifest:** composed NEP-13 + NEP-18 GPU hot-path pipelines run with zero host transfers between initial upload and final download (verified via `Device.stats()` and `PAHOE_TRACE=1`). `tests/conformance/numpy_protocol/test_numpy_manifest.py` machine-checks every ufunc and callable in `np.__all__`, `np.linalg.__all__`, and `np.fft.__all__` into disjoint `supported`, `out_of_scope`, `host_only`, and `explicit_not_implemented` buckets, executes an exhaustive callable parity check across all `105 + 194 + 29 + 16 = 344` supported entries, and checks the 13-dtype promotion/casting matrix.
+- **Residency & manifest:** composed NEP-13 + NEP-18 GPU hot-path pipelines run with zero host transfers between initial upload and final download (verified via `Device.stats()` and `PAHOE_TRACE=1`). `tests/conformance/numpy_protocol/test_numpy_manifest.py` machine-checks every ufunc and callable in `np.__all__`, `np.linalg.__all__`, and `np.fft.__all__` into disjoint `supported`, `out_of_scope`, `host_only`, and `explicit_not_implemented` buckets, executes an exhaustive callable parity check across all `105 + 196 + 31 + 16 = 348` supported entries, and checks the 13-dtype promotion/casting matrix.
 
 ## Array model: copies, views & aliasing
 
@@ -77,12 +77,12 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 | `sin` | `[0, 1e9]` | n/a (near zeros) | — | — | **1.24e-07** |
 | `cos` | `[0, 1e9]` | n/a (near zeros) | — | — | **1.25e-07** |
 | `tan` | `[-1.5, 1.5]` | 3 | 0.0 | 1.96e-07 | 1.81e-06 |
-| `asin` | `[-1, 1]` | n/a (near zeros) | — | — | 3.29e-06 |
-| `acos` | `[-1, 1]` | n/a (near zeros) | — | — | 3.45e-06 |
-| `atan` | `[-1e4, 1e4]` | 86 *(builtin)* | 0.0 | 8.43e-06 | 1.58e-06 |
+| `asin` | `[-1, 1]` | n/a (near zeros) | — | — | 1.44e-07 *(was 3.29e-06)* |
+| `acos` | `[-1, 1]` | n/a (near zeros) | — | — | 3.06e-07 *(was 3.45e-06)* |
+| `atan` | `[-1e4, 1e4]` | **1** *(was 86 builtin)* | 0.0 | 8.44e-08 | 1.04e-07 |
 | `asinh` | `[-1e4, 1e4]` | 5 | 0.0 | 5.33e-07 | 1.13e-06 |
 | `acosh` | `[1, 1e4]` | 2 | 0.0 | 1.51e-07 | 1.18e-06 |
-| `atanh` | `[-0.999, 0.999]` | **5** *(was 16,649)* | 1.0 | 3.98e-07 | 6.66e-07 |
+| `atanh` | `[-0.999, 0.999]` | **4** *(was 16,649)* | 0.0 | 4.34e-07 | 4.20e-07 |
 
 - **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `7.62e-04`, NumPy abs err vs `f64` = `2.13e-04` (`3.6×` NumPy err).
 
@@ -93,9 +93,9 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 | `exp` | `[-20, 20]` | **1** *(was 17)* | — |
 | `exp2` | `[-100, 100]` | 3 | — |
 | `expm1` | `[-10, 10]` | 2 | — |
-| `log` | `[1e-30, 1e30]` | 251 *(med 0.0, rel 1.85e-05)* | — |
-| `log2` | `[1e-30, 1e30]` | 181 | — |
-| `log10` | `[1e-30, 1e30]` | 218 | — |
+| `log` | `[1e-30, 1e30]` | **2** *(was 251)* | — |
+| `log2` | `[1e-30, 1e30]` | **3** *(was 181)* | — |
+| `log10` | `[1e-30, 1e30]` | **3** *(was 218)* | — |
 | `log1p` | `[-0.999, 1e4]` | 6 | — |
 | `sqrt` | `[0, 1e10]` | 0 | — |
 | `cbrt` | `[-1e10, 1e10]` | 1 | — |
@@ -109,9 +109,9 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 | `sin` | `[0, 1e9]` | n/a (near zeros) | 1.30e-07 |
 | `cos` | `[0, 1e9]` | n/a (near zeros) | 1.28e-07 |
 | `tan` | `[-1.5, 1.5]` | 3 | — |
-| `asin` | `[-1, 1]` | n/a (near zeros) | 3.29e-06 |
-| `acos` | `[-1, 1]` | n/a (near zeros) | 3.45e-06 |
-| `atan` | `[-1e4, 1e4]` | 86 *(builtin)* | — |
+| `asin` | `[-1, 1]` | n/a (near zeros) | **1.63e-07** *(was 3.29e-06)* |
+| `acos` | `[-1, 1]` | n/a (near zeros) | **2.80e-07** *(was 3.45e-06)* |
+| `atan` | `[-1e4, 1e4]` | **1** *(was 86 builtin)* | — |
 | `asinh` | `[-1e4, 1e4]` | 5 | — |
 | `acosh` | `[1, 1e4]` | 2 | — |
 | `atanh` | `[-0.999, 0.999]` | 4 | — |
@@ -120,8 +120,8 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 
 *Driver coverage note:* Intel ANV and NVIDIA rows are not yet recorded from `check_numerical_accuracy.py` (run it via `VK_DRIVER_FILES=...` on those hosts to append verified measurements).
 
-- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64`, 256-bit Payne–Hanek for `|x| > 64`), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`log`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, `atan2`-based scalar `asin`/`acos`, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`. Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
-- **Known gaps:** real `float32` `atan` still delegates to the Vulkan builtin (`86 ULP`), Lavapipe's `log`/`log2`/`log10` builtins hit `181–251 ULP` in extreme ranges (median `0.0`), and `float32` reductions use parallel GPU tree summation rather than pairwise/Kahan accumulation.
+- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64`, 256-bit Payne–Hanek for `|x| > 64`), custom `log`/`log2`/`log10`/`log1p` (integer subnormal normalization + atanh polynomial), `atan`/`atan2`/`asin`/`acos` (range-reduced degree-19 polynomial), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`. Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
+- **Known gaps:** `float32` reductions use parallel GPU tree summation rather than pairwise/Kahan accumulation (2M-element sum error ~3.6–4.2× NumPy), `log1p` reaches 6 ULP on the wide `[-0.999, 1e4]` range, and `asinh` remains at 5 ULP.
 
 ## Known limitations / host-staged fallbacks
 
@@ -129,7 +129,7 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
   - *Why:* Avoiding separate shader variants for 7 extra integer widths keeps SPIR-V compile time and runtime complexity small while preserving exact results.
 - **Complex & >4D paths:** `complex128` transcendentals/`pow`, general `eig`/`eigvals`, >4D shape ops, and sub-32-bit packed slice assignment use host-staged fallbacks for correctness.
   - *Why:* Guarantees exact IEEE/LAPACK parity without inflating kernel maintenance for low-frequency edge paths.
-- **Unimplemented calls:** only `apply_along_axis`, `apply_over_axes`, `np.linalg.tensorinv`, `np.linalg.tensorsolve`, and datetime-only `np.isnat` return `NotImplemented` cleanly by default so NumPy's protocol negotiation fails loudly or defers as specified. Wrap code in `with pahoe.cpu_fallback():` to opt into host NumPy staging (counted in `DeviceStats.staged_ops`).
+- **Unimplemented calls:** every top-level and `np.linalg` NEP-18 array callable now dispatches (the last four — `np.apply_along_axis`, `np.apply_over_axes`, `np.linalg.tensorinv`, `np.linalg.tensorsolve` — stage through NumPy and count in `staged_ops`). Only datetime-only `np.isnat`, out-of-scope helpers (`np.save*`, `np.poly*`, text/datetime/printing utilities), and unsupported kwargs/subset forms return `NotImplemented` cleanly by default. Wrap code in `with pahoe.cpu_fallback():` to opt into host NumPy staging for out-of-scope calls and missing `shaderFloat64` (counted in `DeviceStats.staged_ops`).
   - *Why:* Returning `NotImplemented` by default avoids silently paying CPU round-trips or masking missing GPU kernels.
 
 ## Reproduce / verify

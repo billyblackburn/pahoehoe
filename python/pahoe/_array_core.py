@@ -2094,6 +2094,17 @@ class Array:
     def argmin(self, axis: Optional[int] = None, keepdims: bool = False, out: Optional["Array"] = None) -> "Array":
         return self._call_with_out(argmin, np.argmin, out, (), {"axis": axis, "keepdims": keepdims})
 
+    def ptp(self, axis: Optional[int] = None, out: Optional["Array"] = None, keepdims: bool = False) -> "Array":
+        if out is not None and not isinstance(out, Array):
+            raise TypeError(f"out must be a pahoe.Array or None, got {type(out).__name__}")
+        if self.dtype == bool_:
+            raise TypeError(
+                "numpy boolean subtract, the `-` operator, is not supported, "
+                "use the bitwise_xor, the `^` operator, or the logical_xor function instead."
+            )
+        res = max(self, axis=axis, keepdims=keepdims) - min(self, axis=axis, keepdims=keepdims)
+        return _maybe_out(res, out)
+
     def cumsum(self, axis: Optional[int] = None, dtype: Optional[object] = None, out: Optional["Array"] = None) -> "Array":
         return self._call_with_out(cumsum, np.cumsum, out, (), {"axis": axis, "dtype": dtype})
 

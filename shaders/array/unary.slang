@@ -19,7 +19,11 @@ interface IUnaryOp {
 }
 
 static const float U_PI = 3.14159265358979323846f;
+static const float U_PIO2 = 1.57079632679489661923f;
+static const float U_PIO4 = 0.78539816339744830962f;
 static const float U_LN2 = 0.69314718055994530942f;
+static const float U_LN2_HI = 0.693145751953125f;
+static const float U_LN2_LO = 1.4286068203094172e-6f;
 
 // 2/pi in 256-bit fixed point (k = 0 -> LSW, k = 7 -> MSW) for float32 Payne-Hanek.
 uint u_ph_lsb_word(uint k) {
@@ -146,6 +150,50 @@ float u_exp_f32(float x) {
     return p * asfloat(uint(k1 + 127) << 23u) * asfloat(uint(k2 + 127) << 23u);
 }
 
+// Accurate float32 natural log via integer subnormal normalization, exponent/mantissa
+// reduction to [sqrt(0.5), sqrt(2)], and atanh-series polynomial with split ln(2).
+float u_log_f32(float x) {
+    uint bits = asuint(x);
+    uint mag = bits & 0x7FFFFFFFu;
+    if (mag > 0x7F800000u) return x;
+    if (mag == 0u) return asfloat(0xFF800000u);
+    if ((bits & 0x80000000u) != 0u) return asfloat(0x7FC00000u);
+    if (mag == 0x7F800000u) return x;
+    int e;
+    uint mbits;
+    if ((mag & 0x7F800000u) == 0u) {
+        uint m = mag;
+        e = -126;
+        while ((m & 0x00800000u) == 0u) {
+            m <<= 1u;
+            e -= 1;
+        }
+        mbits = (m & 0x007FFFFFu) | 0x3F800000u;
+    } else {
+        e = int((mag >> 23u) & 0xFFu) - 127;
+        mbits = (mag & 0x007FFFFFu) | 0x3F800000u;
+    }
+    float m = asfloat(mbits);
+    if (m > 1.4142135623730951f) {
+        m *= 0.5f;
+        e += 1;
+    }
+    float t = (m - 1.0f) / (m + 1.0f);
+    float t2 = t * t;
+    float p = 1.0f / 17.0f;
+    p = fma(p, t2, 1.0f / 15.0f);
+    p = fma(p, t2, 1.0f / 13.0f);
+    p = fma(p, t2, 1.0f / 11.0f);
+    p = fma(p, t2, 1.0f / 9.0f);
+    p = fma(p, t2, 1.0f / 7.0f);
+    p = fma(p, t2, 1.0f / 5.0f);
+    p = fma(p, t2, 1.0f / 3.0f);
+    p = fma(p, t2, 1.0f);
+    float poly = 2.0f * t * p;
+    float ef = float(e);
+    return fma(ef, U_LN2_HI, poly + ef * U_LN2_LO);
+}
+
 float u_log1p_f32(float x) {
     if (isnan(x) || x < -1.0f) return asfloat(0x7FC00000u);
     if (x == -1.0f) return asfloat(0xFF800000u);
@@ -153,33 +201,45 @@ float u_log1p_f32(float x) {
     if (x == 0.0f) return x;
     float u = 1.0f + x;
     if (u == 1.0f) return x;
-    return log(u) * (x / (u - 1.0f));
+    return u_log_f32(u) * (x / (u - 1.0f));
+}
+
+float u_atan_poly(float t) {
+    float t2 = t * t;
+    float p = -1.0f / 19.0f;
+    p = fma(p, t2, 1.0f / 17.0f);
+    p = fma(p, t2, -1.0f / 15.0f);
+    p = fma(p, t2, 1.0f / 13.0f);
+    p = fma(p, t2, -1.0f / 11.0f);
+    p = fma(p, t2, 1.0f / 9.0f);
+    p = fma(p, t2, -1.0f / 7.0f);
+    p = fma(p, t2, 1.0f / 5.0f);
+    p = fma(p, t2, -1.0f / 3.0f);
+    p = fma(p, t2, 1.0f);
+    return t * p;
+}
+
+// Accurate float32 atan via range reduction to |t| <= tan(pi/8) + degree-19 odd polynomial.
+float u_atan_f32(float x) {
+    if (isnan(x)) return x;
+    uint bits = asuint(x);
+    float ax = abs(x);
+    float r;
+    if (ax <= 0.41421356237309503f) {
+        r = u_atan_poly(ax);
+    } else if (ax <= 2.414213562373095f) {
+        r = U_PIO4 + u_atan_poly((ax - 1.0f) / (ax + 1.0f));
+    } else {
+        r = U_PIO2 - u_atan_poly(1.0f / ax);
+    }
+    if (ax == 0.0f) return x;
+    return ((bits & 0x80000000u) != 0u) ? -r : r;
 }
 
 struct Neg : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return -x; } }
 struct Abs : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return abs(x); } }
 struct Exp : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return u_exp_f32(x); } }
-struct Log : IUnaryOp {
-    static float apply(float x, uint i, float p0, float p1) {
-        uint bits = asuint(x);
-        uint mag = bits & 0x7FFFFFFFu;
-        if (mag > 0x7F800000u) return x;
-        if (mag == 0u) return asfloat(0xFF800000u);
-        if ((bits & 0x80000000u) != 0u) return asfloat(0x7FC00000u);
-        if ((mag & 0x7F800000u) == 0u) {
-            // Normalize positive subnormal purely in integer ops so FTZ drivers cannot flush to -inf.
-            uint m = mag;
-            int e = -126;
-            while ((m & 0x00800000u) == 0u) {
-                m <<= 1u;
-                e -= 1;
-            }
-            float norm = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
-            return log(norm) + float(e) * U_LN2;
-        }
-        return log(x);
-    }
-}
+struct Log : IUnaryOp     { static float apply(float x, uint i, float p0, float p1) { return u_log_f32(x); } }
 struct Sqrt : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
         uint bits = asuint(x);
@@ -265,8 +325,8 @@ struct Expm1 : IUnaryOp {
         return u_exp_f32(x) - 1.0f;
     }
 }
-struct Log2 : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return log2(x); } }
-struct Log10 : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return log10(x); } }
+struct Log2 : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return u_log_f32(x) * 1.4426950408889634f; } }
+struct Log10 : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return u_log_f32(x) * 0.4342944819032518f; } }
 struct Log1p : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
         return u_log1p_f32(x);
@@ -318,23 +378,26 @@ struct Cosh : IUnaryOp {
         return 0.5f * (e + 1.0f / e);
     }
 }
-// asin/acos via atan2 + sqrt avoids Intel ANV's low-accuracy Asin/Acos approximations (~4e-4 rel near +-1).
+// asin/acos via the same accurate atan + sqrt; avoids driver Asin/Acos/Atan2 builtins.
 struct Asin : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
         if (x == 0.0f) return x;
         float t = (1.0f - x) * (1.0f + x);
         float d = (t < 0.0f) ? asfloat(0x7FC00000u) : sqrt(t);
-        return atan2(x, d);
+        float r = u_atan_f32(abs(x) / d);
+        return (x < 0.0f) ? -r : r;
     }
 }
 struct Acos : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
         float t = (1.0f - x) * (1.0f + x);
         float d = (t < 0.0f) ? asfloat(0x7FC00000u) : sqrt(t);
-        return atan2(d, x);
+        if (x > 0.0f) return u_atan_f32(d / x);
+        if (x == 0.0f) return U_PIO2;
+        return U_PI - u_atan_f32(d / (-x));
     }
 }
-struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return atan(x); } }
+struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return u_atan_f32(x); } }
 struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return (x == 0.0f) ? x : asinh(x); } }
 struct Acosh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return acosh(x); } }
 struct Atanh : IUnaryOp {

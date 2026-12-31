@@ -48,7 +48,8 @@ SUPPORTED_UFUNCS = frozenset({
 # ---------------------------------------------------------------------------
 
 SUPPORTED_NP_NEP18 = frozenset({
-    "all", "allclose", "amax", "amin", "angle", "any", "append", "argmax", "argmin",
+    "all", "allclose", "amax", "amin", "angle", "any", "append", "apply_along_axis",
+    "apply_over_axes", "argmax", "argmin",
     "argpartition", "argsort", "argwhere", "around", "array_equal", "array_equiv",
     "array_split", "astype", "atleast_1d", "atleast_2d", "atleast_3d", "average",
     "bincount", "block", "broadcast_arrays", "broadcast_shapes", "broadcast_to", "can_cast",
@@ -91,18 +92,17 @@ OUT_OF_SCOPE_NP_NEP18 = frozenset({
     "save", "savetxt", "savez", "savez_compressed",
 })
 
-EXPLICIT_NOT_IMPLEMENTED_NP_NEP18 = frozenset({
-    "apply_along_axis", "apply_over_axes",
-})
+EXPLICIT_NOT_IMPLEMENTED_NP_NEP18 = frozenset()
 
 SUPPORTED_LINALG_NEP18 = frozenset({
     "cholesky", "cond", "cross", "det", "diagonal", "eig", "eigh", "eigvals", "eigvalsh",
     "inv", "lstsq", "matmul", "matrix_norm", "matrix_power", "matrix_rank",
     "matrix_transpose", "multi_dot", "norm", "outer", "pinv", "qr", "slogdet", "solve",
-    "svd", "svdvals", "tensordot", "trace", "vecdot", "vector_norm",
+    "svd", "svdvals", "tensordot", "tensorinv", "tensorsolve", "trace", "vecdot",
+    "vector_norm",
 })
 
-EXPLICIT_NOT_IMPLEMENTED_LINALG_NEP18 = frozenset({"tensorinv", "tensorsolve"})
+EXPLICIT_NOT_IMPLEMENTED_LINALG_NEP18 = frozenset()
 
 SUPPORTED_FFT_NEP18 = frozenset({
     "fft", "fft2", "fftn", "fftshift", "hfft", "ifft", "ifft2", "ifftn", "ifftshift",
@@ -172,31 +172,28 @@ def test_numpy_nep18_manifest_is_exhaustive():
 
 
 def test_explicit_not_implemented_ops_fail_loudly(dev):
-    """Remaining explicit NotImplemented NEP-18 ops fail loudly by default and work inside cpu_fallback()."""
+    """No top-level/linalg NEP-18 callables remain explicitly unimplemented; new handlers stage cleanly."""
+    assert EXPLICIT_NOT_IMPLEMENTED_NP_NEP18 == frozenset()
+    assert EXPLICIT_NOT_IMPLEMENTED_LINALG_NEP18 == frozenset()
     a = pahoe.asarray(np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32), device=dev)
-    b = pahoe.asarray(np.array([1.0, 2.0], dtype=np.float32), device=dev)
     m = pahoe.asarray(np.eye(2, dtype=np.float32), device=dev)
-    m4 = pahoe.asarray(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), device=dev)
+    m4_np = np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2)
+    m4 = pahoe.asarray(m4_np, device=dev)
     samples = {
         "apply_along_axis": (lambda: np.apply_along_axis(np.sum, 0, m), np.apply_along_axis(np.sum, 0, np.eye(2, dtype=np.float32))),
         "apply_over_axes": (lambda: np.apply_over_axes(np.sum, m, [0]), np.apply_over_axes(np.sum, np.eye(2, dtype=np.float32), [0])),
-        "tensorinv": (lambda: np.linalg.tensorinv(m4), np.linalg.tensorinv(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2))),
-        "tensorsolve": (lambda: np.linalg.tensorsolve(m4, m), np.linalg.tensorsolve(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), np.eye(2, dtype=np.float32))),
+        "tensorinv": (lambda: np.linalg.tensorinv(m4), np.linalg.tensorinv(m4_np)),
+        "tensorsolve": (lambda: np.linalg.tensorsolve(m4, m), np.linalg.tensorsolve(m4_np, np.eye(2, dtype=np.float32))),
     }
-    for name, (call, _) in samples.items():
-        with pytest.raises(TypeError):
-            call()
-    # Confirm opt-in cpu_fallback() runs them and increments staged_ops.
     dev.reset_stats()
-    with pahoe.cpu_fallback():
-        for name, (call, ref) in samples.items():
-            got = call()
-            assert isinstance(got, pahoe.Array), name
-            np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-5, atol=1e-5)
+    for name, (call, ref) in samples.items():
+        got = call()
+        assert isinstance(got, pahoe.Array), name
+        np.testing.assert_allclose(got.to_numpy(), ref, rtol=1e-5, atol=1e-5)
     assert dev.stats().staged_ops >= len(samples)
-    # Sanity check invalid-shape call fails cleanly outside fallback.
-    with pytest.raises(TypeError):
-        np.linalg.tensorsolve(m, b)
+    # Sanity check invalid-shape call fails cleanly (LinAlgError, not silent fallback).
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.tensorsolve(m, m)
     assert a.shape == (4,)
 
 
@@ -649,6 +646,14 @@ def test_strict_numpy_dtype_promotion_and_validation(dev):
     # ptp on bool rejects boolean subtract like NumPy
     with pytest.raises(TypeError, match="boolean subtract"):
         np.ptp(pahoe.asarray(np.array([True, False, True], dtype=np.bool_), device=dev))
+    with pytest.raises(TypeError, match="boolean subtract"):
+        pahoe.asarray(np.array([True, False], dtype=np.bool_), device=dev).ptp()
+
+    # ndarray.ptp method parity incl. axis/keepdims/out
+    ptp_out = pahoe.empty((2,), dtype=pahoe.float32, device=dev)
+    assert f32.ptp(axis=1, keepdims=False, out=ptp_out) is ptp_out
+    np.testing.assert_allclose(ptp_out.to_numpy(), np.ptp(f32.to_numpy(), axis=1))
+    assert f32.ptp().shape == ()
 
     # 0-d outputs stay 0-d pahoe.Array (GPU-resident) rather than host NumPy scalars
     z0_f = pahoe.asarray(np.float32(3.0), device=dev)
@@ -844,6 +849,8 @@ def test_all_manifest_ops_callable_parity(dev):
         "angle": lambda: (np.angle(c1), np.angle(c1_np)),
         "any": lambda: (np.any(b1), np.any(b1_np)),
         "append": lambda: (np.append(f1, f2), np.append(f1_np, f2_np)),
+        "apply_along_axis": lambda: (np.apply_along_axis(np.sum, 0, m), np.apply_along_axis(np.sum, 0, m_np)),
+        "apply_over_axes": lambda: (np.apply_over_axes(np.sum, m, [0]), np.apply_over_axes(np.sum, m_np, [0])),
         "argmax": lambda: (np.argmax(f1), np.argmax(f1_np)),
         "argmin": lambda: (np.argmin(f1), np.argmin(f1_np)),
         "argpartition": lambda: (np.take_along_axis(f1, np.argpartition(f1, 1)[1:2], axis=0), np.take_along_axis(f1_np, np.argpartition(f1_np, 1)[1:2], axis=0)),
@@ -1076,6 +1083,8 @@ def test_all_manifest_ops_callable_parity(dev):
         "svd": lambda: (np.linalg.svd(sq)[1], np.linalg.svd(sq_np)[1]),
         "svdvals": lambda: (np.linalg.svdvals(sq), np.linalg.svdvals(sq_np)),
         "tensordot": lambda: (np.linalg.tensordot(m, m.T, axes=1), np.linalg.tensordot(m_np, m_np.T, axes=1)),
+        "tensorinv": lambda: (np.linalg.tensorinv(pahoe.asarray(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), device=dev)), np.linalg.tensorinv(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2))),
+        "tensorsolve": lambda: (np.linalg.tensorsolve(pahoe.asarray(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), device=dev), sq), np.linalg.tensorsolve(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), sq_np)),
         "trace": lambda: (np.linalg.trace(sq), np.linalg.trace(sq_np)),
         "vecdot": lambda: (np.linalg.vecdot(f1, f2), np.linalg.vecdot(f1_np, f2_np)),
         "vector_norm": lambda: (np.linalg.vector_norm(f1), np.linalg.vector_norm(f1_np)),

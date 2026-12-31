@@ -878,16 +878,18 @@ def test_staged_ops_and_cpu_fallback(dev, monkeypatch):
     assert rep.staged_ops >= 2
     assert "staged op" in rep.summary()
 
-    # Nested cpu_fallback(False) restores fail-loud default.
-    m4 = pahoe.asarray(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), device=dev)
+    # Nested cpu_fallback(False) restores fail-loud default for out-of-scope calls.
     with pytest.raises(TypeError):
-        np.linalg.tensorinv(m4)
+        np.array2string(a)
     with pahoe.cpu_fallback():
-        got = np.linalg.tensorinv(m4)
-        assert isinstance(got, pahoe.Array)
+        assert np.array2string(a) == "[1. 2. 3. 4.]"
         with pahoe.cpu_fallback(False):
             with pytest.raises(TypeError):
-                np.linalg.tensorinv(m4)
+                np.array2string(a)
+    # tensorinv is now a regular staged handler (no fallback needed to dispatch).
+    m4 = pahoe.asarray(np.eye(4, dtype=np.float32).reshape(2, 2, 2, 2), device=dev)
+    got = np.linalg.tensorinv(m4)
+    assert isinstance(got, pahoe.Array)
 
     # Foreign deferral MUST still win inside cpu_fallback().
     foreign = _ForeignUfuncObj()

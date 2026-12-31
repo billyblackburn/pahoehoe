@@ -35,17 +35,120 @@ float f_copysign(float a, float b) {
     return asfloat((asuint(a) & 0x7FFFFFFFu) | (asuint(b) & 0x80000000u));
 }
 
+float f_atan_poly_f32(float t) {
+    float t2 = t * t;
+    float p = -1.0f / 19.0f;
+    p = fma(p, t2, 1.0f / 17.0f);
+    p = fma(p, t2, -1.0f / 15.0f);
+    p = fma(p, t2, 1.0f / 13.0f);
+    p = fma(p, t2, -1.0f / 11.0f);
+    p = fma(p, t2, 1.0f / 9.0f);
+    p = fma(p, t2, -1.0f / 7.0f);
+    p = fma(p, t2, 1.0f / 5.0f);
+    p = fma(p, t2, -1.0f / 3.0f);
+    p = fma(p, t2, 1.0f);
+    return t * p;
+}
+
+float f_atan_f32(float x) {
+    if (isnan(x)) return x;
+    uint bits = asuint(x);
+    float ax = abs(x);
+    float r;
+    if (ax <= 0.41421356237309503f) {
+        r = f_atan_poly_f32(ax);
+    } else if (ax <= 2.414213562373095f) {
+        r = 0.78539816339744830962f + f_atan_poly_f32((ax - 1.0f) / (ax + 1.0f));
+    } else {
+        r = 1.57079632679489661923f - f_atan_poly_f32(1.0f / ax);
+    }
+    if (ax == 0.0f) return x;
+    return ((bits & 0x80000000u) != 0u) ? -r : r;
+}
+
 float f_atan2(float y, float x) {
     if (isnan(y) || isnan(x)) return asfloat(0x7FC00000u);
-    if (y == 0.0f) {
-        bool x_neg = (asuint(x) & 0x80000000u) != 0u;
-        return x_neg ? f_copysign(3.14159265358979323846f, y) : y;
-    }
+    uint xb = asuint(x);
+    uint yb = asuint(y);
+    uint x_mag = xb & 0x7FFFFFFFu;
+    uint y_mag = yb & 0x7FFFFFFFu;
+    bool x_neg = (xb & 0x80000000u) != 0u;
+    if (y_mag == 0u) return x_neg ? f_copysign(3.14159265358979323846f, y) : y;
     if (isinf(y) && isinf(x)) {
-        bool x_neg = (asuint(x) & 0x80000000u) != 0u;
         return f_copysign(x_neg ? 2.35619449019234492885f : 0.78539816339744830962f, y);
     }
-    return atan2(y, x);
+    if (isinf(y)) return f_copysign(1.57079632679489661923f, y);
+    if (isinf(x)) return x_neg ? f_copysign(3.14159265358979323846f, y) : f_copysign(0.0f, y);
+    if (x_mag == 0u) return f_copysign(1.57079632679489661923f, y);
+    float ratio;
+    if (y_mag < 0x00800000u || x_mag < 0x00800000u) {
+        // Normalize subnormals via integer bit shifts so FTZ drivers do not treat them as zero.
+        int ey = 0;
+        int ex = 0;
+        float ay = abs(y);
+        float ax = abs(x);
+        if (y_mag < 0x00800000u) {
+            uint m = y_mag;
+            ey = -126;
+            while ((m & 0x00800000u) == 0u) { m <<= 1u; ey -= 1; }
+            ay = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
+        }
+        if (x_mag < 0x00800000u) {
+            uint m = x_mag;
+            ex = -126;
+            while ((m & 0x00800000u) == 0u) { m <<= 1u; ex -= 1; }
+            ax = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
+        }
+        int de = ey - ex;
+        if (de > 127) ratio = asfloat(0x7F800000u);
+        else if (de < -126) ratio = 0.0f;
+        else ratio = (ay / ax) * asfloat(uint(de + 127) << 23u);
+    } else {
+        ratio = abs(y) / abs(x);
+    }
+    float a = f_atan_f32(ratio);
+    if (!x_neg) return f_copysign(a, y);
+    return f_copysign(3.14159265358979323846f - a, y);
+}
+
+float f_log_f32(float x) {
+    uint bits = asuint(x);
+    uint mag = bits & 0x7FFFFFFFu;
+    if (mag > 0x7F800000u) return x;
+    if (mag == 0u) return asfloat(0xFF800000u);
+    if ((bits & 0x80000000u) != 0u) return asfloat(0x7FC00000u);
+    if (mag == 0x7F800000u) return x;
+    int e;
+    uint mbits;
+    if ((mag & 0x7F800000u) == 0u) {
+        uint m = mag;
+        e = -126;
+        while ((m & 0x00800000u) == 0u) {
+            m <<= 1u;
+            e -= 1;
+        }
+        mbits = (m & 0x007FFFFFu) | 0x3F800000u;
+    } else {
+        e = int((mag >> 23u) & 0xFFu) - 127;
+        mbits = (mag & 0x007FFFFFu) | 0x3F800000u;
+    }
+    float m = asfloat(mbits);
+    if (m > 1.4142135623730951f) {
+        m *= 0.5f;
+        e += 1;
+    }
+    float t = (m - 1.0f) / (m + 1.0f);
+    float t2 = t * t;
+    float p = 1.0f / 17.0f;
+    p = fma(p, t2, 1.0f / 15.0f);
+    p = fma(p, t2, 1.0f / 13.0f);
+    p = fma(p, t2, 1.0f / 11.0f);
+    p = fma(p, t2, 1.0f / 9.0f);
+    p = fma(p, t2, 1.0f / 7.0f);
+    p = fma(p, t2, 1.0f / 5.0f);
+    p = fma(p, t2, 1.0f / 3.0f);
+    p = fma(p, t2, 1.0f);
+    return fma(float(e), 0.693145751953125f, 2.0f * t * p + float(e) * 1.4286068203094172e-6f);
 }
 
 float f_logaddexp(float a, float b) {
@@ -55,7 +158,7 @@ float f_logaddexp(float a, float b) {
     if (hi == lo && isinf(hi)) return hi;
     float e = exp(lo - hi);
     float u = 1.0f + e;
-    return hi + ((u == 1.0f) ? e : log(u) * (e / (u - 1.0f)));
+    return hi + ((u == 1.0f) ? e : f_log_f32(u) * (e / (u - 1.0f)));
 }
 
 float f_signed_zero_f32(float x) {

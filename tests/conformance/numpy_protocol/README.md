@@ -13,13 +13,13 @@ conformance tests live here:
   `DeviceStats.staged_ops`, opt-in `pahoe.cpu_fallback()`, and zero-transfer residency via `Device.stats()`.
 - [`test_numpy_manifest.py`](test_numpy_manifest.py) — machine-checked `np.__all__` / `np.linalg` /
   `np.fft` manifest covering `105/105` numeric top-level ufuncs (`100` native Vulkan + `5`
-  explicitly host-staged), `237` registered NEP-18 handlers (`194/218` top-level `np`, `2` explicit
-  `NotImplemented`), exhaustive callable parity check across all `344` supported entries, 13-dtype
+  explicitly host-staged), `241` registered NEP-18 handlers (`196/218` top-level `np`, `0` explicit
+  `NotImplemented`), exhaustive callable parity check across all `348` supported entries, 13-dtype
   promotion/casting matrix, `may_share_memory`/`shares_memory`/`copyto`/`fill_diagonal` parity, and
   direct-dunder `NotImplemented` + foreign deferral checks.
 - [`test_numerical_parity.py`](test_numerical_parity.py) — differential parity tests vs CPU NumPy
-  and `float64` reference for hardened `float32` trig/exp/hyperbolic/wide-range trig, subnormals and
-  signed zeros, `float64`/`complex64` specials, and IEEE `divide`/`atan2` edge cases.
+  and `float64` reference for hardened `float32` trig/exp/hyperbolic/log/atan/asin/acos/wide-range trig,
+  subnormals and signed zeros, `float64`/`complex64` specials, and IEEE `divide`/`atan2` edge cases.
 
 Run directly with `pytest -v tests/conformance/numpy_protocol/`. Broader parity coverage remains
 in [`tests/test_array.py`](../../test_array.py), [`tests/test_ops.py`](../../test_ops.py),

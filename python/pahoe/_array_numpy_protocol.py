@@ -2198,3 +2198,11 @@ for _sp_obj, _sp_name in (
     (np.geomspace, "geomspace"),
 ):
     _implements(_sp_obj)(_make_staged_space_handler(_sp_obj, _sp_name))
+
+for _fn_obj, _fn_name in (
+    (np.apply_along_axis, "apply_along_axis"),
+    (np.apply_over_axes, "apply_over_axes"),
+    (np.linalg.tensorinv, "linalg.tensorinv"),
+    (np.linalg.tensorsolve, "linalg.tensorsolve"),
+):
+    _implements(_fn_obj)(_make_staged_handler(_fn_obj, _fn_name))

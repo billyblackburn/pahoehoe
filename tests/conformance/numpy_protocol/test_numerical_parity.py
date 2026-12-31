@@ -55,6 +55,13 @@ def test_float32_hardened_exp_hyperbolic_and_wide_trig(dev):
     check_ulp(np.sinh, np.linspace(-15.0, 15.0, n), np.sinh, 4, "sinh[-15,15]")
     check_ulp(np.cosh, np.linspace(-15.0, 15.0, n), np.cosh, 4, "cosh[-15,15]")
     check_ulp(np.tan, np.linspace(-1.5, 1.5, n), np.tan, 12, "tan[-1.5,1.5]")
+    log_x = np.geomspace(1e-30, 1e30, n).astype(np.float32)
+    check_ulp(np.log, log_x, np.log, 4, "log[1e-30,1e30]")
+    check_ulp(np.log2, log_x, np.log2, 5, "log2[1e-30,1e30]")
+    check_ulp(np.log10, log_x, np.log10, 5, "log10[1e-30,1e30]")
+    check_ulp(np.arctan, np.concatenate([np.linspace(-1e4, 1e4, n), np.geomspace(1e-30, 1e30, n // 2).astype(np.float32)]), np.arctan, 4, "atan")
+    check_ulp(np.arcsin, np.linspace(-1.0, 1.0, n), np.arcsin, 6, "asin[-1,1]")
+    check_ulp(np.arccos, np.linspace(-1.0, 1.0, n), np.arccos, 6, "acos[-1,1]")
 
     # Wide-range sin/cos (Payne-Hanek + 3-part Cody-Waite) must stay accurate past 1e5 and 1e9.
     for lo, hi in ((-math.pi, math.pi), (0.0, 1e5), (0.0, 1e9), (-1e9, -1e5)):
@@ -144,6 +151,21 @@ def test_binary_edge_cases_and_reductions_parity(dev):
     a = np.array([-np.inf, -7.5, -1.0, -0.0, 0.0, 1.0, 7.5, np.inf, np.nan], dtype=np.float32)
     b = np.array([-2.0, -3.0, 0.0, -0.0, 2.0, 3.0, -0.0, 1.0, 2.0], dtype=np.float32)
     ga, gb = pahoe.asarray(a, device=dev), pahoe.asarray(b, device=dev)
+
+    # atan2 over all special-value sign combinations + subnormal coordinates (FTZ-safe zero checks).
+    special = np.array(
+        [np.nan, np.inf, -np.inf, -2.0, -1.0, -0.0, 0.0, 1.0, 2.0,
+         np.nextafter(np.float32(0.0), np.float32(1.0)), -np.nextafter(np.float32(0.0), np.float32(1.0))],
+        dtype=np.float32,
+    )
+    yy, xx = np.meshgrid(special, special, indexing="ij")
+    got_xy = np.arctan2(pahoe.asarray(yy.ravel(), device=dev), pahoe.asarray(xx.ravel(), device=dev)).to_numpy()
+    ref_xy = np.arctan2(yy.ravel(), xx.ravel())
+    assert np.array_equal(np.isnan(got_xy), np.isnan(ref_xy))
+    assert np.array_equal(np.isinf(got_xy), np.isinf(ref_xy))
+    fin_xy = np.isfinite(ref_xy)
+    np.testing.assert_allclose(got_xy[fin_xy], ref_xy[fin_xy], rtol=1e-5, atol=1e-6)
+    np.testing.assert_array_equal(np.signbit(got_xy[ref_xy == 0]), np.signbit(ref_xy[ref_xy == 0]))
 
     for fn in (np.divide, np.floor_divide, np.remainder, np.fmod, np.arctan2, np.hypot, np.logaddexp, np.logaddexp2, np.nextafter, np.copysign):
         with np.errstate(all="ignore"):
