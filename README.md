@@ -11,7 +11,7 @@
 Runs on the stock Linux Vulkan stack (AMD RADV primary, plus Intel ANV, NVIDIA, and CPU Lavapipe) with provable conformance across Apache Arrow, DLPack, Array API, and NumPy ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/hero.svg?v=18" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="480" />
+  <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=1" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
 </p>
 
 ## See it in action
