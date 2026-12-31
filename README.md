@@ -98,7 +98,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 **pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
 
-- **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD consumer Radeons and APUs, primary target) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
+- **Runs on standard upstream Linux drivers.** Targets the Mesa/Vulkan stack already shipped on most desktop distros — including rolling and fast-moving releases like **Arch, Fedora, and SteamOS** (primary: AMD **RADV** on consumer Radeons and APUs; also Intel **ANV**, NVIDIA, and CPU Lavapipe). Slang is bundled — no multi-gigabyte vendor compute SDK to install, and no pinning your system to an older LTS kernel.
 - **Consumer AMD is the gap.** AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) (`hipDF`, `hipMM`, `hipRAFT`, `hipVS`, `dask-hip`) is packaged and supported for **Instinct datacenter GPUs only** (`MI210`–`MI355X`); consumer Radeons and Ryzen AI APUs are outside its supported install matrix (hipDF 26.03 lists experimental source-build support for some `gfx1100`/`gfx1101`/`gfx1200`/`gfx1201` targets, not packaged consumer support). `pahoehoe` isn’t a drop-in replacement for them — it brings NumPy/Array-API compute and custom Slang kernels to consumer Radeons and APUs over stock Mesa RADV, with no ROCm install.
 - **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
 - **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares tensors (zero-copy `kDLVulkan` across Vulkan contexts; CPU-staged for frameworks without `kDLVulkan`); Arrow C Data & Stream meet columnar engines at the host capsule boundary; Linux DMA-BUF/DRM sync (`pahoe.Image`) shares GPU memory zero-copy with FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
@@ -116,7 +116,8 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 > *Built for humans and coding agents — [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
-## FAQ: Using AMD Data Science on a consumer Radeon or Ryzen AI APU?
+<details>
+<summary><strong>FAQ: Using AMD Data Science (hipDF / hipRAFT / hipVS) on a consumer Radeon or Ryzen AI APU?</strong></summary>
 
 **Short answer: AMD’s Data Science packages are configured and supported for Instinct datacenter GPUs, not consumer Radeons or Ryzen AI APUs.**
 
@@ -124,6 +125,8 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 - **Nuance:** hipDF 26.03 added **experimental source-build support** for RDNA targets `gfx1100`, `gfx1101` (RDNA3) and `gfx1200`, `gfx1201` (RDNA4); it is experimental, hipDF-only, and not packaged/supported consumer hardware. The other Data Science components (`hipMM`, `hipRAFT`, `hipVS`, `dask-hip`) are officially Instinct-targeted; community source-build experiments exist (e.g. hipVS on RX 7900 XTX), but they are not supported consumer packages.
 - **Core ROCm** supports select recent Radeon RX (e.g. RX 7900/9000 series) and Ryzen AI Max/300 APUs (including Ryzen AI 300 support in ROCm 10.2) on specific Ubuntu releases, but core ROCm driver support does not imply the Data Science packages support those cards.
 - `pahoehoe` is **not** a drop-in replacement for hipDF’s DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip. It is a NumPy/Array-API compute and custom Slang kernel runtime over stock Mesa RADV on consumer Radeon GPUs/APUs (plus Intel Arc ANV, NVIDIA, and CPU Lavapipe), with `numpy` as the only required Python dependency. If you need GPU DataFrames or vector search specifically, hipDF/hipVS on Instinct or CPU pandas/Polars/DuckDB remain the relevant tools.
+
+</details>
 
 ## Performance snapshot (GPU vs CPU NumPy)
 
