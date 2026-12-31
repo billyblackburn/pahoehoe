@@ -97,7 +97,7 @@ def _pack_i32_to_validity(flags: Array, dev: Device) -> Tuple[Optional[Buffer], 
     nw = _num_words(n)
     out_v = dev.buffer((nw,), np.uint32)
     kern = dev.cached_kernel(shader_path(_TABLE_SHADER), entry="pack_i32_to_bits", num_buffers=4, push_bytes=32)
-    f_i32 = flags if flags.dtype == arr_i32 else flags.astype(arr_i32)
+    f_i32 = (flags if flags.dtype == arr_i32 else flags.astype(arr_i32)).contiguous()
     push = _pack_table_pc(n, num_words=nw)
     kern.dispatch([f_i32.buffer, f_i32.buffer, f_i32.buffer, out_v], _grid1d(nw), push=push)
     return out_v, -1
@@ -107,6 +107,7 @@ def _take_validity_bits(col: Column, idx_gpu: Array, dev: Device) -> Tuple[Optio
     m = idx_gpu.size
     if m == 0:
         return None, 0
+    idx_gpu = idx_gpu.contiguous()
     nw = _num_words(m)
     out_v = dev.buffer((nw,), np.uint32)
     kern = dev.cached_kernel(shader_path(_TABLE_SHADER), entry="take_validity_bits", num_buffers=4, push_bytes=32)
@@ -126,6 +127,7 @@ def _column_from_i32_or_f32_or_f64(
     metadata: Optional[Mapping[str, str]] = None,
 ) -> Column:
     fld = ArrowField.make(name, arrow_dtype, nullable=True, metadata=metadata)
+    arr = arr.contiguous()
     itemsize = np.dtype(arr.dtype).itemsize
     return Column(
         fld,
@@ -337,6 +339,7 @@ def _take_column(col: Column, idx_gpu: Array, dev: Device) -> Column:
 
     if dt_name in _32BIT_PRIMS:
         assert col.values is not None and dt.numpy_dtype is not None
+        idx_gpu = idx_gpu.contiguous()
         out_vals = dev.buffer((m,), dt.numpy_dtype)
         kern = dev.cached_kernel(shader_path(_TABLE_SHADER), entry="gather_col_32", num_buffers=4, push_bytes=32)
         kern.dispatch(
@@ -351,6 +354,7 @@ def _take_column(col: Column, idx_gpu: Array, dev: Device) -> Column:
 
     if dt_name in _64BIT_PRIMS:
         assert col.values is not None and dt.numpy_dtype is not None
+        idx_gpu = idx_gpu.contiguous()
         out_vals = dev.buffer((m,), dt.numpy_dtype)
         kern = dev.cached_kernel(shader_path(_TABLE_SHADER), entry="gather_col_64", num_buffers=4, push_bytes=32)
         kern.dispatch(
@@ -365,6 +369,7 @@ def _take_column(col: Column, idx_gpu: Array, dev: Device) -> Column:
 
     if dt.is_boolean:
         assert col.values is not None
+        idx_gpu = idx_gpu.contiguous()
         tmp_buf = dev.buffer((m,), np.int32)
         kern = dev.cached_kernel(shader_path(_TABLE_SHADER), entry="gather_bool_to_i32", num_buffers=4, push_bytes=32)
         kern.dispatch(
@@ -524,6 +529,7 @@ def _seg_minmax_gpu(col_sorted: Column, valid_sorted: Array, spans_buf: Buffer, 
     dev = col_sorted.device
     dt_name = col_sorted.dtype.name
     has_v = 1 if col_sorted.validity is not None else 0
+    valid_sorted = valid_sorted.contiguous()
     if dt_name == "float32":
         out = dev.buffer((n_groups,), np.float32)
         k = dev.cached_kernel(shader_path(_TABLE_SHADER), entry="seg_minmax_f32", num_buffers=4, push_bytes=32)

@@ -400,9 +400,9 @@ def import_dlpack(
             and caps_src.device_uuid == caps_dst.device_uuid
             and obj.dtype != np.dtype(np.bool_)
         ):
-            if copy is False and not obj.buffer.is_external:
+            if copy is False and (not obj._is_exact_flat or not obj._storage_buffer.is_external):
                 raise BufferError(
-                    "Cannot import a non-shareable pahoe.Array across devices with copy=False. "
+                    "Cannot import a non-shareable or non-contiguous pahoe.Array across devices with copy=False. "
                     "Allocate with pahoe.dlpack.empty_shareable(...) for zero-copy sharing."
                 )
             cap = export_vulkan_dlpack(obj, copy=True if copy is True else None)
@@ -462,6 +462,13 @@ def export_vulkan_dlpack(
             "Use array.__dlpack__() for CPU-staged handoff."
         )
     code, bits, lanes = _check_vulkan_dtype(array.dtype, "DLPack export")
+    if not getattr(array, "_is_exact_flat", True):
+        if copy is False:
+            raise BufferError(
+                "Cannot zero-copy export a strided or offset view with copy=False. "
+                "Pass copy=None or copy=True to materialize a contiguous buffer first."
+            )
+        array = array.contiguous()
     if copy is False and not array.buffer.is_external:
         raise BufferError(
             "Cannot export a non-shareable pahoe.Array with copy=False. "
@@ -606,6 +613,13 @@ def export_external_buffer(
             "VK_KHR_external_memory_fd / vkinterop buffer support is missing."
         )
     _check_vulkan_dtype(array.dtype, "external buffer export")
+    if not getattr(array, "_is_exact_flat", True):
+        if copy is False:
+            raise BufferError(
+                "Cannot zero-copy export a strided or offset view with copy=False. "
+                "Pass copy=None or copy=True to materialize a contiguous buffer first."
+            )
+        array = array.contiguous()
     if copy is False and not array.buffer.is_external:
         raise BufferError(
             "Cannot export a non-shareable pahoe.Array with copy=False. "

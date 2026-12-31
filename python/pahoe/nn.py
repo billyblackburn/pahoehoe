@@ -41,6 +41,7 @@ def softmax(x: Array, axis: int = -1, *, log: bool = False) -> Array:
     D = x.shape[-1]
     rows = x.size // D
     dev = x.device
+    x = x.contiguous()
     out_buf = dev.buffer(x.shape, np.float32)
     entry = "softmax_last_w64" if D <= 1024 else "softmax_last"
     kern = dev.cached_kernel("array/ml.slang", entry=entry, num_buffers=4, push_bytes=24)
@@ -61,6 +62,8 @@ def rmsnorm(x: Array, weight: Array, eps: float = 1e-6) -> Array:
         raise ValueError(f"rmsnorm weight must have shape ({D},), got {weight.shape}")
     rows = x.size // D
     dev = x.device
+    x = x.contiguous()
+    weight = weight.contiguous()
     out_buf = dev.buffer(x.shape, np.float32)
     entry = "rmsnorm_last_w64" if D <= 1024 else "rmsnorm_last"
     kern = dev.cached_kernel("array/ml.slang", entry=entry, num_buffers=4, push_bytes=24)
@@ -76,6 +79,9 @@ def layernorm(x: Array, weight: Array, bias: Array, eps: float = 1e-5) -> Array:
         raise ValueError(f"layernorm weight/bias must have shape ({D},), got {weight.shape}/{bias.shape}")
     rows = x.size // D
     dev = x.device
+    x = x.contiguous()
+    weight = weight.contiguous()
+    bias = bias.contiguous()
     out_buf = dev.buffer(x.shape, np.float32)
     entry = "layernorm_last_w64" if D <= 1024 else "layernorm_last"
     kern = dev.cached_kernel("array/ml.slang", entry=entry, num_buffers=4, push_bytes=24)
@@ -111,6 +117,9 @@ def fused_attention(
     sc = (1.0 / math.sqrt(float(D))) if scale is None else float(scale)
 
     dev = q.device
+    q = q.contiguous()
+    k = k.contiguous()
+    v = v.contiguous()
     out_buf = dev.buffer(q.shape, np.float32)
     kern = dev.cached_kernel("array/ml.slang", entry="fused_attention", num_buffers=4, push_bytes=24)
     # aux2 bit 0 = causal; bit 1 = force the shared-memory sub-warp reduction
@@ -185,6 +194,10 @@ def conv1d(
     out_buf = dev.buffer(out_shape, np.float32)
     n = B * C_out * L_out
     if n > 0:
+        x = x.contiguous()
+        weight = weight.contiguous()
+        if bias is not None:
+            bias = bias.contiguous()
         kern = dev.cached_kernel(_TORCH_OPS_SHADER, entry="conv1d_f32", num_buffers=4, push_bytes=64)
         b_buf = bias.buffer if bias is not None else weight.buffer
         push = _pack_torch_pc(
@@ -226,6 +239,10 @@ def conv2d(
     out_buf = dev.buffer(out_shape, np.float32)
     n = B * C_out * H_out * W_out
     if n > 0:
+        x = x.contiguous()
+        weight = weight.contiguous()
+        if bias is not None:
+            bias = bias.contiguous()
         kern = dev.cached_kernel(_TORCH_OPS_SHADER, entry="conv2d_f32", num_buffers=4, push_bytes=64)
         b_buf = bias.buffer if bias is not None else weight.buffer
         push = _pack_torch_pc(
@@ -260,6 +277,7 @@ def _pool2d(
     out_buf = dev.buffer(out_shape, np.float32)
     n = B * C * H_out * W_out
     if n > 0:
+        x = x.contiguous()
         kern = dev.cached_kernel(_TORCH_OPS_SHADER, entry="pool2d_f32", num_buffers=4, push_bytes=64)
         push = _pack_torch_pc(
             n, C, 0, 0, H_out, W_out, sh, sw, ph, pw, 0, mode,
@@ -317,6 +335,11 @@ def group_norm(
     out_buf = dev.buffer(x.shape, np.float32)
     n_wg = B * G
     if n_wg > 0:
+        x = x.contiguous()
+        if weight is not None:
+            weight = weight.contiguous()
+        if bias is not None:
+            bias = bias.contiguous()
         kern = dev.cached_kernel(_TORCH_OPS_SHADER, entry="group_norm_f32", num_buffers=4, push_bytes=64)
         w_buf = weight.buffer if weight is not None else x.buffer
         b_buf = bias.buffer if bias is not None else x.buffer
@@ -410,6 +433,8 @@ def cross_entropy(
     dev = logits.device
     out_buf = dev.buffer((N,), np.float32)
     if N > 0:
+        logits = logits.contiguous()
+        targets = targets.contiguous()
         kern = dev.cached_kernel(_TORCH_OPS_SHADER, entry="cross_entropy_f32", num_buffers=4, push_bytes=64)
         push = _pack_torch_pc(N, C, 0, 0, 0, 0, 0, 0, int(ignore_index))
         kern.dispatch([logits.buffer, targets.buffer, logits.buffer, out_buf], ((N + 255) // 256, 1, 1), push=push)
@@ -471,8 +496,13 @@ def adamw_step(
     bc2_sqrt_inv = 1.0 / math.sqrt(1.0 - b2**t)
 
     n = param.size
+    if not param._writeable:
+        raise ValueError("assignment destination is read-only")
     if n > 0:
         dev = param.device
+        grad = grad.contiguous()
+        new_m = new_m.contiguous()
+        new_v = new_v.contiguous()
         kern = dev.cached_kernel(_TORCH_OPS_SHADER, entry="adamw_param_f32", num_buffers=4, push_bytes=64)
         bc1_u = struct.unpack("<I", struct.pack("<f", bc1_inv))[0]
         bc2_u = struct.unpack("<I", struct.pack("<f", bc2_sqrt_inv))[0]
@@ -482,7 +512,13 @@ def adamw_step(
             bc1_u, bc2_u, eps_u, 0,
             float(lr), float(weight_decay),
         )
-        kern.dispatch([grad.buffer, new_m.buffer, new_v.buffer, param.buffer], ((n + 255) // 256, 1, 1), push=push)
+        if param._is_exact_flat:
+            kern.dispatch([grad.buffer, new_m.buffer, new_v.buffer, param.buffer], ((n + 255) // 256, 1, 1), push=push)
+        else:
+            from ._array_core import _write_into
+            tmp = param.copy()
+            kern.dispatch([grad.buffer, new_m.buffer, new_v.buffer, tmp.buffer], ((n + 255) // 256, 1, 1), push=push)
+            _write_into(param, tmp, casting="unsafe")
     return param, new_m, new_v
 
 

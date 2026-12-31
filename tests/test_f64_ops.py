@@ -504,6 +504,8 @@ def test_device_stats_and_gpu_residency(dev, monkeypatch, capsys):
     for arr in (y, z, zt, zb, zc, red, mean_axis1, mx, am, pred, fin, close, srt, csum, q, final_arr):
         assert isinstance(arr, pahoe.Array)
     assert final_arr.shape == (4,)
+    assert final_arr.base is not None
+    final_arr = final_arr.contiguous()
 
     dev.reset_stats()
     got = final_arr.to_numpy()

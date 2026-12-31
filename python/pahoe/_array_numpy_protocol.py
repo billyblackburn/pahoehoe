@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import builtins
 import math
-from typing import Any, Callable
+from typing import Any, Callable, Tuple
 
 import numpy as np
 
@@ -293,8 +293,7 @@ def _np_reshape(a, shape=_NO_VALUE, order="C", *, copy=None, **kwargs):
         shape = kwargs.pop("newshape", _NO_VALUE)
     if shape is _NO_VALUE or kwargs:
         return NotImplemented
-    res = reshape(a, shape)
-    return res.copy() if copy is True else res
+    return reshape(a, shape, copy=copy)
 
 
 @_implements(np.ravel)
@@ -389,6 +388,153 @@ def _np_broadcast_arrays(*args, subok=False):
 @_implements(getattr(np, "broadcast_shapes", None))
 def _np_broadcast_shapes(*args):
     return broadcast_shapes(*args)
+
+
+def _elem_span(a: Array) -> Tuple[int, int]:
+    """Return inclusive ``(min_elem_idx, max_elem_idx)`` in ``a._storage_buffer``."""
+    lo = a._offset
+    hi = a._offset
+    for d, s in zip(a._shape, a._elem_strides):
+        if d <= 1 or s == 0:
+            continue
+        span = (d - 1) * s
+        if span < 0:
+            lo += span
+        else:
+            hi += span
+    return lo, hi
+
+
+@_implements(np.may_share_memory)
+def _np_may_share_memory(a, b, max_work=None):
+    if not isinstance(a, Array) or not isinstance(b, Array):
+        return False
+    if a._storage_buffer is not b._storage_buffer:
+        return False
+    if a.size == 0 or b.size == 0:
+        return False
+    a_lo, a_hi = _elem_span(a)
+    b_lo, b_hi = _elem_span(b)
+    return not (a_hi < b_lo or b_hi < a_lo)
+
+
+@_implements(np.shares_memory)
+def _np_shares_memory(a, b, max_work=None):
+    if not _np_may_share_memory(a, b):
+        return False
+    # Exact check when spans overlap: check intersection over element indices when small,
+    # otherwise fall back to safe exact bound check via host set for small arrays or overlap span.
+    a_lo, a_hi = _elem_span(a)
+    b_lo, b_hi = _elem_span(b)
+    if a._is_c_contiguous and b._is_c_contiguous:
+        return not (a_hi < b_lo or b_hi < a_lo)
+    lo = builtins.min(a_lo, b_lo)
+    hi = builtins.max(a_hi, b_hi)
+    if (hi - lo + 1) <= 65536:
+        idx = np.arange(lo, hi + 1, dtype=np.int64)
+        va = np.ndarray(a._shape, dtype=np.int64, buffer=idx, offset=(a._offset - lo) * 8, strides=tuple(s * 8 for s in a._elem_strides))
+        vb = np.ndarray(b._shape, dtype=np.int64, buffer=idx, offset=(b._offset - lo) * 8, strides=tuple(s * 8 for s in b._elem_strides))
+        return builtins.bool(np.intersect1d(va.ravel(), vb.ravel()).size > 0)
+    if a.size * b.size <= 16384:
+        def _elem_indices(arr: Array) -> np.ndarray:
+            out = np.full(arr._shape, arr._offset, dtype=np.int64)
+            for ax, (d, s) in enumerate(zip(arr._shape, arr._elem_strides)):
+                if d > 1 and s != 0:
+                    sh = [1] * arr.ndim
+                    sh[ax] = d
+                    out = out + (np.arange(d, dtype=np.int64).reshape(sh) * s)
+            return out.ravel()
+        return builtins.bool(np.intersect1d(_elem_indices(a), _elem_indices(b)).size > 0)
+    return True
+
+
+@_implements(np.copyto)
+def _np_copyto(dst, src, casting="same_kind", where=True):
+    if not isinstance(dst, Array):
+        return NotImplemented
+    if not dst._writeable:
+        raise ValueError("assignment destination is read-only")
+    src_arr = src if isinstance(src, Array) else asarray(np.asarray(src), device=dst.device)
+    if where is True or where is None:
+        from ._array_core import _write_into
+        _write_into(dst, src_arr, casting=casting)
+        return None
+    w_arr = where if isinstance(where, Array) else asarray(np.asarray(where, dtype=np.bool_), dtype=bool_, device=dst.device)
+    if w_arr.dtype != bool_:
+        w_arr = _cast(w_arr, bool_)
+    if src_arr.dtype != dst.dtype and not np.can_cast(src_arr.dtype, dst.dtype, casting=casting):
+        raise TypeError(
+            f"Cannot cast array data from dtype('{src_arr.dtype}') to dtype('{dst.dtype}') "
+            f"according to the rule '{casting}'"
+        )
+    src_b = broadcast_to(src_arr if src_arr.dtype == dst.dtype else _cast(src_arr, dst.dtype), dst.shape)
+    w_b = broadcast_to(w_arr, dst.shape)
+    from ._array_indexing import where as _where
+    merged = _where(w_b, src_b, dst)
+    from ._array_core import _write_into
+    _write_into(dst, merged, casting="unsafe")
+    return None
+
+
+@_implements(np.fill_diagonal)
+def _np_fill_diagonal(a, val, wrap=False):
+    if not isinstance(a, Array):
+        return NotImplemented
+    if not a._writeable:
+        raise ValueError("assignment destination is read-only")
+    if a.ndim < 2:
+        raise ValueError("array must be at least 2-d")
+    if a.ndim == 2:
+        step = a._elem_strides[0] + a._elem_strides[1]
+        diag_len = builtins.min(a.shape[0], a.shape[1])
+        if wrap and a.shape[0] > a.shape[1]:
+            # Wrapped diagonal matches NumPy: repeat blocks spaced by (a.shape[1] + 1) rows,
+            # continuously cycling non-scalar val across blocks.
+            from ._array_core import _write_into
+            val_arr = val if isinstance(val, Array) else asarray(np.asarray(val), dtype=a.dtype, device=a.device)
+            blocks = []
+            r = 0
+            while r < a.shape[0]:
+                n_blk = builtins.min(a.shape[1], a.shape[0] - r)
+                blocks.append((r, n_blk))
+                r += a.shape[1] + 1
+            if val_arr.size == 1:
+                for r0, n_blk in blocks:
+                    dv = a._make_view((n_blk,), (step,), a._offset + r0 * a._elem_strides[0])
+                    _write_into(dv, val_arr, casting="unsafe")
+            else:
+                total = builtins.sum(n_blk for _, n_blk in blocks)
+                rep = np.resize(val_arr.to_numpy().ravel(), total)
+                pos = 0
+                for r0, n_blk in blocks:
+                    dv = a._make_view((n_blk,), (step,), a._offset + r0 * a._elem_strides[0])
+                    _write_into(dv, asarray(rep[pos : pos + n_blk], dtype=a.dtype, device=a.device), casting="unsafe")
+                    pos += n_blk
+            return None
+        dv = a._make_view((diag_len,), (step,), a._offset)
+        val_arr = val if isinstance(val, Array) else asarray(np.asarray(val), dtype=a.dtype, device=a.device)
+        if val_arr.size == 1 or val_arr.shape == dv.shape:
+            from ._array_core import _write_into
+            _write_into(dv, val_arr, casting="unsafe")
+        else:
+            rep = np.resize(val_arr.to_numpy().ravel(), diag_len)
+            from ._array_core import _write_into
+            _write_into(dv, asarray(rep, dtype=a.dtype, device=a.device), casting="unsafe")
+        return None
+    # Higher-D: all dimensions must have equal length (NumPy contract).
+    if len(set(a.shape)) != 1:
+        raise ValueError("All dimensions of input must be of equal length")
+    diag_len = a.shape[0]
+    step = builtins.sum(a._elem_strides)
+    dv = a._make_view((diag_len,), (step,), a._offset)
+    val_arr = val if isinstance(val, Array) else asarray(np.asarray(val), dtype=a.dtype, device=a.device)
+    from ._array_core import _write_into
+    if val_arr.size == 1 or val_arr.shape == dv.shape:
+        _write_into(dv, val_arr, casting="unsafe")
+    else:
+        rep = np.resize(val_arr.to_numpy().ravel(), diag_len)
+        _write_into(dv, asarray(rep, dtype=a.dtype, device=a.device), casting="unsafe")
+    return None
 
 
 @_implements(np.flip)

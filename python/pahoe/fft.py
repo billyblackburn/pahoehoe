@@ -503,12 +503,14 @@ def _c2c_1d(x: Any, n: Optional[int], axis: int, norm: Optional[str], inverse: b
         return Array(_alloc_out(dev, out_shape, cdtype), out_shape, dtype=cdtype)
 
     if inner == 1:
+        arr = arr.contiguous()
         in_buf = arr.buffer if dst_n == src_n else _pad_or_crop_last_buf(dev, arr.buffer, batch, src_n, dst_n, mode=0, is_f64=is_f64)
         out_buf = dev.buffer((batch * dst_n,), cdtype)
         _fft_buf_last(dev, in_buf, out_buf, batch, dst_n, inverse, scale, is_f64)
         return Array(out_buf, out_shape, dtype=cdtype)
 
     # Coalesced tiled transpose brings axis contiguous without 4D generic gather
+    arr = arr.contiguous()
     t_buf = dev.buffer((batch * src_n,), cdtype)
     _dispatch_transpose(dev, arr.buffer, t_buf, outer, src_n, inner, is_f64=is_f64)
     in_buf = t_buf if dst_n == src_n else _pad_or_crop_last_buf(dev, t_buf, batch, src_n, dst_n, mode=0, is_f64=is_f64)
@@ -550,6 +552,7 @@ def rfft(a: Any, n: Optional[int] = None, axis: int = -1, norm: Optional[str] = 
         return _from_last_to_axis(out_empty, ax)
 
     scale = _norm_scale(dst_n, False, norm)
+    work = work.contiguous()
     if dst_n % 2 == 0:
         # Tier 3: zero-copy reinterpret real (B, 2M) as complex (B, M), then rfft_unpack
         m = dst_n // 2
@@ -600,6 +603,7 @@ def irfft(a: Any, n: Optional[int] = None, axis: int = -1, norm: Optional[str] =
         return _from_last_to_axis(out_empty, ax)
 
     need_len = dst_n // 2 + 1
+    work = work.contiguous()
     if src_len != need_len:
         spec_buf = _pad_or_crop_last_buf(dev, work.buffer, batch, src_len, need_len, mode=0, is_f64=is_f64)
     else:
@@ -856,6 +860,7 @@ def _dct_1d_last(x: Array, kind: int, norm: Optional[str]) -> Array:
     n = x.shape[-1]
     if batch == 0 or n == 0:
         return _arr.copy(x)
+    x = x.contiguous()
     if kind == 1:
         if n < 2:
             raise ValueError("DCT/DST type 1 requires length >= 2 along transform axis")
@@ -873,6 +878,7 @@ def _dct_1d_last(x: Array, kind: int, norm: Optional[str]) -> Array:
         out = dev.buffer((batch * n,), np.float32)
         ortho = 1 if norm == "ortho" else 0
         scale = 1.0 if (norm in (None, "backward", "ortho")) else (1.0 / (2.0 * n))
+        spec = spec.contiguous()
         _k32(dev, "dct2_post").dispatch(
             [spec.buffer, spec.buffer, out],
             ((batch * n + 255) // 256, 1, 1),
@@ -898,6 +904,7 @@ def _dct_1d_last(x: Array, kind: int, norm: Optional[str]) -> Array:
         else:
             raise ValueError(f"Invalid norm value {norm!r}")
         out = dev.buffer((batch * n,), np.float32)
+        v = v.contiguous()
         _k32(dev, "dct3_unshuffle").dispatch(
             [v.buffer, v.buffer, out],
             ((batch * n + 255) // 256, 1, 1),
@@ -922,6 +929,7 @@ def _sign_alt_last(x: Array) -> Array:
     n = x.shape[-1]
     out = x.device.buffer((max(1, batch * n),), np.float32)
     if batch * n > 0:
+        x = x.contiguous()
         _k32(x.device, "sign_alt_flip").dispatch([x.buffer, x.buffer, out], ((batch * n + 255) // 256, 1, 1), push=_pack_f32_pc(batch, n))
     return Array(out, x.shape, dtype=float32)
 
@@ -934,6 +942,7 @@ def _dst_1d_last(x: Array, kind: int, norm: Optional[str]) -> Array:
     n = x.shape[-1]
     if batch == 0 or n == 0:
         return _arr.copy(x)
+    x = x.contiguous()
     if kind == 1:
         if n < 2:
             raise ValueError("DCT/DST type 1 requires length >= 2 along transform axis")
@@ -943,6 +952,7 @@ def _dst_1d_last(x: Array, kind: int, norm: Optional[str]) -> Array:
         spec = rfft(Array(ext, x.shape[:-1] + (L,), dtype=float32), n=L, axis=-1, norm="backward")
         out = dev.buffer((batch * n,), np.float32)
         scale = 1.0 if norm in (None, "backward") else (1.0 / math.sqrt(L) if norm == "ortho" else 1.0 / L)
+        spec = spec.contiguous()
         _k32(dev, "dst1_extract").dispatch([spec.buffer, spec.buffer, out], ((batch * n + 255) // 256, 1, 1), push=_pack_f32_pc(batch, n, f1=scale))
         return Array(out, x.shape, dtype=float32)
     if kind == 2:
@@ -967,6 +977,7 @@ def dct(x: Any, type: int = 2, n: Optional[int] = None, axis: int = -1, norm: Op
     ax = _normalize_axis(axis, arr.ndim)
     work, _ = _to_target_axis_last(arr, ax)
     if n is not None and int(n) != work.shape[-1]:
+        work = work.contiguous()
         b = _prod(work.shape[:-1])
         buf = _pad_or_crop_last_buf(work.device, work.buffer, b, work.shape[-1], int(n), mode=2, is_f64=False)
         work = Array(buf, work.shape[:-1] + (int(n),), dtype=float32)
@@ -985,6 +996,7 @@ def dst(x: Any, type: int = 2, n: Optional[int] = None, axis: int = -1, norm: Op
     ax = _normalize_axis(axis, arr.ndim)
     work, _ = _to_target_axis_last(arr, ax)
     if n is not None and int(n) != work.shape[-1]:
+        work = work.contiguous()
         b = _prod(work.shape[:-1])
         buf = _pad_or_crop_last_buf(work.device, work.buffer, b, work.shape[-1], int(n), mode=2, is_f64=False)
         work = Array(buf, work.shape[:-1] + (int(n),), dtype=float32)
@@ -1142,6 +1154,8 @@ def stft(
     win = _make_window(window, nper, dev)
     framed = dev.buffer((max(1, batch * n_frames * nf),), np.float32)
     if batch * n_frames * nf > 0:
+        work = work.contiguous()
+        win = win.contiguous()
         _k32(dev, "stft_frame_window").dispatch(
             [work.buffer, win.buffer, framed],
             ((batch * n_frames * nf + 255) // 256, 1, 1),
@@ -1209,6 +1223,8 @@ def istft(
     batch = _prod(work.shape[:-2])
     out_buf = dev.buffer((max(1, batch * out_len),), np.float32)
     if batch * out_len > 0:
+        frames = frames.contiguous()
+        win = win.contiguous()
         _k32(dev, "istft_overlap_add").dispatch(
             [frames.buffer, win.buffer, out_buf],
             ((batch * out_len + 255) // 256, 1, 1),

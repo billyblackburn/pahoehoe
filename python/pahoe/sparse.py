@@ -97,9 +97,9 @@ class CSRMatrix:
         if p_arr.dtype != int32:
             p_arr = p_arr.astype(int32)
 
-        self.data: Array = d_arr
-        self.indices: Array = i_arr
-        self.indptr: Array = p_arr
+        self.data: Array = d_arr.contiguous()
+        self.indices: Array = i_arr.contiguous()
+        self.indptr: Array = p_arr.contiguous()
         self.shape: Tuple[int, int] = (nrows, ncols)
         self.dtype: np.dtype = d_arr.dtype
         self.device: Device = dev
@@ -317,8 +317,8 @@ class CSRMatrix:
         work_dt = float64 if (self.dtype == float64 or x_arr.dtype == float64) else float32
         if work_dt == float64:
             _require_float64(self.device, "float64 CSR matvec")
-        a_data = self.data if self.data.dtype == work_dt else self.data.astype(work_dt)
-        x_vec = x_arr if x_arr.dtype == work_dt else x_arr.astype(work_dt)
+        a_data = (self.data if self.data.dtype == work_dt else self.data.astype(work_dt)).contiguous()
+        x_vec = (x_arr if x_arr.dtype == work_dt else x_arr.astype(work_dt)).contiguous()
         out_buf = _alloc_out(self.device, (nrows,), work_dt)
         if nrows > 0:
             shader, suffix = _csr_shader(work_dt)
@@ -352,8 +352,8 @@ class CSRMatrix:
         work_dt = float64 if (self.dtype == float64 or b_arr.dtype == float64) else float32
         if work_dt == float64:
             _require_float64(self.device, "float64 CSR matmat")
-        a_data = self.data if self.data.dtype == work_dt else self.data.astype(work_dt)
-        b_mat = b_arr if b_arr.dtype == work_dt else b_arr.astype(work_dt)
+        a_data = (self.data if self.data.dtype == work_dt else self.data.astype(work_dt)).contiguous()
+        b_mat = (b_arr if b_arr.dtype == work_dt else b_arr.astype(work_dt)).contiguous()
         out_buf = _alloc_out(self.device, (nrows, nrhs), work_dt)
         if nrows > 0 and nrhs > 0:
             shader, suffix = _csr_shader(work_dt)

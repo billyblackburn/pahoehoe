@@ -340,11 +340,15 @@ class MiniLlama:
         )
 
     def _embed_fwd(self, tok_buf: Array, emb_w: Array, n_tok: int, D: int) -> Array:
+        tok_buf = tok_buf.contiguous()
+        emb_w = emb_w.contiguous()
         out = zeros((n_tok, D), device=self.device)
         self._k("embed_fwd", 3).dispatch([tok_buf.buffer, emb_w.buffer, out.buffer], _grid1d(n_tok * D), push=_push(n_tok, D))
         return out
 
     def _embed_bwd(self, tok_buf: Array, grad_out: Array, n_tok: int, D: int, V: int) -> Array:
+        tok_buf = tok_buf.contiguous()
+        grad_out = grad_out.contiguous()
         grad_w = zeros((V, D), device=self.device)
         self._k("embed_bwd", 3).dispatch(
             [tok_buf.buffer, grad_out.buffer, grad_w.buffer], _grid1d(V * D), push=_push(n_tok, D, V)
@@ -353,6 +357,8 @@ class MiniLlama:
 
     def _rmsnorm_fwd(self, x: Array, gamma: Array) -> Tuple[Array, Array]:
         rows, D = x.shape
+        x = x.contiguous()
+        gamma = gamma.contiguous()
         out = zeros((rows, D), device=self.device)
         inv = zeros((rows,), device=self.device)
         self._k("rmsnorm_fwd", 4).dispatch(
@@ -362,6 +368,10 @@ class MiniLlama:
 
     def _rmsnorm_bwd(self, x: Array, gamma: Array, dy: Array, inv: Array) -> Tuple[Array, Array]:
         rows, D = x.shape
+        x = x.contiguous()
+        gamma = gamma.contiguous()
+        dy = dy.contiguous()
+        inv = inv.contiguous()
         dx = zeros((rows, D), device=self.device)
         dg = zeros((D,), device=self.device)
         self._k("rmsnorm_bwd_dx", 5).dispatch(
@@ -373,6 +383,7 @@ class MiniLlama:
         return dx, dg
 
     def _rope(self, x: Array, B: int, H: int, T: int, HD: int, *, backward: bool = False) -> Array:
+        x = x.contiguous()
         out = zeros(x.shape, device=self.device)
         total_pairs = B * H * T * (HD // 2)
         self._k("rope_apply", 2).dispatch(
@@ -383,11 +394,16 @@ class MiniLlama:
         return out
 
     def _swiglu_fwd(self, g: Array, u: Array) -> Array:
+        g = g.contiguous()
+        u = u.contiguous()
         out = zeros(g.shape, device=self.device)
         self._k("swiglu_fwd", 3).dispatch([g.buffer, u.buffer, out.buffer], _grid1d(g.size), push=_push(g.size))
         return out
 
     def _swiglu_bwd(self, g: Array, u: Array, dy: Array) -> Tuple[Array, Array]:
+        g = g.contiguous()
+        u = u.contiguous()
+        dy = dy.contiguous()
         dg = zeros(g.shape, device=self.device)
         du = zeros(u.shape, device=self.device)
         self._k("swiglu_bwd", 5).dispatch(
@@ -396,6 +412,7 @@ class MiniLlama:
         return dg, du
 
     def _causal_softmax_fwd(self, scores: Array, BH: int, T: int, scale: float) -> Array:
+        scores = scores.contiguous()
         probs = zeros(scores.shape, device=self.device)
         self._k("causal_softmax_fwd", 2).dispatch(
             [scores.buffer, probs.buffer], (BH * T, 1, 1), push=_push(BH, T, f0=scale)
@@ -403,6 +420,8 @@ class MiniLlama:
         return probs
 
     def _causal_softmax_bwd(self, probs: Array, dprobs: Array, BH: int, T: int, scale: float) -> Array:
+        probs = probs.contiguous()
+        dprobs = dprobs.contiguous()
         dscores = zeros(probs.shape, device=self.device)
         self._k("causal_softmax_bwd", 3).dispatch(
             [probs.buffer, dprobs.buffer, dscores.buffer], (BH * T, 1, 1), push=_push(BH, T, f0=scale)
@@ -518,7 +537,7 @@ class MiniLlama:
         losses = zeros((N,), device=self.device)
         dlogits = zeros((N, V), device=self.device)
         self._k("cross_entropy_fwd_bwd", 4).dispatch(
-            [logits.buffer, tgt_gpu.buffer, losses.buffer, dlogits.buffer], (N, 1, 1), push=_push(N, V)
+            [logits.contiguous().buffer, tgt_gpu.buffer, losses.buffer, dlogits.buffer], (N, 1, 1), push=_push(N, V)
         )
 
         grads: Dict[str, Array] = {}
@@ -602,7 +621,7 @@ class MiniLlama:
         aux = asarray(np.array([eps, bc1, bc2, 0.0], dtype=np.float32), device=self.device)
         kern = self._k("adamw_step", 5)
         for name, param in self.params.items():
-            grad = self._grads[name]
+            grad = self._grads[name].contiguous()
             # Do not decay 1D RMSNorm gain vectors
             wd = 0.0 if param.ndim < 2 else weight_decay
             kern.dispatch(

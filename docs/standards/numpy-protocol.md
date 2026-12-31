@@ -16,26 +16,28 @@
   - Supports GPU `out=` (including self-aliasing, broadcasting, `casting=` validation, `where=` paired with `out=`, and multi-output `out=(q, r)` / `(q, None)`).
   - Defers cleanly (`NotImplemented`) to third-party `__array_ufunc__` objects (in `inputs`, `out=`, or `where=`) and `np.ndarray` subclasses (e.g. `np.ma.MaskedArray`), both in `__array_ufunc__` and Python arithmetic/bitwise/comparison/`@` operators.
 - **NEP-18 (`__array_function__`):**
-  - Registers **200 unique handlers** covering **157 / 218** top-level `np` NEP-18 array functions, **29 / 31** `np.linalg` functions (only `tensorinv`/`tensorsolve` unimplemented), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
-  - Dispatches standard array functions (`np.sum`, `np.clip`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted`, `np.select`, `np.isin`, `np.where` 1-arg and 3-arg, `np.reshape(..., copy=...)`, `*_like(..., shape=...)`, `np.can_cast(..., casting=...)`, `np.concatenate(..., axis=None)`, `np.tensordot`, `np.cross`, `np.einsum` (string subscripts + `out=`; `dtype=`/`order=`/`subok=`/interleaved list form return `NotImplemented`), `np.pad` (`constant`/`edge`/`reflect`/`symmetric`/`wrap`; `reflect_type="odd"`/callable/other modes return `NotImplemented`), `np.kron`, `np.cov`, `np.corrcoef`, `np.ptp`, `np.average`, `np.nanargmax`/`nanargmin`/`nancumsum`/`nancumprod`, `np.union1d`/`intersect1d`/`setdiff1d`/`setxor1d`, `np.shape`/`ndim`/`size`/`atleast_*d`, `np.fliplr`/`flipud`/`rot90`/`column_stack`/`dstack`/`array_split`/`hsplit`/`vsplit`/`dsplit`/`append`/`rollaxis`/`diagflat`/`ediff1d`/`extract`, `np.iscomplex*`/`isreal*`/`isposinf`/`isneginf`/`real_if_close`/`common_type`/`array_equiv`/`fix`/`sinc`, `np.fft.*`, and `np.linalg.*`).
+  - Registers **204 unique handlers** covering **161 / 218** top-level `np` NEP-18 array functions (`35` explicit `NotImplemented`, `22` out of scope), **29 / 31** `np.linalg` functions (only `tensorinv`/`tensorsolve` unimplemented), and **16 / 16** array-consuming `np.fft` functions (`fftfreq`/`rfftfreq` are host creation helpers).
+  - Dispatches standard array functions (`np.sum`, `np.clip`, `np.sort`, `np.argsort`, `np.unique`, `np.cumsum`, `np.quantile`, `np.histogram`, `np.searchsorted`, `np.select`, `np.isin`, `np.where` 1-arg and 3-arg, `np.reshape(..., copy=...)`, `*_like(..., shape=...)`, `np.can_cast(..., casting=...)`, `np.concatenate(..., axis=None)`, `np.tensordot`, `np.cross`, `np.einsum` (string subscripts + `out=`; `dtype=`/`order=`/`subok=`/interleaved list form return `NotImplemented`), `np.pad` (`constant`/`edge`/`reflect`/`symmetric`/`wrap`; `reflect_type="odd"`/callable/other modes return `NotImplemented`), `np.kron`, `np.cov`, `np.corrcoef`, `np.ptp`, `np.average`, `np.nanargmax`/`nanargmin`/`nancumsum`/`nancumprod`, `np.union1d`/`intersect1d`/`setdiff1d`/`setxor1d`, `np.shape`/`ndim`/`size`/`atleast_*d`, `np.fliplr`/`flipud`/`rot90`/`column_stack`/`dstack`/`array_split`/`hsplit`/`vsplit`/`dsplit`/`append`/`rollaxis`/`diagflat`/`ediff1d`/`extract`, `np.shares_memory`/`may_share_memory`/`copyto`/`fill_diagonal`, `np.iscomplex*`/`isreal*`/`isposinf`/`isneginf`/`real_if_close`/`common_type`/`array_equiv`/`fix`/`sinc`, `np.fft.*`, and `np.linalg.*`).
   - Supports GPU `out=` across reductions, `clip`, `round`, `concatenate`, `stack`, `trace`, `dot`, `outer`, scans, quantiles, `take`, `compress`, `ptp`, `fix`, `isposinf`/`isneginf`, `nanargmax`/`nanargmin`, `nancumsum`/`nancumprod`, and `einsum`.
   - Defers cleanly to `np.ndarray` subclasses and foreign `__array_function__` types (`t is np.ndarray`, not `issubclass(t, np.ndarray)`).
 - **Residency & manifest:** composed NEP-13 + NEP-18 GPU hot-path pipelines run with zero host transfers between initial upload and final download (verified via `Device.stats()` and `PAHOE_TRACE=1`). `tests/conformance/numpy_protocol/test_numpy_manifest.py` machine-checks every ufunc and callable in `np.__all__`, `np.linalg.__all__`, and `np.fft.__all__` into disjoint `supported`, `out_of_scope`, `host_only`, and `explicit_not_implemented` buckets.
 
 ## Array model: copies, views & aliasing
 
-Unlike NumPy's strided `ndarray` views, `pahoe.Array` currently uses **value-copy semantics** for slicing and transposition (contiguous `reshape` shares the underlying Vulkan buffer when layout-compatible). Real strided views via buffer offset/strides would be a larger runtime refactor and are not implemented today.
+`pahoe.Array` implements **true NumPy-style strided views** over its backing Vulkan buffer via signed element strides (`_elem_strides`), byte `.strides`, `.itemsize`, `.nbytes`, `.base`, `.is_c_contiguous`, `.writeable`, and `.contiguous()`.
 
 | Expression | NumPy | `pahoehoe` (`pahoe.Array`) |
 | --- | --- | --- |
-| `a[1:]` / `a[:, 1:]` / `a[::-1]` / `a.T` | view sharing memory | **new buffer (copy)** |
-| `np.reshape(a, ...)` / `reshape(..., copy=False)` | view when possible | **shares buffer** when contiguous (`buffer is a.buffer`) |
-| `b = a.T; b[0, 0] = 77` | mutates `a` | mutates only `b`; `a` unchanged |
-| `s = a[0]; s[0] = 99` | mutates `a` | mutates only `s`; `a` unchanged |
-| `a[1:] = a[:-1]` | overlap-handled | matches NumPy |
-| `a[::-1] += 1` | mutates `a` | mutates `a` via copy + `__setitem__` write-back |
+| `a[1:]` / `a[:, 1:]` / `a[::-1]` / `a[:, ::2]` / `a[0]` / `a[..., None]` | view sharing memory | **O(1) strided view** sharing `_storage_buffer` (`.base is a`) |
+| `a.T` / `a.mT` / `transpose` / `swapaxes` / `moveaxis` / `flip*` / `rot90` / `squeeze` / `expand_dims` | view sharing memory | **O(1) strided view** sharing `_storage_buffer` (`.base is a`) |
+| `broadcast_to` / `diagonal` | read-only view | **O(1) read-only view** (`writeable=False`; writes raise `ValueError`) |
+| `np.reshape(a, ...)` / `reshape(..., copy=False)` / `ravel()` | view when compatible | **O(1) view** when chunk-compatible; `copy=False` raises `ValueError` otherwise; default copies into owning array (`.base is None`) |
+| `b = a.T; b[0, 0] = 77` / `s = a[0]; s[0] = 99` / `s += 10` | mutates `a` | **mutates `a`** in-place via backing buffer |
+| `a[1:] = a[:-1]` / `a[:] = a[::-1]` / `a.T[...] = a` / `np.copyto(a[1:], a[:-1])` | overlap-safe | **overlap-safe** (copies RHS when `src._storage_buffer is dst._storage_buffer`) |
+| `arr.buffer` on a non-exact-flat view | n/a | raises `ValueError` (call `.contiguous()` or use view-aware `_storage_buffer`) |
+| `np.shares_memory` / `np.may_share_memory` | exact / span check | exact span + element intersection check (never touches host buffer memory) |
 
-Pinned by `test_array_model_copy_view_aliasing_contract` in [`tests/conformance/numpy_protocol/test_numpy_protocols.py`](../../tests/conformance/numpy_protocol/test_numpy_protocols.py).
+Flat kernels materialize non-exact-flat inputs via `.contiguous()` (`shaders/array/strided_copy.slang` on GPU up to 4D collapsed 32/64/128-bit; `int_transpose_nd` for offset-0 non-negative-stride sub-32-bit ints; bounded host fallback for >4D, negative-stride sub-32-bit, or missing `shaderInt64`). In custom Slang kernels, read-only view arguments auto-materialize while writable view arguments raise `ValueError`. Pinned by `test_array_model_copy_view_aliasing_contract` in [`tests/conformance/numpy_protocol/test_numpy_protocols.py`](../../tests/conformance/numpy_protocol/test_numpy_protocols.py).
 
 ## Numerical contract & tolerances
 

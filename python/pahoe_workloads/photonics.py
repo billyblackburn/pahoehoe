@@ -159,7 +159,7 @@ class PhotonicFDTD:
                 raise ValueError("eps Array belongs to a different Device")
             if eps.dtype != np.dtype(np.float32):
                 eps = asarray(eps, dtype=np.float32, device=self.device)
-            return eps.buffer
+            return eps.contiguous().buffer
         arr = np.ascontiguousarray(np.asarray(eps, dtype=np.float32))
         if arr.shape != self.shape:
             raise ValueError(f"eps shape {arr.shape} does not match grid shape {self.shape}")
@@ -240,7 +240,7 @@ class PhotonicFDTD:
         self._k_zero.dispatch([eps_buf, eps_buf, self._g_hy, self._g_eps], grid1d, push=zero_pc)
         cez, chx, chy = self._g_ez, self._g_hx, self._g_hy
         nez, nhx, nhy = self._g_ez2, self._g_hx2, self._g_hy2
-        pmask_buf = pm.buffer
+        pmask_buf = pm.contiguous().buffer
         for t in range(self.steps - 1, -1, -1):
             if t + 1 >= self.win_start:
                 self._k_iadd.dispatch([self._ez[t + 1], pmask_buf, cez, cez], grid1d, push=pc_loss)

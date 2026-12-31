@@ -712,7 +712,7 @@ class Image:
             raise ValueError(
                 f"array dtype {array.dtype} does not match {self.format} plane {plane} dtype {dtype}"
             )
-        self.from_buffer(array.buffer, plane=plane)
+        self.from_buffer(array.contiguous().buffer, plane=plane)
 
     def to_arrays(self) -> Tuple[Any, ...]:
         """GPU-copy all logical planes into a tuple of ``pahoe.Array`` objects."""

@@ -218,6 +218,7 @@ def _sort_2d(
         vals = Array(_alloc_out(dev, x2.shape, x2.dtype), x2.shape, dtype=x2.dtype) if want_values else None
         idxs = Array(_alloc_out(dev, x2.shape, int32), x2.shape, dtype=int32) if carry_indices else None
         return vals, idxs
+    x2 = x2.contiguous()
 
     if L <= _SCAN_TILE:
         dummy = dev._dummy_buffer()
@@ -573,6 +574,8 @@ def isin(
         n_sorted = int(sorted_te.size)
         pos_flat = pos.reshape((el.size,))
         safe = minimum(pos_flat, n_sorted - 1)
+        sorted_te = sorted_te.contiguous()
+        safe = safe.contiguous()
         gathered_buf = _alloc_out(dev, (el.size,), common)
         if common == float64:
             _rank_ops_dispatch_64(
@@ -655,6 +658,8 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
         if a.size > 0:
             if int(min(s_arr).to_numpy()) < 0 or int(max(s_arr).to_numpy()) >= a.size:
                 raise ValueError("sorter contains out-of-range indices")
+            a = a.contiguous()
+            s_arr = s_arr.contiguous()
             gathered_buf = _alloc_out(dev, (a.size,), a.dtype)
             if a.dtype == float64:
                 _rank_ops_dispatch_64(
@@ -681,7 +686,8 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
     else:
         out_arr = zeros(v_arr.shape, dtype=int32, device=dev)
     if n_v > 0:
-        v_flat = v_arr.reshape((n_v,))
+        a = a.contiguous()
+        v_flat = v_arr.reshape((n_v,)).contiguous()
         out_buf = _alloc_out(dev, (n_v,), int32)
         if a.dtype == float64:
             _rank_ops_dispatch_64(
@@ -706,7 +712,7 @@ def searchsorted(a: Array, v: Any, side: str = "left", sorter: Any = None) -> Ar
     else:
         res = out_arr
     if scalar_in:
-        return Array(res.buffer, (), dtype=int32)
+        return res.reshape(())
     return res
 
 
@@ -824,12 +830,14 @@ def _unique_core(
     flat = x.reshape((1, n))
     sorted_vals, sorted_idx = _sort_2d(flat, carry_indices=True, want_values=True, equality_keys=True)
     assert sorted_vals is not None and sorted_idx is not None
+    sorted_vals = sorted_vals.contiguous()
+    sorted_idx = sorted_idx.contiguous()
     mapped = dev.buffer((n,), np.uint32)
     _ops_dispatch(dev, "map_keys", [keymap], [sorted_vals.buffer, None, None, mapped], n, _pack_ops_pc(n=n))
     flags_buf = _alloc_out(dev, (n,), int32)
     _ops_dispatch(dev, "adjacent_flags", [], [mapped, None, None, flags_buf], n, _pack_ops_pc(n=n))
     flags = Array(flags_buf, (n,), dtype=int32)
-    rank = _scan_impl(flags, "add", None, int32)
+    rank = _scan_impl(flags, "add", None, int32).contiguous()
     n_unique = int(sum(flags).to_numpy())
     vals_buf = _alloc_out(dev, (n_unique,), x.dtype)
     if n_unique > 0:
@@ -993,6 +1001,7 @@ def _unique_axis_core(
         order = (ax,) + tuple(i for i in range(x.ndim) if i != ax)
         x2 = permute_dims(x, order).reshape((L, R))
 
+    x2 = x2.contiguous()
     n_cells = L * R
     keymap = _key_map_name(x.dtype, equality=True)
     dummy = dev._dummy_buffer()
@@ -1118,7 +1127,7 @@ def _unique_axis_core(
             push=struct.pack("<4I", L, R, 0, 0),
         )
     flags = Array(flags_buf, (L,), dtype=int32)
-    rank = _scan_impl(flags, "add", None, int32)
+    rank = _scan_impl(flags, "add", None, int32).contiguous()
     n_unique = int(sum(flags).to_numpy())
 
     counts = None
@@ -1335,10 +1344,12 @@ def _quantile_impl(
         counts_arr = counts_arr.reshape((R,))
         if counts_arr.dtype != int32:
             counts_arr = _cast(counts_arr, int32)
+        counts_arr = counts_arr.contiguous()
         counts_buf = counts_arr.buffer
         use_counts = 1
 
     method_code = _QUANTILE_METHODS[method]
+    sorted_rows = sorted_rows.contiguous()
 
     if is_f64:
         def dispatch_f64(qv: float, out_buf: Buffer, out_offset: int) -> None:
@@ -1521,6 +1532,9 @@ def bincount(x: Any, weights: Any = None, minlength: int = 0) -> Array:
         raise ValueError("'list' argument must have no negative elements")
     mx = int(max(x_int).to_numpy())
     out_len = builtins.max(mx + 1, minlength)
+    x_int = x_int.contiguous()
+    if w_arr is not None:
+        w_arr = w_arr.contiguous()
     out = zeros((out_len,), dtype=float32 if weighted else int32, device=dev)
     _ops_dispatch(
         dev,
@@ -1610,6 +1624,10 @@ def histogram(
         if w_arr.dtype != work_dtype:
             w_arr = _cast(w_arr, work_dtype)
 
+    x_flat = x_flat.contiguous()
+    edges = edges.contiguous()
+    if w_arr is not None:
+        w_arr = w_arr.contiguous()
     if work_dtype == float64:
         if weighted:
             assert w_arr is not None
@@ -1631,7 +1649,8 @@ def histogram(
                 assert sorted_bins is not None and order is not None
                 sorted_bins_1d = sorted_bins.reshape((n,))
                 order_1d = order.reshape((n,))
-                w_masked = where(less(bin_ids, 0), 0.0, w_flat)
+                w_masked = where(less(bin_ids, 0), 0.0, w_flat).contiguous()
+                order_1d = order_1d.contiguous()
                 sorted_w_buf = _alloc_out(dev, (n,), float64)
                 _rank_ops_dispatch_64(
                     dev,
@@ -1640,10 +1659,10 @@ def histogram(
                     n,
                     n=n,
                 )
-                prefix = cumsum(Array(sorted_w_buf, (n,), dtype=float64), include_initial=True)
+                prefix = cumsum(Array(sorted_w_buf, (n,), dtype=float64), include_initial=True).contiguous()
                 queries = arange(0, nb, dtype=int32, device=dev)
-                starts = searchsorted(sorted_bins_1d, queries, side="left")
-                ends = searchsorted(sorted_bins_1d, queries, side="right")
+                starts = searchsorted(sorted_bins_1d, queries, side="left").contiguous()
+                ends = searchsorted(sorted_bins_1d, queries, side="right").contiguous()
                 p_start_buf = _alloc_out(dev, (nb,), float64)
                 p_end_buf = _alloc_out(dev, (nb,), float64)
                 _rank_ops_dispatch_64(dev, "gather_f64", [prefix.buffer, starts.buffer, None, p_start_buf], nb, n=nb)
@@ -1796,6 +1815,8 @@ def rankdata(
 
     sorted_vals, sorted_idx = _sort_2d(x2, carry_indices=True, want_values=True, equality_keys=True)
     assert sorted_vals is not None and sorted_idx is not None
+    sorted_vals = sorted_vals.contiguous()
+    sorted_idx = sorted_idx.contiguous()
     n_all = rows * L
     flags_buf = _alloc_out(dev, (rows, L), int32)
     if is_f64:
@@ -1826,7 +1847,7 @@ def rankdata(
     flags = Array(flags_buf, (rows, L), dtype=int32)
     dense_buf: Optional[Buffer] = None
     if _RANK_METHODS[method] == 4:
-        dense = _scan_impl(flags, "add", -1, int32)
+        dense = _scan_impl(flags, "add", -1, int32).contiguous()
         dense_buf = dense.buffer
     if is_float and nan_policy == "omit":
         out = full((rows, L), math.nan, dtype=out_dtype, device=dev)

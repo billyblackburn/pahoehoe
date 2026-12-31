@@ -260,6 +260,7 @@ def _i64_dispatch(
 
 
 def _int_reduce_step(x: "Array", op_name: str, axis: Optional[int], keepdims: bool, out_dtype: np.dtype) -> "Array":
+    x = x.contiguous()
     outer_d, reduce_len, inner_d, out_shape = _reduction_geometry(x, axis, keepdims)
     dev = x.device
     total_out = outer_d * inner_d
@@ -389,7 +390,235 @@ def _copy_buffer_gpu(dev: Device, src_buf: Buffer, dst_buf: Buffer, n: int, dtyp
         kern.dispatch([src_buf, dst_buf], ((n + 255) // 256, 1, 1), push=push)
 
 
+def _compute_is_c_contiguous(shape: Tuple[int, ...], elem_strides: Tuple[int, ...]) -> builtins.bool:
+    if not shape or _prod(shape) == 0:
+        return True
+    expected = 1
+    for d, s in zip(reversed(shape), reversed(elem_strides)):
+        if d == 1:
+            continue
+        if s != expected:
+            return False
+        expected *= d
+    return True
+
+
+def _collapse_strided_dims(
+    shape: Tuple[int, ...],
+    src_strides: Tuple[int, ...],
+    dst_strides: Tuple[int, ...],
+) -> Tuple[Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]]:
+    """Drop size-1 axes and coalesce adjacent dimensions with matching stride progression."""
+    dims = [(int(d), int(ss), int(ds)) for d, ss, ds in zip(shape, src_strides, dst_strides) if int(d) > 1]
+    if not dims:
+        return (1,), (0,), (0,)
+    merged: list[Tuple[int, int, int]] = [dims[0]]
+    for d, ss, ds in dims[1:]:
+        pd, pss, pds = merged[-1]
+        if pss == d * ss and pds == d * ds:
+            merged[-1] = (pd * d, ss, ds)
+        else:
+            merged.append((d, ss, ds))
+    return (
+        tuple(m[0] for m in merged),
+        tuple(m[1] for m in merged),
+        tuple(m[2] for m in merged),
+    )
+
+
+def _reshape_view_strides(
+    old_shape: Tuple[int, ...],
+    old_strides: Tuple[int, ...],
+    new_shape: Tuple[int, ...],
+) -> Optional[Tuple[int, ...]]:
+    """Return element strides for a zero-copy view reshape, or ``None`` if a copy is required.
+
+    Follows NumPy's ``PyArray_AttemptNoCopy`` chunk-matching rule over non-unit dimensions.
+    """
+    old_size = _prod(old_shape)
+    if old_size == 0:
+        return _row_major_strides(new_shape)
+    # Collect contiguous chunks from old non-unit dimensions.
+    chunks: list[Tuple[int, int]] = []  # (chunk_len, inner_stride)
+    for d, s in zip(old_shape, old_strides):
+        if d == 1:
+            continue
+        if not chunks:
+            chunks.append((d, s))
+        else:
+            cd, cs = chunks[-1]
+            if cs == d * s:
+                chunks[-1] = (cd * d, s)
+            else:
+                chunks.append((d, s))
+    if not chunks:
+        return _row_major_strides(new_shape)
+    new_strides = [0] * len(new_shape)
+    ci = 0
+    rem_d, rem_s = chunks[0]
+    ni = 0
+    while ni < len(new_shape):
+        if new_shape[ni] == 1:
+            new_strides[ni] = 0
+            ni += 1
+            continue
+        # Group consecutive non-unit new dims whose product equals rem_d.
+        prod_d = 1
+        start_ni = ni
+        while ni < len(new_shape) and prod_d < rem_d:
+            if new_shape[ni] != 1:
+                prod_d *= new_shape[ni]
+            ni += 1
+        if prod_d != rem_d:
+            return None
+        # Assign strides backwards inside this chunk.
+        cur_s = rem_s
+        for j in range(ni - 1, start_ni - 1, -1):
+            if new_shape[j] == 1:
+                new_strides[j] = 0
+            else:
+                new_strides[j] = cur_s
+                cur_s *= new_shape[j]
+        ci += 1
+        if ci < len(chunks):
+            rem_d, rem_s = chunks[ci]
+    # Match NumPy's unit-dimension stride rule (PyArray_AttemptNoCopy):
+    # trailing unit dims inherit the previous non-unit stride (or 1); others take next_dim * next_stride.
+    for j in range(len(new_shape) - 1, -1, -1):
+        if new_shape[j] == 1:
+            if j == len(new_shape) - 1:
+                prev_s = next((new_strides[k] for k in range(j - 1, -1, -1) if new_shape[k] != 1), 1)
+                new_strides[j] = prev_s
+            else:
+                new_strides[j] = new_strides[j + 1] * new_shape[j + 1]
+    return tuple(new_strides)
+
+
+def _strided_copy_gpu(dst: "Array", src: "Array") -> None:
+    """Copy elements from ``src`` (same shape or size-1 scalar) into ``dst`` respecting strides & offsets.
+
+    Caller must ensure ``dst.device is src.device``, ``dst.dtype == src.dtype``, ``dst.size > 0``,
+    and no unsafe buffer overlap (if ``src._storage_buffer is dst._storage_buffer``, copy ``src`` first).
+    """
+    dev = dst.device
+    n = dst.size
+    if n == 0:
+        return
+    src_scalar = 1 if src.size == 1 else 0
+    if src_scalar:
+        s_str_in = (0,) * dst.ndim
+    else:
+        s_str_in = src._elem_strides
+    shp_c, s_str_c, d_str_c = _collapse_strided_dims(dst._shape, s_str_in, dst._elem_strides)
+    can_gpu = (
+        len(shp_c) <= 4
+        and not _is_sub32_int_dtype(dst._dtype)
+        and (not _is_int64_dtype(dst._dtype) or _has_int64(dev))
+    )
+    if can_gpu:
+        # Pad on the left or right with unit dims and 0 strides (order doesn't matter for unravel).
+        pad = 4 - len(shp_c)
+        shp4 = (1,) * pad + shp_c
+        ss4 = (0,) * pad + s_str_c
+        ds4 = (0,) * pad + d_str_c
+        if dst._dtype in (float32, int32, uint32, bool_):
+            entry = "strided_copy_32"
+        elif dst._dtype in (float64, complex64, int64, uint64):
+            entry = "strided_copy_64"
+        else:
+            entry = "strided_copy_128"
+        kern = dev.cached_kernel("array/strided_copy.slang", entry=entry, num_buffers=2, push_bytes=64)
+        push = struct.pack(
+            "<IiiI4I4i4i",
+            int(n),
+            int(src._offset),
+            int(dst._offset),
+            int(src_scalar),
+            *shp4,
+            *ss4,
+            *ds4,
+        )
+        kern.dispatch([src._storage_buffer, dst._storage_buffer], ((n + 255) // 256, 1, 1), push=push)
+        return
+
+    # Exact host NumPy fallback for >4D collapsed views, sub-32-bit packed dtypes, or missing shaderInt64.
+    raw_dst = dst._storage_buffer.to_numpy().ravel().copy()
+    item = raw_dst.dtype.itemsize
+    dst_view = np.ndarray(
+        shape=dst._shape,
+        dtype=raw_dst.dtype,
+        buffer=raw_dst,
+        offset=dst._offset * item,
+        strides=tuple(s * item for s in dst._elem_strides),
+    )
+    if src_scalar:
+        src_np = src.to_numpy().reshape(())
+    else:
+        src_np = src.to_numpy()
+    dst_view[...] = src_np.astype(raw_dst.dtype, copy=False)
+    dst._storage_buffer.upload(raw_dst.reshape(dst._storage_buffer.shape))
+
+
+def _strided_copy_into_flat(src: "Array") -> "Array":
+    """Materialize any ``Array`` view into a freshly allocated exact-flat contiguous ``Array``."""
+    dev = src.device
+    out_buf = _alloc_out(dev, src._shape, src._dtype)
+    if src.size == 0:
+        return Array(out_buf, src._shape, dtype=src._dtype)
+    shp_c, s_str_c, _ = _collapse_strided_dims(src._shape, src._elem_strides, _row_major_strides(src._shape))
+    can_gpu = (
+        len(shp_c) <= 4
+        and not _is_sub32_int_dtype(src._dtype)
+        and (not _is_int64_dtype(src._dtype) or _has_int64(dev))
+    )
+    if can_gpu:
+        dst = Array(out_buf, src._shape, dtype=src._dtype)
+        _strided_copy_gpu(dst, src)
+        return dst
+    # Keep sub-32-bit offset-0 non-negative-stride views (e.g. broadcast_to / permute_dims) on GPU.
+    if (
+        len(shp_c) <= 4
+        and _is_sub32_int_dtype(src._dtype)
+        and src._offset == 0
+        and builtins.all(s >= 0 for s in s_str_c)
+    ):
+        pad = 4 - len(shp_c)
+        shp4 = (1,) * pad + shp_c
+        ss4 = (0,) * pad + s_str_c
+        nwords = _int_nwords(src.size, src._dtype)
+        _int_dispatch(
+            dev,
+            "int_transpose_nd",
+            [src._storage_buffer, src._storage_buffer, out_buf],
+            (nwords + 255) // 256,
+            p0=src.size,
+            dt_a=_INT_OP_CODES[src._dtype],
+            v0=shp4,
+            v1=ss4,
+        )
+        return Array(out_buf, src._shape, dtype=src._dtype)
+    # Memory-safe bounded NumPy view over the full 1D backing buffer (handles negative strides & bool_ 4B slots).
+    raw_src = src._storage_buffer.to_numpy().ravel()
+    item = raw_src.dtype.itemsize
+    src_view = np.ndarray(
+        shape=src._shape,
+        dtype=raw_src.dtype,
+        buffer=raw_src,
+        offset=src._offset * item,
+        strides=tuple(s * item for s in src._elem_strides),
+    )
+    contig = np.ascontiguousarray(src_view)
+    out_buf.upload(contig.reshape(_pad_buffer_shape(src._shape)))
+    return Array(out_buf, src._shape, dtype=src._dtype)
+
+
+def _as_contig(x: Any, device: Optional[Device] = None) -> "Array":
+    return _as_gpu(x, device=device).contiguous()
+
+
 def _write_into(dst: "Array", src: "Array", *, casting: str = "same_kind") -> "Array":
+    if not dst._writeable:
+        raise ValueError("assignment destination is read-only")
     if dst.device is not src.device:
         raise ValueError("out array must reside on the same Device as the result")
     if src.shape != dst.shape:
@@ -401,14 +630,26 @@ def _write_into(dst: "Array", src: "Array", *, casting: str = "same_kind") -> "A
                 f"with casting rule '{casting}'"
             )
         src = _cast(src, dst.dtype)
-    if dst.size == 0 or src.buffer is dst.buffer:
+    if dst.size == 0:
         return dst
-    if _is_host_int_dtype(dst.dtype) and not _can_gpu_int(dst.device, dst.dtype):
-        dst.buffer.upload(
-            src.to_numpy().astype(_storage_dtype(dst.dtype), copy=False).reshape(_pad_buffer_shape(dst.shape))
-        )
-    else:
-        _copy_buffer_gpu(dst.device, src.buffer, dst.buffer, dst.size, dst.dtype)
+    if src._storage_buffer is dst._storage_buffer:
+        if (
+            src._offset == dst._offset
+            and src._elem_strides == dst._elem_strides
+            and src._shape == dst._shape
+        ):
+            return dst
+        # Materialize RHS before in-place write to eliminate overlap/aliasing races.
+        src = src.copy()
+    if dst._is_exact_flat and src._is_exact_flat:
+        if _is_host_int_dtype(dst.dtype) and not _can_gpu_int(dst.device, dst.dtype):
+            dst._storage_buffer.upload(
+                src.to_numpy().astype(_storage_dtype(dst.dtype), copy=False).reshape(_pad_buffer_shape(dst.shape))
+            )
+        else:
+            _copy_buffer_gpu(dst.device, src._storage_buffer, dst._storage_buffer, dst.size, dst.dtype)
+        return dst
+    _strided_copy_gpu(dst, src)
     return dst
 
 
@@ -762,6 +1003,7 @@ def _cast(x: "Array", dtype: object) -> "Array":
     target = _normalize_dtype(dtype)
     if x.dtype == target:
         return x
+    x = x.contiguous()
     dev = x.device
     n = x.size
     if _is_host_int_dtype(x.dtype) or _is_host_int_dtype(target):
@@ -913,25 +1155,84 @@ def _cast(x: "Array", dtype: object) -> "Array":
 
 
 class Array:
-    """Thin GPU array wrapping a Vulkan ``pahoe.Buffer`` with Array API 2025.12 semantics."""
+    """GPU array wrapping a Vulkan ``pahoe.Buffer`` with NumPy-style strided view semantics."""
 
-    def __init__(self, buffer: Buffer, shape: Optional[Tuple[int, ...]] = None, dtype: Optional[object] = None):
+    def __init__(
+        self,
+        buffer: Buffer,
+        shape: Optional[Tuple[int, ...]] = None,
+        dtype: Optional[object] = None,
+        *,
+        strides: Optional[Tuple[int, ...]] = None,
+        offset: int = 0,
+        base: Optional["Array"] = None,
+        writeable: builtins.bool = True,
+    ):
         self._buffer = buffer
         self._shape = tuple(int(d) for d in (buffer.shape if shape is None else shape))
         n = _prod(self._shape)
         buf_n = _prod(buffer.shape)
-        # Empty arrays (n == 0) are backed by a 1-element dummy storage buffer for Vulkan SSBO validity.
-        if n != buf_n and not (n == 0 and buf_n == 1):
-            raise ValueError(f"Buffer size {buf_n} does not match shape {self._shape}")
+        is_view_spec = strides is not None or offset != 0 or base is not None
+        if not is_view_spec:
+            # Empty arrays (n == 0) are backed by a 1-element dummy storage buffer for Vulkan SSBO validity.
+            if n != buf_n and not (n == 0 and buf_n == 1):
+                raise ValueError(f"Buffer size {buf_n} does not match shape {self._shape}")
+            self._elem_strides: Tuple[int, ...] = _row_major_strides(self._shape)
+            self._offset = 0
+            self._base: Optional[Array] = None
+        else:
+            if strides is None:
+                elem_strides = _row_major_strides(self._shape)
+            else:
+                elem_strides = tuple(int(s) for s in strides)
+                if len(elem_strides) != len(self._shape):
+                    raise ValueError(
+                        f"strides length {len(elem_strides)} does not match shape ndim {len(self._shape)}"
+                    )
+            off = int(offset)
+            if n > 0:
+                min_idx = off
+                max_idx = off
+                for d, s in zip(self._shape, elem_strides):
+                    span = (d - 1) * s
+                    if span < 0:
+                        min_idx += span
+                    else:
+                        max_idx += span
+                if min_idx < 0 or max_idx >= buf_n:
+                    raise ValueError(
+                        f"View indices [{min_idx}, {max_idx}] out of bounds for backing buffer size {buf_n}"
+                    )
+            elif off < 0:
+                raise ValueError(f"View offset must be non-negative (got {off})")
+            self._elem_strides = elem_strides
+            self._offset = off
+            self._base = base._base if (base is not None and base._base is not None) else base
         sem = _normalize_dtype(dtype) if dtype is not None else _normalize_dtype(buffer.dtype)
         if self._buffer.dtype != _storage_dtype(sem):
             raise ValueError(
                 f"Buffer storage dtype {self._buffer.dtype} does not match semantic dtype {sem}"
             )
         self._dtype = sem
+        self._writeable = builtins.bool(writeable)
+        self._is_c_contiguous = _compute_is_c_contiguous(self._shape, self._elem_strides)
+        self._is_exact_flat = (
+            self._offset == 0
+            and self._is_c_contiguous
+            and (n == buf_n or (n == 0 and buf_n == 1))
+        )
+
+    @property
+    def _storage_buffer(self) -> Buffer:
+        return self._buffer
 
     @property
     def buffer(self) -> Buffer:
+        if not self._is_exact_flat:
+            raise ValueError(
+                "Array is a strided or offset view and cannot expose its raw flat .buffer directly; "
+                "call .contiguous() first or use view-aware _storage_buffer."
+            )
         return self._buffer
 
     @property
@@ -953,6 +1254,59 @@ class Array:
     @property
     def dtype(self) -> np.dtype:
         return self._dtype
+
+    @property
+    def itemsize(self) -> int:
+        return int(self._dtype.itemsize)
+
+    @property
+    def nbytes(self) -> int:
+        return self.size * int(self._dtype.itemsize)
+
+    @property
+    def strides(self) -> Tuple[int, ...]:
+        item = int(self._dtype.itemsize)
+        return tuple(s * item for s in self._elem_strides)
+
+    @property
+    def base(self) -> Optional["Array"]:
+        return self._base
+
+    @property
+    def is_c_contiguous(self) -> builtins.bool:
+        return self._is_c_contiguous
+
+    @property
+    def writeable(self) -> builtins.bool:
+        return self._writeable
+
+    def _root_base(self) -> "Array":
+        return self._base if self._base is not None else self
+
+    def _make_view(
+        self,
+        shape: Tuple[int, ...],
+        elem_strides: Tuple[int, ...],
+        offset: int,
+        *,
+        writeable: Optional[builtins.bool] = None,
+    ) -> "Array":
+        w = self._writeable if writeable is None else (self._writeable and builtins.bool(writeable))
+        return Array(
+            self._buffer,
+            shape,
+            dtype=self._dtype,
+            strides=elem_strides,
+            offset=offset,
+            base=self._root_base(),
+            writeable=w,
+        )
+
+    def contiguous(self) -> "Array":
+        """Return ``self`` if exact-flat C-contiguous, else a newly allocated contiguous GPU copy."""
+        if self._is_exact_flat:
+            return self
+        return _strided_copy_into_flat(self)
 
     @property
     def real(self) -> "Array":
@@ -982,6 +1336,8 @@ class Array:
     def to_numpy(self) -> np.ndarray:
         if self.size == 0:
             return np.empty(self._shape, dtype=self._dtype)
+        if not self._is_exact_flat:
+            return self.contiguous().to_numpy()
         raw = self._buffer.to_numpy().reshape(self._shape)
         if self._dtype == bool_:
             return raw.astype(np.bool_, copy=False)
@@ -1261,6 +1617,9 @@ class Array:
         )
         rows = [
             ("shape", str(self._shape)),
+            ("strides", str(self.strides)),
+            ("offset", f"{self._offset} elem(s)"),
+            ("view", f"{self._base is not None} (writeable={self._writeable})"),
             ("dtype", str(self.dtype)),
             ("elements", f"{self.size:,}"),
             ("size", size_str),
@@ -1277,24 +1636,10 @@ class Array:
     def __setitem__(self, key, value) -> None:
         _setitem_array(self, key, value)
 
-    # --- Shape ops (zero-copy view over same Buffer) ---
-    def reshape(self, *shape) -> "Array":
-        if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
-            target = list(shape[0])
-        else:
-            target = list(shape)
-        neg_idx = [i for i, d in enumerate(target) if d == -1]
-        if len(neg_idx) > 1:
-            raise ValueError("Can only specify one unknown dimension (-1)")
-        if neg_idx:
-            known = _prod([d for d in target if d != -1])
-            if known == 0 or self.size % known != 0:
-                raise ValueError(f"Cannot reshape size {self.size} into {tuple(target)}")
-            target[neg_idx[0]] = self.size // known
-        target_t = tuple(int(d) for d in target)
-        if _prod(target_t) != self.size:
-            raise ValueError(f"Cannot reshape array of size {self.size} into shape {target_t}")
-        return Array(self._buffer, target_t, dtype=self._dtype)
+    # --- Shape ops (zero-copy view when strides allow; copy otherwise) ---
+    def reshape(self, *shape, copy: Optional[builtins.bool] = None) -> "Array":
+        target = tuple(shape[0]) if len(shape) == 1 and isinstance(shape[0], (tuple, list)) else tuple(shape)
+        return reshape(self, target, copy=copy)
 
     # --- Arithmetic, bitwise & comparison operators ---
     def __neg__(self) -> "Array": return negative(self)
@@ -1368,6 +1713,28 @@ class Array:
         return NotImplemented if _is_foreign_ufunc_operand(other) else greater(self, other)
     def __ge__(self, other) -> "Array":
         return NotImplemented if _is_foreign_ufunc_operand(other) else greater_equal(self, other)
+
+    # --- In-place operators (write back into self or view) ---
+    def _inplace(self, other, op_fn):
+        if _is_foreign_ufunc_operand(other):
+            return NotImplemented
+        if not self._writeable:
+            raise ValueError("assignment destination is read-only")
+        res = op_fn(self, other)
+        return _write_into(self, res, casting="same_kind")
+
+    def __iadd__(self, other) -> "Array": return self._inplace(other, add)
+    def __isub__(self, other) -> "Array": return self._inplace(other, subtract)
+    def __imul__(self, other) -> "Array": return self._inplace(other, multiply)
+    def __itruediv__(self, other) -> "Array": return self._inplace(other, divide)
+    def __ifloordiv__(self, other) -> "Array": return self._inplace(other, floor_divide)
+    def __imod__(self, other) -> "Array": return self._inplace(other, remainder)
+    def __ipow__(self, other) -> "Array": return self._inplace(other, pow)
+    def __iand__(self, other) -> "Array": return self._inplace(other, bitwise_and)
+    def __ior__(self, other) -> "Array": return self._inplace(other, bitwise_or)
+    def __ixor__(self, other) -> "Array": return self._inplace(other, bitwise_xor)
+    def __ilshift__(self, other) -> "Array": return self._inplace(other, bitwise_left_shift)
+    def __irshift__(self, other) -> "Array": return self._inplace(other, bitwise_right_shift)
 
     # --- Reductions ---
     def sum(self, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> "Array":
@@ -1495,14 +1862,16 @@ def asarray(
 
 
 def copy(x: Array) -> Array:
-    """Return a deep GPU copy of ``x``."""
+    """Return a deep contiguous GPU copy of ``x``."""
     x = _as_gpu(x)
+    if not x._is_exact_flat:
+        return _strided_copy_into_flat(x)
     dev = x.device
     if _is_host_int_dtype(x.dtype) and not _can_gpu_int(dev, x.dtype):
         return asarray(x.to_numpy().copy(), dtype=x.dtype, device=dev)
     n = x.size
     out_buf = _alloc_out(dev, x.shape, x.dtype)
-    _copy_buffer_gpu(dev, x.buffer, out_buf, n, x.dtype)
+    _copy_buffer_gpu(dev, x._storage_buffer, out_buf, n, x.dtype)
     return Array(out_buf, x.shape, dtype=x.dtype)
 
 
@@ -1732,25 +2101,54 @@ def linspace(
 # ---------------------------------------------------------------------------
 
 def reshape(x: Array, /, shape: Tuple[int, ...], *, copy: Optional[builtins.bool] = None) -> Array:
-    out = _as_gpu(x).reshape(shape)
-    return out.copy() if copy is True else out
+    x = _as_gpu(x)
+    target = list(shape) if isinstance(shape, (tuple, list)) else [int(shape)]
+    neg_idx = [i for i, d in enumerate(target) if d == -1]
+    if len(neg_idx) > 1:
+        raise ValueError("Can only specify one unknown dimension (-1)")
+    if neg_idx:
+        known = _prod([d for d in target if d != -1])
+        if known == 0 or x.size % known != 0:
+            raise ValueError(f"Cannot reshape size {x.size} into {tuple(target)}")
+        target[neg_idx[0]] = x.size // known
+    target_t = tuple(int(d) for d in target)
+    if _prod(target_t) != x.size:
+        raise ValueError(f"Cannot reshape array of size {x.size} into shape {target_t}")
+    if copy is True:
+        c = x.copy()
+        return Array(c._storage_buffer, target_t, dtype=c._dtype)
+    new_strides = _reshape_view_strides(x._shape, x._elem_strides, target_t)
+    if new_strides is not None:
+        return x._make_view(target_t, new_strides, x._offset)
+    if copy is False:
+        raise ValueError(
+            f"Cannot reshape array of shape {x.shape} with strides {x.strides} into shape {target_t} without copying"
+        )
+    c = x.contiguous()
+    return Array(c._storage_buffer, target_t, dtype=c._dtype)
 
 
 def ravel(x: Array) -> Array:
-    return _as_gpu(x).reshape((-1,))
+    return reshape(_as_gpu(x), (-1,))
 
 
 def squeeze(x: Array, axis: AxisArg = None) -> Array:
     x = _as_gpu(x)
     if axis is None:
-        return x.reshape(tuple(d for d in x.shape if d != 1))
-    axes = _normalize_axes(axis, x.ndim)
-    assert axes is not None
-    for ax in axes:
-        if x.shape[ax] != 1:
-            raise ValueError(f"Cannot squeeze axis {ax} of length {x.shape[ax]}")
-    drop = set(axes)
-    return x.reshape(tuple(d for i, d in enumerate(x.shape) if i not in drop))
+        keep = [i for i, d in enumerate(x.shape) if d != 1]
+    else:
+        axes = _normalize_axes(axis, x.ndim)
+        assert axes is not None
+        for ax in axes:
+            if x.shape[ax] != 1:
+                raise ValueError(f"Cannot squeeze axis {ax} of length {x.shape[ax]}")
+        drop = set(axes)
+        keep = [i for i in range(x.ndim) if i not in drop]
+    return x._make_view(
+        tuple(x.shape[i] for i in keep),
+        tuple(x._elem_strides[i] for i in keep),
+        x._offset,
+    )
 
 
 def expand_dims(x: Array, axis: AxisArg) -> Array:
@@ -1778,63 +2176,11 @@ def permute_dims(x: Array, axes: Sequence[int]) -> Array:
     ax = tuple(_normalize_axis(int(a), x.ndim) for a in axes)
     if len(ax) != x.ndim or len(set(ax)) != x.ndim:
         raise ValueError(f"Invalid permutation {axes} for {x.ndim}D array")
-    if x.ndim > 4 or (_is_host_int_dtype(x.dtype) and not _can_gpu_int(x.device, x.dtype)):
-        return _array_from_numpy(np.transpose(x.to_numpy(), ax), x.dtype, x.device)
-    in_strides = _row_major_strides(x.shape)
-    out_shape = tuple(x.shape[a] for a in ax)
-    perm_strides = tuple(in_strides[a] for a in ax)
-
-    dev = x.device
-    n = x.size
-    oshp4 = _pad4(out_shape, pad=1)
-    istr4 = _pad4(perm_strides, pad=0)
-    if _is_int64_dtype(x.dtype):
-        out_buf = _alloc_out(dev, out_shape, x.dtype)
-        if n > 0:
-            _i64_dispatch(dev, "i64_transpose_nd", [x.buffer, x.buffer, out_buf], (n + 255) // 256, p0=n, v0=oshp4, v1=istr4)
-        return Array(out_buf, out_shape, dtype=x.dtype)
-    if _is_sub32_int_dtype(x.dtype):
-        out_buf = _alloc_out(dev, out_shape, x.dtype)
-        if n > 0:
-            nwords = _int_nwords(n, x.dtype)
-            _int_dispatch(
-                dev, "int_transpose_nd", [x.buffer, x.buffer, out_buf], (nwords + 255) // 256,
-                p0=n, dt_a=_INT_OP_CODES[x.dtype], v0=oshp4, v1=istr4,
-            )
-        return Array(out_buf, out_shape, dtype=x.dtype)
-    if x.dtype == complex64:
-        out_buf = _alloc_out(dev, out_shape, complex64)
-        _c64_dispatch(dev, "c64_transpose_nd", x.buffer, x.buffer, out_buf, n, v0=oshp4, v1=istr4)
-        return Array(out_buf, out_shape, dtype=complex64)
-    if x.dtype == float64:
-        _require_float64(dev, "float64 permute_dims")
-        out_buf = _alloc_out(dev, out_shape, float64)
-        if n > 0:
-            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_transpose_nd", num_buffers=4, push_bytes=80)
-            push = struct.pack("<4I4I4I4I4i", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
-            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, out_shape, dtype=float64)
-    if x.dtype == complex128:
-        _require_float64(dev, "complex128 permute_dims")
-        out_buf = _alloc_out(dev, out_shape, complex128)
-        if n > 0:
-            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="c128_transpose_nd", num_buffers=4, push_bytes=80)
-            push = struct.pack("<4I4I4I4I4i", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
-            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, out_shape, dtype=complex128)
-    if x.dtype == float32:
-        out_buf = _alloc_out(dev, out_shape, float32)
-        if n > 0:
-            kern = dev.cached_kernel("array/linalg.slang", entry="transpose_nd", num_buffers=3, push_bytes=48)
-            push = struct.pack("<IIII4I4I", n, x.ndim, 0, 0, *oshp4, *istr4)
-            kern.dispatch([x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, out_shape, dtype=float32)
-    out_buf = _alloc_out(dev, out_shape, x.dtype)
-    if n > 0:
-        kern = dev.cached_kernel("array/typed_select.slang", entry="typed_transpose_nd", num_buffers=4, push_bytes=80)
-        push = struct.pack("<4I4I4I4I4I", n, x.ndim, 0, 0, *oshp4, *istr4, *([0] * 8))
-        kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape, dtype=x.dtype)
+    return x._make_view(
+        tuple(x.shape[a] for a in ax),
+        tuple(x._elem_strides[a] for a in ax),
+        x._offset,
+    )
 
 
 def transpose(x: Array, axes: Optional[Sequence[int]] = None) -> Array:
@@ -1874,75 +2220,23 @@ def moveaxis(x: Array, source: Union[int, Sequence[int]], destination: Union[int
 
 
 def broadcast_to(x: Array, shape: Union[int, Sequence[int]]) -> Array:
-    """Broadcast ``x`` to ``shape`` on GPU (up to 4D)."""
+    """Broadcast ``x`` to ``shape`` as a read-only zero-stride view."""
     x = _as_gpu(x)
     target = _normalize_shape(shape)
     if len(target) < x.ndim:
         raise ValueError(f"Cannot broadcast shape {x.shape} to smaller ndim shape {target}")
-    pad = (1,) * (len(target) - x.ndim) + x.shape
-    for src_d, dst_d in zip(pad, target):
-        if src_d != dst_d and src_d != 1:
+    pad_n = len(target) - x.ndim
+    pad_shape = (1,) * pad_n + x.shape
+    pad_strides = (0,) * pad_n + x._elem_strides
+    out_strides: list[int] = []
+    for src_d, src_s, dst_d in zip(pad_shape, pad_strides, target):
+        if src_d == dst_d:
+            out_strides.append(0 if dst_d == 1 else src_s)
+        elif src_d == 1:
+            out_strides.append(0)
+        else:
             raise ValueError(f"Cannot broadcast shape {x.shape} to {target}")
-    if len(target) > 4 or x.ndim > 4 or (_is_host_int_dtype(x.dtype) and not _can_gpu_int(x.device, x.dtype)):
-        out_np = np.array(np.broadcast_to(x.to_numpy(), target), copy=True, dtype=x.dtype)
-        return _array_from_numpy(out_np, x.dtype, x.device)
-    if x.shape == target:
-        return copy(x)
-    dev = x.device
-    n = _prod(target)
-    if _is_int64_dtype(x.dtype):
-        out_buf = _alloc_out(dev, target, x.dtype)
-        if n > 0:
-            oshp4 = _pad4(target, pad=1)
-            istr4 = _broadcast_strides(x.shape, target)
-            _i64_dispatch(dev, "i64_transpose_nd", [x.buffer, x.buffer, out_buf], (n + 255) // 256, p0=n, v0=oshp4, v1=istr4)
-        return Array(out_buf, target, dtype=x.dtype)
-    if _is_sub32_int_dtype(x.dtype):
-        out_buf = _alloc_out(dev, target, x.dtype)
-        if n > 0:
-            oshp4 = _pad4(target, pad=1)
-            istr4 = _broadcast_strides(x.shape, target)
-            nwords = _int_nwords(n, x.dtype)
-            _int_dispatch(
-                dev, "int_transpose_nd", [x.buffer, x.buffer, out_buf], (nwords + 255) // 256,
-                p0=n, dt_a=_INT_OP_CODES[x.dtype], v0=oshp4, v1=istr4,
-            )
-        return Array(out_buf, target, dtype=x.dtype)
-    if x.dtype == complex64:
-        out_buf = _alloc_out(dev, target, complex64)
-        if n > 0:
-            oshp4 = _pad4(target, pad=1)
-            istr4 = _broadcast_strides(x.shape, target)
-            _c64_dispatch(dev, "c64_transpose_nd", x.buffer, x.buffer, out_buf, n, v0=oshp4, v1=istr4)
-        return Array(out_buf, target, dtype=complex64)
-    if x.dtype == float64:
-        _require_float64(dev, "float64 broadcast_to")
-        out_buf = _alloc_out(dev, target, float64)
-        if n > 0:
-            oshp4 = _pad4(target, pad=1)
-            istr4 = _broadcast_strides(x.shape, target)
-            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_transpose_nd", num_buffers=4, push_bytes=80)
-            push = struct.pack("<4I4I4I4I4i", n, len(target), 0, 0, *oshp4, *istr4, *([0] * 8))
-            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, target, dtype=float64)
-    if x.dtype == complex128:
-        _require_float64(dev, "complex128 broadcast_to")
-        out_buf = _alloc_out(dev, target, complex128)
-        if n > 0:
-            oshp4 = _pad4(target, pad=1)
-            istr4 = _broadcast_strides(x.shape, target)
-            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="c128_transpose_nd", num_buffers=4, push_bytes=80)
-            push = struct.pack("<4I4I4I4I4i", n, len(target), 0, 0, *oshp4, *istr4, *([0] * 8))
-            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        return Array(out_buf, target, dtype=complex128)
-    out_buf = _alloc_out(dev, target, x.dtype)
-    if n > 0:
-        oshp4 = _pad4(target, pad=1)
-        istr4 = _broadcast_strides(x.shape, target)
-        kern = dev.cached_kernel("array/typed_select.slang", entry="typed_transpose_nd", num_buffers=4, push_bytes=80)
-        push = struct.pack("<4I4I4I4I4I", n, len(target), 0, 0, *oshp4, *istr4, *([0] * 8))
-        kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, target, dtype=x.dtype)
+    return x._make_view(target, tuple(out_strides), 0 if 0 in target else x._offset, writeable=False)
 
 
 def broadcast_shapes(*shapes: Tuple[int, ...]) -> Tuple[int, ...]:
@@ -1977,7 +2271,7 @@ def flip(x: Array, axis: AxisArg = None) -> Array:
     else:
         axes = _normalize_axes(axis, x.ndim) or ()
     if not axes or x.ndim == 0:
-        return copy(x)
+        return x._make_view(x._shape, x._elem_strides, x._offset)
     ax_set = set(axes)
     key = tuple(slice(None, None, -1) if i in ax_set else slice(None) for i in range(x.ndim))
     return _slice_array(x, key)
@@ -1985,7 +2279,7 @@ def flip(x: Array, axis: AxisArg = None) -> Array:
 
 def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Array:
     """Roll array elements along one or more axes on GPU."""
-    x = _as_gpu(x)
+    x = _as_contig(x)
     if _is_host_int_dtype(x.dtype):
         return _array_from_numpy(np.roll(x.to_numpy(), shift, axis=axis), x.dtype, x.device)
     if axis is None:
@@ -2031,7 +2325,7 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
 
 def tile(x: Array, reps: Union[int, Sequence[int]]) -> Array:
     """Repeat ``x`` according to ``reps`` along each axis on GPU (up to 4D)."""
-    x = _as_gpu(x)
+    x = _as_contig(x)
     if _is_host_int_dtype(x.dtype):
         return _array_from_numpy(np.tile(x.to_numpy(), reps), x.dtype, x.device)
     reps_t = (int(reps),) if isinstance(reps, (int, np.integer)) else tuple(int(r) for r in reps)
@@ -2131,6 +2425,7 @@ def repeat(x: Array, repeats: Union[int, Array], /, *, axis: Optional[int] = Non
     src_axis = x.shape[ax]
     inner = _prod(x.shape[ax + 1 :])
     out_shape = x.shape[:ax] + (src_axis * rep,) + x.shape[ax + 1 :]
+    x = _as_contig(x)
     dev = x.device
     n = _prod(out_shape)
     out_buf = _alloc_out(dev, out_shape, x.dtype)
@@ -2156,7 +2451,7 @@ def repeat(x: Array, repeats: Union[int, Array], /, *, axis: Optional[int] = Non
 
 
 def _tri(x: Array, k: int, mode: int) -> Array:
-    x = _as_gpu(x)
+    x = _as_contig(x)
     if x.ndim < 2:
         raise ValueError(f"{'tril' if mode == 0 else 'triu'} requires >= 2D array (got {x.ndim}D)")
     if _is_host_int_dtype(x.dtype):
@@ -2200,44 +2495,26 @@ def triu(x: Array, k: int = 0) -> Array:
 
 def diagonal(x: Array, offset: int = 0, axis1: int = -2, axis2: int = -1) -> Array:
     x = _as_gpu(x)
-    if _is_complex_dtype(x.dtype):
-        return _array_from_numpy(
-            np.diagonal(x.to_numpy(), offset=offset, axis1=axis1, axis2=axis2), x.dtype, x.device
-        )
     if x.ndim < 2:
         raise ValueError(f"diagonal requires >= 2D array (got {x.ndim}D)")
-    if _is_host_int_dtype(x.dtype):
-        return _array_from_numpy(
-            np.diagonal(x.to_numpy(), offset=offset, axis1=axis1, axis2=axis2), x.dtype, x.device
-        )
     a1 = _normalize_axis(axis1, x.ndim)
     a2 = _normalize_axis(axis2, x.ndim)
     if a1 == a2:
         raise ValueError("axis1 and axis2 cannot be the same")
-    if (a1, a2) != (x.ndim - 2, x.ndim - 1):
-        rem = [i for i in range(x.ndim) if i not in (a1, a2)]
-        x = permute_dims(x, tuple(rem + [a1, a2]))
-    batch_shape = x.shape[:-2]
-    batch = _prod(batch_shape) if batch_shape else 1
-    M, N = x.shape[-2], x.shape[-1]
-    row_start = builtins.max(0, -int(offset))
-    col_start = builtins.max(0, int(offset))
+    M, N = x.shape[a1], x.shape[a2]
+    off = int(offset)
+    row_start = builtins.max(0, -off)
+    col_start = builtins.max(0, off)
     diag_len = builtins.max(0, builtins.min(M - row_start, N - col_start))
-    out_shape = batch_shape + (diag_len,)
-    dev = x.device
-    n = batch * diag_len
-    out_buf = _alloc_out(dev, out_shape, x.dtype)
-    if n > 0:
-        if x.dtype == float64:
-            _require_float64(dev, "float64 diagonal")
-            kern = dev.cached_kernel("array/typed_shape_f64.slang", entry="f64_diag_extract", num_buffers=2, push_bytes=80)
-        else:
-            if _is_64bit_dtype(x.dtype):
-                raise NotImplementedError(f"diagonal is not implemented for dtype {x.dtype}")
-            kern = dev.cached_kernel("array/typed_shape.slang", entry="typed_diag_extract", num_buffers=2, push_bytes=80)
-        push = struct.pack("<4I4i12I", batch, M, N, diag_len, row_start, col_start, 0, 0, *([0] * 12))
-        kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape, dtype=x.dtype)
+    rem = [i for i in range(x.ndim) if i not in (a1, a2)]
+    out_shape = tuple(x.shape[i] for i in rem) + (diag_len,)
+    out_strides = tuple(x._elem_strides[i] for i in rem) + (x._elem_strides[a1] + x._elem_strides[a2],)
+    new_offset = (
+        0
+        if 0 in out_shape
+        else x._offset + row_start * x._elem_strides[a1] + col_start * x._elem_strides[a2]
+    )
+    return x._make_view(out_shape, out_strides, new_offset, writeable=False)
 
 
 def diag(v: Array, k: int = 0) -> Array:
@@ -2250,6 +2527,7 @@ def diag(v: Array, k: int = 0) -> Array:
         raise ValueError(f"diag requires a 1D or 2D array (got {v.ndim}D)")
     if _is_complex_dtype(v.dtype):
         raise NotImplementedError(f"diag is not implemented for dtype {v.dtype}")
+    v = v.contiguous()
     diag_len = v.size
     M = diag_len + builtins.abs(int(k))
     out_shape = (M, M)
@@ -2417,6 +2695,8 @@ def matmul(a: Array, b: Array) -> Array:
     out_shape = batch_shape + (M, N)
     out_buf = _alloc_out(dev, out_shape, work_dtype)
     if _prod(out_shape) > 0 and K > 0:
+        a = a.contiguous()
+        b = b.contiguous()
         push = struct.pack("<IIII8I", B, M, N, K, *([0] * 8))
         if work_dtype == float64:
             kern = dev.cached_kernel("array/linalg_f64.slang", entry="matmul_batched_f64", num_buffers=3, push_bytes=48)
@@ -2548,6 +2828,7 @@ def _reduce_empty(op_name: str, out_shape: Tuple[int, ...], out_dtype: np.dtype,
 
 
 def _reduce(x: Array, entry: str, op_name: str, axis: Optional[int], keepdims: bool, divide_by_len: bool = False) -> Array:
+    x = x.contiguous()
     if x.dtype != float32:
         raise TypeError("_reduce is the float32 kernel path; cast or use a typed reduction")
     if x.dtype not in _DTYPE_CODES:
@@ -2575,6 +2856,7 @@ def _typed_reduce(
     out_dtype: np.dtype,
     divide_by_len: bool = False,
 ) -> Array:
+    x = x.contiguous()
     if x.dtype not in _DTYPE_CODES:
         raise NotImplementedError(f"Reduction {op_name!r} is not implemented for dtype {x.dtype}")
     outer_d, reduce_len, inner_d, out_shape = _reduction_geometry(x, axis, keepdims)
@@ -2620,6 +2902,7 @@ def _reduce_f64(
     keepdims: bool,
     divide_by_len: bool = False,
 ) -> Array:
+    x = x.contiguous()
     _require_float64(x.device, f"float64 {op_name}")
     outer_d, reduce_len, inner_d, out_shape = _reduction_geometry(x, axis, keepdims)
     if op_name in ("all", "any"):
@@ -2695,6 +2978,7 @@ def sum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[
         return _array_from_numpy(res, out_dt, x.device)
     if x.dtype == complex64:
         def c_step(a: Array, ax: Optional[int], kd: bool) -> Array:
+            a = a.contiguous()
             od, rl, ind, oshp = _reduction_geometry(a, ax, kd)
             if od * ind == 0:
                 return Array(_alloc_out(a.device, oshp, complex64), oshp, dtype=complex64)
@@ -3253,6 +3537,7 @@ def _scan_impl(
         if n == 0:
             res = Array(_alloc_out(dev, (0,), out_dtype), (0,), dtype=out_dtype)
         else:
+            x = x.contiguous()
             raw = _scan_buffer(dev, x.buffer, 1, n, 1, op_name, _storage_dtype(out_dtype))
             res = Array(raw, (n,), dtype=out_dtype)
         if include_initial:
@@ -3272,6 +3557,7 @@ def _scan_impl(
     if x.size == 0 or length == 0:
         res = Array(_alloc_out(dev, x.shape, out_dtype), x.shape, dtype=out_dtype)
     else:
+        x = x.contiguous()
         raw = _scan_buffer(dev, x.buffer, outer, length, inner, op_name, _storage_dtype(out_dtype))
         res = Array(raw, x.shape, dtype=out_dtype)
     if include_initial:

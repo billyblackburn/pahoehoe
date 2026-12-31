@@ -84,6 +84,7 @@ def real(x: Array) -> Array:
     """Return the real part of ``x``."""
     x = _as_gpu(x)
     if x.dtype == complex64:
+        x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, float32)
         _c64_dispatch(x.device, "c64_real", x.buffer, x.buffer, out_buf, x.size)
         return Array(out_buf, x.shape, dtype=float32)
@@ -96,11 +97,13 @@ def imag(x: Array) -> Array:
     """Return the imaginary part of ``x``."""
     x = _as_gpu(x)
     if x.dtype == complex64:
+        x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, float32)
         _c64_dispatch(x.device, "c64_imag", x.buffer, x.buffer, out_buf, x.size)
         return Array(out_buf, x.shape, dtype=float32)
     if x.dtype == complex128:
         _require_float64(x.device, "complex128 imag")
+        x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, float64)
         if x.size > 0:
             kern = x.device.cached_kernel("fft/fft_f64_real.slang", entry="c128_to_f64_imag", num_buffers=4, push_bytes=16)
@@ -117,11 +120,13 @@ def conj(x: Array) -> Array:
     """Return the complex conjugate of ``x``."""
     x = _as_gpu(x)
     if x.dtype == complex64:
+        x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, complex64)
         _c64_dispatch(x.device, "c64_conj", x.buffer, x.buffer, out_buf, x.size)
         return Array(out_buf, x.shape, dtype=complex64)
     if x.dtype == complex128:
         _require_float64(x.device, "complex128 conj")
+        x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, complex128)
         if x.size > 0:
             kern = x.device.cached_kernel("fft/fft_f64.slang", entry="c128_conj", num_buffers=3, push_bytes=64)
@@ -137,6 +142,7 @@ def angle(x: Array) -> Array:
     """Return the phase angle (radians) of ``x``."""
     x = _as_gpu(x)
     if x.dtype == complex64:
+        x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, float32)
         _c64_dispatch(x.device, "c64_angle", x.buffer, x.buffer, out_buf, x.size)
         return Array(out_buf, x.shape, dtype=float32)
@@ -227,6 +233,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
                 "unary_atanh": ("c64_atanh", complex64),
             }.get(entry)
             if c64_unary is not None:
+                x = x.contiguous()
                 c_entry, out_dt = c64_unary
                 out_buf = _alloc_out(x.device, x.shape, out_dt)
                 _c64_dispatch(x.device, c_entry, x.buffer, x.buffer, out_buf, x.size)
@@ -240,6 +247,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
             if c128_entry is not None:
                 dev = x.device
                 _require_float64(dev, f"complex128 {c128_entry}")
+                x = x.contiguous()
                 n = x.size
                 out_buf = _alloc_out(dev, x.shape, complex128)
                 if n > 0:
@@ -280,6 +288,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
         op = _F64_UNARY_OPS.get(entry)
         if op is None:
             raise NotImplementedError(f"Unary op {entry!r} is not implemented for float64")
+        x = x.contiguous()
         dev = x.device
         n = x.size
         out_buf = _alloc_out(dev, x.shape, float64)
@@ -301,6 +310,7 @@ def _unary(x: Array, entry: str, p0: float = 0.0, p1: float = 0.0) -> Array:
             if entry == "unary_relu":
                 return maximum(x, 0)
         x = _cast(x, float32)
+    x = x.contiguous()
     dev = x.device
     n = x.size
     out_buf = _alloc_out(dev, x.shape, float32)
@@ -326,6 +336,7 @@ def _typed_unary(
             uop = _INT_UNARY_OPS.get(entry)
             if uop is None:
                 raise NotImplementedError(f"Unary op {entry!r} is not implemented for dtype {x.dtype}")
+            x = x.contiguous()
             dev = x.device
             n = x.size
             out_buf = _alloc_out(dev, x.shape, out_dtype)
@@ -380,6 +391,7 @@ def _typed_unary(
         if op is None or out_dtype != bool_:
             raise NotImplementedError(f"Unary op {entry!r} is not implemented for float64")
         dev = x.device
+        x = x.contiguous()
         n = x.size
         out_buf = _alloc_out(dev, x.shape, bool_)
         if n > 0:
@@ -388,6 +400,7 @@ def _typed_unary(
         return Array(out_buf, x.shape, dtype=bool_)
     if x.dtype not in _DTYPE_CODES:
         raise NotImplementedError(f"Unary op {entry!r} is not implemented for dtype {x.dtype}")
+    x = x.contiguous()
     dev = x.device
     n = x.size
     out_buf = _alloc_out(dev, x.shape, out_dtype)
@@ -838,7 +851,7 @@ def _binary(a, b, op_name: str) -> Array:
         dev = dev_peer
         is_bool_out = 1 if out_sem == bool_ else 0
         if a_scalar or b_scalar:
-            arr = _cast(b if a_scalar else a, common)
+            arr = _cast(b if a_scalar else a, common).contiguous()
             raw_s = a if a_scalar else b
             smode = 2 if a_scalar else 1
             n = arr.size
@@ -878,8 +891,8 @@ def _binary(a, b, op_name: str) -> Array:
                         flags=is_bool_out,
                     )
             return Array(out_buf, arr.shape, dtype=out_sem)
-        aa = _cast(a, common)
-        bb = _cast(b, common)
+        aa = _cast(a, common).contiguous()
+        bb = _cast(b, common).contiguous()
         out_shape = _broadcast_shapes(aa.shape, bb.shape)
         n = _prod(out_shape)
         out_buf = _alloc_out(dev, out_shape, out_sem)
@@ -931,7 +944,7 @@ def _binary(a, b, op_name: str) -> Array:
             raise NotImplementedError(f"Binary op {op_name!r} is not implemented for complex64")
         c_op = c64_ops[op_name]
         if a_scalar or b_scalar:
-            arr = _cast(b if a_scalar else a, complex64)
+            arr = _cast(b if a_scalar else a, complex64).contiguous()
             sv = builtins.complex(a if a_scalar else b)
             mode = 2 if a_scalar else 1
             out_buf = _alloc_out(arr.device, arr.shape, out_sem)
@@ -940,8 +953,8 @@ def _binary(a, b, op_name: str) -> Array:
                 p1=c_op, p2=0, p3=mode, f0=float(sv.real), f1=float(sv.imag),
             )
             return Array(out_buf, arr.shape, dtype=out_sem)
-        aa = _cast(a, complex64)
-        bb = _cast(b, complex64)
+        aa = _cast(a, complex64).contiguous()
+        bb = _cast(b, complex64).contiguous()
         out_shape = _broadcast_shapes(aa.shape, bb.shape)
         out_buf = _alloc_out(aa.device, out_shape, out_sem)
         if aa.shape == bb.shape:
@@ -976,7 +989,7 @@ def _binary(a, b, op_name: str) -> Array:
         c_op = c128_ops[op_name]
         if a_scalar or b_scalar:
             arr = b if a_scalar else a
-            arr = _cast(arr, complex128) if arr.dtype != complex128 else arr
+            arr = (_cast(arr, complex128) if arr.dtype != complex128 else arr).contiguous()
             sv = builtins.complex(a if a_scalar else b)
             mode = 2 if a_scalar else 1
             out_buf = _alloc_out(dev, arr.shape, complex128)
@@ -986,8 +999,8 @@ def _binary(a, b, op_name: str) -> Array:
                 push = struct.pack("<4I2d4I4I4I", n, c_op, mode, 0, sv.real, sv.imag, *([0] * 12))
                 kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
             return Array(out_buf, arr.shape, dtype=complex128)
-        aa = _cast(a, complex128) if a.dtype != complex128 else a
-        bb = _cast(b, complex128) if b.dtype != complex128 else b
+        aa = (_cast(a, complex128) if a.dtype != complex128 else a).contiguous()
+        bb = (_cast(b, complex128) if b.dtype != complex128 else b).contiguous()
         out_shape = _broadcast_shapes(aa.shape, bb.shape)
         out_buf = _alloc_out(dev, out_shape, complex128)
         n = _prod(out_shape)
@@ -1009,7 +1022,7 @@ def _binary(a, b, op_name: str) -> Array:
         kern = None
         if a_scalar or b_scalar:
             arr = b if a_scalar else a
-            arr = _cast(arr, float64) if arr.dtype != float64 else arr
+            arr = (_cast(arr, float64) if arr.dtype != float64 else arr).contiguous()
             scalar_val = a if a_scalar else b
             mode = 2 if a_scalar else 1
             dev = arr.device
@@ -1022,8 +1035,8 @@ def _binary(a, b, op_name: str) -> Array:
                 kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
             return Array(out_buf, arr.shape, dtype=out_sem)
 
-        aa = _cast(a, float64) if a.dtype != float64 else a
-        bb = _cast(b, float64) if b.dtype != float64 else b
+        aa = (_cast(a, float64) if a.dtype != float64 else a).contiguous()
+        bb = (_cast(b, float64) if b.dtype != float64 else b).contiguous()
         dev = aa.device
         out_shape = _broadcast_shapes(aa.shape, bb.shape)
         n = _prod(out_shape)
@@ -1047,7 +1060,7 @@ def _binary(a, b, op_name: str) -> Array:
 
     if a_scalar or b_scalar:
         arr = b if a_scalar else a
-        arr = _cast(arr, common) if arr.dtype != common else arr
+        arr = (_cast(arr, common) if arr.dtype != common else arr).contiguous()
         scalar_val = a if a_scalar else b
         mode = 2 if a_scalar else 1
         dev = arr.device
@@ -1068,8 +1081,8 @@ def _binary(a, b, op_name: str) -> Array:
                 kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
         return Array(out_buf, arr.shape, dtype=out_sem)
 
-    aa = _cast(a, common) if a.dtype != common else a
-    bb = _cast(b, common) if b.dtype != common else b
+    aa = (_cast(a, common) if a.dtype != common else a).contiguous()
+    bb = (_cast(b, common) if b.dtype != common else b).contiguous()
     dev = aa.device
     out_shape = _broadcast_shapes(aa.shape, bb.shape)
     n = _prod(out_shape)

@@ -153,6 +153,8 @@ def _gather_cols(dev: Device, src: Array, order: Array, shader: str, suffix: str
     out_buf = _alloc_out(dev, (B, M, N), src.dtype)
     total = B * M * N
     if total > 0:
+        src = src.contiguous()
+        order = order.contiguous()
         kern = dev.cached_kernel(shader, entry=f"gather_cols{suffix}", num_buffers=4, push_bytes=32)
         kern.dispatch(
             [src.buffer, order.buffer, out_buf, out_buf],
@@ -181,6 +183,8 @@ def _trsm_single(
     N = b3.shape[-1]
     out_buf = _alloc_out(dev, (B, M, N), a3.dtype)
     if B * M * N > 0:
+        a3 = a3.contiguous()
+        b3 = b3.contiguous()
         flags = (1 if lower else 0) | (2 if trans else 0) | (4 if unit_diagonal else 0)
         kern = dev.cached_kernel(shader, entry=f"trsm{suffix}", num_buffers=4, push_bytes=32)
         kern.dispatch(
@@ -392,6 +396,9 @@ def _apply_pivots(
     B, rows, stride = mat3.shape
     if B == 0 or cols == 0 or k1 <= k0:
         return
+    piv = piv.contiguous()
+    if not mat3._is_exact_flat:
+        raise ValueError("_apply_pivots requires an exact-flat writable mat3")
     kern = dev.cached_kernel(shader, entry=f"apply_pivots{suffix}", num_buffers=4, push_bytes=32)
     kern.dispatch(
         [piv.buffer, piv.buffer, mat3.buffer, mat3.buffer],
@@ -691,6 +698,7 @@ def _eigh_core(dev: Device, a3: Array, uplo: str, compute_v: builtins.bool, shad
         sym = triu(a3) + _mt(triu(a3, k=1))
     v_buf = _alloc_out(dev, (B, N, N), a3.dtype)
     if B > 0 and N > 0:
+        sym = sym.contiguous()
         kern = dev.cached_kernel(shader, entry=f"eigh_jacobi{suffix}", num_buffers=4, push_bytes=32)
         kern.dispatch(
             [sym.buffer, sym.buffer, sym.buffer, v_buf],

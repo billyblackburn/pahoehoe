@@ -12,7 +12,6 @@ from ._array_core import (
     _ALL_INT_DTYPES,
     _INT_OP_CODES,
     _NO_VALUE,
-    _SLICE_SET_DTYPES,
     Array,
     _alloc_out,
     _array_from_numpy,
@@ -21,9 +20,7 @@ from ._array_core import (
     _broadcast_strides,
     _can_gpu_int,
     _cast,
-    _copy_buffer_gpu,
     _dtype_code,
-    _has_int64,
     _i64_dispatch,
     _int_dispatch,
     _int_nwords,
@@ -39,8 +36,8 @@ from ._array_core import (
     _prod,
     _promote,
     _require_float64,
-    _row_major_strides,
     _scalar_dtype,
+    _write_into,
     all,
     any,
     arange,
@@ -58,14 +55,10 @@ from ._array_core import (
     float64,
     full,
     int32,
-    int64,
     ravel,
-    uint32,
-    uint64,
     zeros,
 )
 from ._array_ufuncs import (
-    _c64_dispatch,
     _c128_shape_kernel,
     _c128_shape_push,
     abs,
@@ -125,9 +118,9 @@ def where(condition, x, y) -> Array:
         ):
             if c_arr.dtype != bool_:
                 c_arr = _cast(c_arr, bool_)
-            c_b = broadcast_to(c_arr, out_shape) if c_arr.shape != out_shape else c_arr
-            x_b = broadcast_to(x_arr, out_shape) if x_arr.shape != out_shape else x_arr
-            y_b = broadcast_to(y_arr, out_shape) if y_arr.shape != out_shape else y_arr
+            c_b = (broadcast_to(c_arr, out_shape) if c_arr.shape != out_shape else c_arr).contiguous()
+            x_b = (broadcast_to(x_arr, out_shape) if x_arr.shape != out_shape else x_arr).contiguous()
+            y_b = (broadcast_to(y_arr, out_shape) if y_arr.shape != out_shape else y_arr).contiguous()
             out_buf = _alloc_out(dev, out_shape, result_dtype)
             if n > 0:
                 if _is_int64_dtype(result_dtype):
@@ -152,6 +145,9 @@ def where(condition, x, y) -> Array:
         _require_float64(dev, "float64 where")
         if c_arr.dtype != bool_:
             c_arr = astype(c_arr, bool_)
+        c_arr = c_arr.contiguous()
+        x_arr = x_arr.contiguous()
+        y_arr = y_arr.contiguous()
         out_buf = _alloc_out(dev, out_shape, result_dtype)
         if n > 0:
             kern = dev.cached_kernel("array/where_f64.slang", entry="where_f64", num_buffers=4, push_bytes=80)
@@ -169,6 +165,9 @@ def where(condition, x, y) -> Array:
             c_arr = astype(c_arr, bool_)
         res = np.where(c_arr.to_numpy(), x_arr.to_numpy(), y_arr.to_numpy())
         return _array_from_numpy(res, result_dtype, dev)
+    c_arr = c_arr.contiguous()
+    x_arr = x_arr.contiguous()
+    y_arr = y_arr.contiguous()
     out_buf = _alloc_out(dev, out_shape, result_dtype)
     if n > 0:
         kern = dev.cached_kernel("array/typed_select.slang", entry="typed_where_4d", num_buffers=4, push_bytes=80)
@@ -341,6 +340,8 @@ def take(
         norm = _host_normalize_indices(idx_np, arr.shape[ax], mode)
         return _array_from_numpy(np.take(arr_np, norm, axis=ax), arr.dtype, dev)
     shader, suffix = _index_shader_and_suffix(arr.dtype, "take")
+    arr = arr.contiguous()
+    idx = idx.contiguous()
 
     if axis is None:
         _check_index_bounds(idx, arr.size, mode)
@@ -427,6 +428,8 @@ def take_along_axis(arr: Any, indices: Any, axis: Any = _NO_VALUE) -> Array:
 
     src_axis = x.shape[ax]
     _check_index_bounds(idx, src_axis, "raise")
+    x = x.contiguous()
+    idx = idx.contiguous()
     outer = _prod(b_shape[:ax])
     inner = _prod(b_shape[ax + 1 :])
     idx_axis = b_shape[ax]
@@ -448,9 +451,16 @@ def put(a: Array, ind: Any, v: Any, mode: str = "raise") -> None:
     """Replace specified flat elements of ``a`` in-place with values from ``v``."""
     if not isinstance(a, Array):
         raise TypeError("put requires a pahoe.Array target")
+    if not a._writeable:
+        raise ValueError("assignment destination is read-only")
+    if not a._is_exact_flat:
+        tmp = a.copy()
+        put(tmp, ind, v, mode=mode)
+        _write_into(a, tmp, casting="unsafe")
+        return
     mode_code = _parse_index_mode(mode)
     dev = a.device
-    idx = _as_index_array(ind, dev, "ind")
+    idx = _as_index_array(ind, dev, "ind").contiguous()
     if _is_host_int_dtype(a.dtype) or a.dtype == complex128:
         if idx.size == 0:
             return
@@ -472,6 +482,7 @@ def put(a: Array, ind: Any, v: Any, mode: str = "raise") -> None:
         vals = vals.astype(a.dtype)
     if vals.size == 0:
         raise ValueError("cannot put from an empty values array")
+    vals = vals.contiguous()
     shader, suffix = _index_shader_and_suffix(a.dtype, "put")
     _index_dispatch(
         dev,
@@ -487,8 +498,15 @@ def put_along_axis(arr: Array, indices: Any, values: Any, axis: Optional[int]) -
     """Put values into ``arr`` in-place along ``axis`` using ``indices``."""
     if not isinstance(arr, Array):
         raise TypeError("put_along_axis requires a pahoe.Array target")
+    if not arr._writeable:
+        raise ValueError("assignment destination is read-only")
+    if not arr._is_exact_flat:
+        tmp = arr.copy()
+        put_along_axis(tmp, indices, values, axis)
+        _write_into(arr, tmp, casting="unsafe")
+        return
     dev = arr.device
-    idx = _as_index_array(indices, dev, "indices")
+    idx = _as_index_array(indices, dev, "indices").contiguous()
     if _is_host_int_dtype(arr.dtype) or arr.dtype == complex128:
         if axis is None:
             if idx.ndim != 1:
@@ -522,7 +540,7 @@ def put_along_axis(arr: Array, indices: Any, values: Any, axis: Optional[int]) -
         raise ValueError(f"indices and arr must have the same number of dimensions ({idx.ndim} vs {arr.ndim})")
     ax = _normalize_axis(axis, arr.ndim)
     _check_index_bounds(idx, arr.shape[ax], "raise")
-    vals_b = broadcast_to(vals, idx.shape) if vals.shape != idx.shape else vals
+    vals_b = (broadcast_to(vals, idx.shape) if vals.shape != idx.shape else vals).contiguous()
     outer = _prod(idx.shape[:ax])
     inner = _prod(idx.shape[ax + 1 :])
     idx_axis = idx.shape[ax]
@@ -555,10 +573,17 @@ def scatter_add(
     """
     if not isinstance(out, Array):
         raise TypeError("scatter_add requires a pahoe.Array target")
+    if not out._writeable:
+        raise ValueError("assignment destination is read-only")
+    if not out._is_exact_flat:
+        tmp = out.copy()
+        scatter_add(tmp, indices, values, axis=axis, mode=mode)
+        _write_into(out, tmp, casting="unsafe")
+        return out
     mode_code = _parse_index_mode(mode)
     dev = out.device
-    idx = _as_index_array(indices, dev, "indices")
-    vals = values if isinstance(values, Array) else asarray(np.asarray(values), dtype=out.dtype, device=dev)
+    idx = _as_index_array(indices, dev, "indices").contiguous()
+    vals = (values if isinstance(values, Array) else asarray(np.asarray(values), dtype=out.dtype, device=dev)).contiguous()
     if vals.dtype != out.dtype:
         vals = vals.astype(out.dtype)
     if idx.size == 0:
@@ -666,7 +691,7 @@ def scatter_add(
     inner = _prod(out.shape[ax + 1 :])
     idx_axis = idx.size
     expected_shape = out.shape[:ax] + idx.shape + out.shape[ax + 1 :]
-    vals_b = broadcast_to(vals, expected_shape) if vals.shape != expected_shape else vals
+    vals_b = (broadcast_to(vals, expected_shape) if vals.shape != expected_shape else vals).contiguous()
     n = _prod(expected_shape)
     if n > 0:
         _index_dispatch(
@@ -704,6 +729,8 @@ def compress(condition: Any, a: Any, axis: Optional[int] = None) -> Array:
             res = np.compress(cond_np, arr_np, axis=ax)
         return _array_from_numpy(res, arr.dtype, dev)
     shader, suffix = _index_shader_and_suffix(arr.dtype, "compress")
+    arr = arr.contiguous()
+    cond_b = cond_b.contiguous()
 
     if axis is None:
         if cond_b.size > arr.size:
@@ -745,7 +772,7 @@ def compress(condition: Any, a: Any, axis: Optional[int] = None) -> Array:
         src_arr = arr
         if m < src_axis:
             sl = tuple(slice(0, m) if d == ax else slice(None) for d in range(arr.ndim))
-            src_arr = _slice_array(arr, sl)
+            src_arr = _slice_array(arr, sl).contiguous()
         _index_dispatch(
             dev,
             shader,
@@ -767,7 +794,7 @@ def flatnonzero(a: Any) -> Array:
     if arr.size == 0:
         return Array(_alloc_out(dev, (0,), int32), (0,), dtype=int32)
     mask = (arr != 0) if arr.dtype != bool_ else arr
-    mask_flat = mask.reshape((mask.size,))
+    mask_flat = mask.reshape((mask.size,)).contiguous()
     prefix = cumsum(mask_flat.astype(int32))
     k = int(prefix[mask_flat.size - 1 : mask_flat.size].to_numpy()[0])
     out_buf = _alloc_out(dev, (k,), int32)
@@ -858,15 +885,52 @@ def _bool_getitem(x: Array, mask: Array) -> Array:
 
 
 def _setitem_array(x: Array, key: Any, value: Any) -> None:
+    if not x._writeable:
+        raise ValueError("assignment destination is read-only")
     dev = x.device
     def _is_basic_key(k: Any) -> builtins.bool:
         if isinstance(k, tuple):
             return builtins.all(_is_basic_key(item) for item in k)
-        return k is Ellipsis or k is None or isinstance(k, (int, np.integer, slice))
+        return (
+            k is Ellipsis
+            or k is None
+            or isinstance(k, slice)
+            or (isinstance(k, (int, np.integer)) and not isinstance(k, (builtins.bool, np.bool_)))
+        )
 
-    if (_is_host_int_dtype(x.dtype) or x.dtype == complex128) and not (
-        _is_basic_key(key) and x.ndim <= 4 and x.dtype in _SLICE_SET_DTYPES and (not _is_int64_dtype(x.dtype) or _has_int64(dev))
-    ):
+    if _is_basic_key(key):
+        target_view = _slice_array(x, key)
+        if isinstance(value, Array):
+            if value.device is not dev:
+                raise ValueError("assigned array must reside on the same Device as the target array")
+            val = value
+        elif np.isscalar(value):
+            val = full((), value, dtype=x.dtype, device=dev)
+        else:
+            val = asarray(np.asarray(value), dtype=x.dtype, device=dev)
+        bshape = _broadcast_shapes(val.shape, target_view.shape)
+        if bshape != target_view.shape:
+            raise ValueError(
+                f"could not broadcast input array from shape {val.shape} into shape {target_view.shape}"
+            )
+        _write_into(target_view, val, casting="unsafe")
+        return
+
+    if not x._is_exact_flat:
+        tmp = x.copy()
+        _setitem_array(tmp, key, value)
+        _write_into(x, tmp, casting="unsafe")
+        return
+
+    if isinstance(key, (builtins.bool, np.bool_)):
+        arr_np = x.to_numpy().copy()
+        val_np = value.to_numpy() if isinstance(value, Array) else value
+        arr_np[builtins.bool(key)] = val_np
+        if builtins.bool(key) and arr_np.size > 0:
+            _write_into(x, asarray(arr_np, dtype=x.dtype, device=dev), casting="unsafe")
+        return
+
+    if _is_host_int_dtype(x.dtype) or x.dtype == complex128:
         arr_np = x.to_numpy()
         key_np = _to_numpy_index_key(key)
         val_np = value.to_numpy() if isinstance(value, Array) else value
@@ -874,7 +938,7 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         if arr_np.size == 0:
             return
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
-        x.buffer.upload(uploaded)
+        x._storage_buffer.upload(uploaded)
         return
     if isinstance(key, tuple) and _contains_advanced_index(key):
         _validate_advanced_index(key)
@@ -884,7 +948,7 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         if arr_np.size == 0:
             return
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
-        x.buffer.upload(uploaded)
+        x._storage_buffer.upload(uploaded)
         return
     # Boolean mask write (in-place)
     is_bool_key = False
@@ -907,6 +971,7 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
             raise ValueError("boolean mask must be on the same Device as the target array")
         if mask.shape != x.shape:
             raise IndexError(f"boolean index did not match indexed array; shape {mask.shape} vs {x.shape}")
+        mask = mask.contiguous()
         if isinstance(value, Array):
             vals = value
         elif np.isscalar(value):
@@ -920,7 +985,7 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         if n == 0:
             return
         if vals.size == 1 or vals.shape == x.shape:
-            v_flat = vals.reshape((vals.size,))
+            v_flat = vals.reshape((vals.size,)).contiguous()
             _index_dispatch(
                 dev,
                 shader,
@@ -935,7 +1000,7 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
             if vals.size != k:
                 raise ValueError(f"NumPy boolean array indexing assignment cannot assign {vals.size} input values to the {k} output values where the mask is true")
             if k > 0:
-                v_flat = vals.reshape((k,))
+                v_flat = vals.reshape((k,)).contiguous()
                 _index_dispatch(
                     dev,
                     shader,
@@ -955,163 +1020,6 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         put(x, key, value, mode="raise")
         return
 
-    # Basic indexing assignment (ints, slices, Ellipsis, newaxis, tuples): GPU for 32/64/128-bit
-    # dtypes up to 4D; host NumPy fallback for >4D, sub-32-bit packed ints, or missing shaderInt64.
-    if _is_basic_key(key):
-        if x.ndim <= 4 and x.dtype in _SLICE_SET_DTYPES and (not _is_int64_dtype(x.dtype) or _has_int64(dev)):
-            norm_key = key if isinstance(key, tuple) else (key,)
-            n_non_new = builtins.sum(1 for k in norm_key if k is not None and k is not Ellipsis)
-            ellipsis_positions = [i for i, k in enumerate(norm_key) if k is Ellipsis]
-            if len(ellipsis_positions) > 1:
-                raise IndexError("an index can only have a single ellipsis ('...')")
-            if ellipsis_positions:
-                idx = ellipsis_positions[0]
-                n_fill = builtins.max(0, x.ndim - n_non_new)
-                norm_key = norm_key[:idx] + (slice(None),) * n_fill + norm_key[idx + 1 :]
-            real_keys = [k for k in norm_key if k is not None]
-            if len(real_keys) > x.ndim:
-                raise IndexError(f"too many indices for {x.ndim}D array")
-            norm_key = norm_key + (slice(None),) * (x.ndim - len(real_keys))
-
-            dst_strides = _row_major_strides(x.shape)
-            starts, steps, slice_shape, target_shape = [], [], [], []
-            is_axis_kept: list[builtins.bool] = []
-            target_is_new: list[builtins.bool] = []
-            dim_idx = 0
-            for k in norm_key:
-                if k is None:
-                    target_shape.append(1)
-                    target_is_new.append(True)
-                    continue
-                dim = x.shape[dim_idx]
-                dim_idx += 1
-                if isinstance(k, (int, np.integer)):
-                    ik = int(k)
-                    if ik < 0:
-                        ik += dim
-                    if ik < 0 or ik >= dim:
-                        raise IndexError(f"index {k} is out of bounds for axis with size {dim}")
-                    starts.append(ik)
-                    steps.append(1)
-                    slice_shape.append(1)
-                    is_axis_kept.append(False)
-                elif isinstance(k, slice):
-                    st, sp, step = k.indices(dim)
-                    if step == 0:
-                        raise ValueError("slice step cannot be zero")
-                    if step > 0:
-                        length = builtins.max(0, (sp - st + step - 1) // step)
-                    else:
-                        length = builtins.max(0, (st - sp - step - 1) // (-step))
-                    starts.append(st)
-                    steps.append(step)
-                    slice_shape.append(length)
-                    target_shape.append(length)
-                    is_axis_kept.append(True)
-                    target_is_new.append(False)
-                else:
-                    raise TypeError(f"Unsupported index type: {type(k).__name__}")
-
-            target_shape_t = tuple(target_shape)
-            if isinstance(value, Array):
-                if value.device is not dev:
-                    raise ValueError("assigned array must reside on the same Device as the target array")
-                val = value
-                if val.dtype != x.dtype:
-                    val = _cast(val, x.dtype)
-                elif val.buffer is x.buffer:
-                    # Copy RHS before in-place write to avoid self-aliasing hazards (e.g. x[1:] = x[:-1]).
-                    tmp_buf = _alloc_out(dev, val.shape, val.dtype)
-                    _copy_buffer_gpu(dev, val.buffer, tmp_buf, val.size, val.dtype)
-                    val = Array(tmp_buf, val.shape, dtype=val.dtype)
-            elif np.isscalar(value):
-                val = full((), value, dtype=x.dtype, device=dev)
-            else:
-                val = asarray(np.asarray(value), dtype=x.dtype, device=dev)
-
-            bshape = _broadcast_shapes(val.shape, target_shape_t)
-            if bshape != target_shape_t:
-                raise ValueError(f"could not broadcast input array from shape {val.shape} into shape {target_shape_t}")
-            n = _prod(target_shape_t)
-            if n == 0:
-                return
-
-            # Map broadcast strides of `val` (against target_shape_t) onto x's slice_shape axes.
-            val_pad = (1,) * (len(target_shape_t) - val.ndim) + val.shape
-            val_raw_str = _row_major_strides(val.shape)
-            val_pad_str = (0,) * (len(target_shape_t) - val.ndim) + val_raw_str
-            kept_vstr = [
-                0 if d == 1 else st
-                for d, st, is_new in zip(val_pad, val_pad_str, target_is_new)
-                if not is_new
-            ]
-            vstr_list = []
-            ki = 0
-            for kept in is_axis_kept:
-                if kept:
-                    vstr_list.append(kept_vstr[ki])
-                    ki += 1
-                else:
-                    vstr_list.append(0)
-
-            oshp4 = _pad4(slice_shape, pad=1)
-            dstr4 = _pad4(dst_strides, pad=0)
-            st4 = _pad4(starts, pad=0)
-            step4 = _pad4(steps, pad=1)
-            vstr4 = _pad4(vstr_list, pad=0)
-
-            src_scalar = 1 if (val.size == 1) else 0
-            # Contiguous fast path when target elements form one contiguous run in `x`
-            # and `val` is either scalar or contiguous in matching order.
-            is_contig = True
-            active_dims = [d for d in range(x.ndim) if slice_shape[d] > 1]
-            if active_dims:
-                first_act = active_dims[0]
-                last_act = active_dims[-1]
-                for d in active_dims:
-                    if steps[d] != 1:
-                        is_contig = False
-                        break
-                if is_contig:
-                    for d in range(first_act + 1, x.ndim):
-                        if slice_shape[d] != x.shape[d]:
-                            is_contig = False
-                            break
-                if is_contig and not src_scalar:
-                    expected_vs = 1
-                    for d in range(last_act, first_act - 1, -1):
-                        if slice_shape[d] > 1:
-                            if vstr_list[d] != expected_vs:
-                                is_contig = False
-                                break
-                            expected_vs *= slice_shape[d]
-            dst_base = builtins.sum(st * sd for st, sd in zip(starts, dst_strides))
-            contig_flag = 1 if is_contig else 0
-            if x.dtype in (float32, int32, uint32, bool_):
-                entry = "slice_set_32"
-                groups = (n + 1023) // 1024 if contig_flag else (n + 255) // 256
-            elif x.dtype in (float64, complex64, int64, uint64):
-                entry = "slice_set_64"
-                groups = (n + 511) // 512 if contig_flag else (n + 255) // 256
-            else:
-                entry = "slice_set_128"
-                groups = (n + 255) // 256
-            kern = dev.cached_kernel("array/slice_set.slang", entry=entry, num_buffers=2, push_bytes=96)
-            push = struct.pack(
-                "<4I4I4I4i4i4I",
-                n, contig_flag, dst_base, src_scalar,
-                *oshp4, *dstr4, *st4, *step4, *vstr4,
-            )
-            kern.dispatch([val.buffer, x.buffer], (groups, 1, 1), push=push)
-            return
-        arr_np = x.to_numpy()
-        val_np = value.to_numpy() if isinstance(value, Array) else value
-        arr_np[key] = val_np
-        if arr_np.size == 0:
-            return
-        uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
-        x.buffer.upload(uploaded)
-        return
     raise TypeError(f"Unsupported __setitem__ key type: {type(key).__name__}")
 
 
@@ -1126,7 +1034,7 @@ def _to_numpy_index_key(key: Any) -> Any:
 
 
 def _contains_advanced_index(key: Any) -> builtins.bool:
-    if isinstance(key, (Array, np.ndarray, list)):
+    if isinstance(key, (Array, np.ndarray, list, builtins.bool, np.bool_)):
         return True
     if isinstance(key, tuple):
         return builtins.any(_contains_advanced_index(k) for k in key)
@@ -1134,6 +1042,8 @@ def _contains_advanced_index(key: Any) -> builtins.bool:
 
 
 def _validate_advanced_index(key: Any) -> None:
+    if isinstance(key, (builtins.bool, np.bool_)):
+        return
     if isinstance(key, Array):
         if key.dtype != bool_ and not np.issubdtype(key.dtype, np.integer):
             raise TypeError(f"Unsupported index type: {type(key).__name__}")
@@ -1156,13 +1066,70 @@ def _slice_array(x: Array, key) -> Array:
     def _is_basic_slice_key(k: Any) -> builtins.bool:
         if isinstance(k, tuple):
             return builtins.all(_is_basic_slice_key(item) for item in k)
-        return k is Ellipsis or k is None or isinstance(k, (int, np.integer, slice))
+        return (
+            k is Ellipsis
+            or k is None
+            or isinstance(k, slice)
+            or (isinstance(k, (int, np.integer)) and not isinstance(k, (builtins.bool, np.bool_)))
+        )
 
-    if _is_host_int_dtype(x.dtype) and not (
-        _is_basic_slice_key(key) and x.ndim <= 4 and x.dtype in (uint32, int64, uint64) and _can_gpu_int(x.device, x.dtype)
-    ):
-        res_np = np.asarray(x.to_numpy()[_to_numpy_index_key(key)])
-        return asarray(res_np, dtype=x.dtype, device=x.device)
+    if _is_basic_slice_key(key):
+        norm_key = key if isinstance(key, tuple) else (key,)
+        # Count non-newaxis entries for Ellipsis expansion. Compare by identity only:
+        # equality against a pahoe.Array index would dispatch an elementwise GPU kernel.
+        n_non_new = builtins.sum(1 for k in norm_key if k is not None and k is not Ellipsis)
+        ellipsis_positions = [i for i, k in enumerate(norm_key) if k is Ellipsis]
+        if len(ellipsis_positions) > 1:
+            raise IndexError("an index can only have a single ellipsis ('...')")
+        if ellipsis_positions:
+            idx = ellipsis_positions[0]
+            n_fill = builtins.max(0, x.ndim - n_non_new)
+            norm_key = norm_key[:idx] + (slice(None),) * n_fill + norm_key[idx + 1 :]
+        real_keys = [k for k in norm_key if k is not None]
+        if len(real_keys) > x.ndim:
+            raise IndexError(f"too many indices for {x.ndim}D array")
+        norm_key = norm_key + (slice(None),) * (x.ndim - len(real_keys))
+
+        new_offset = x._offset
+        out_shape: list[int] = []
+        out_strides: list[int] = []
+        dim_idx = 0
+        for k in norm_key:
+            if k is None:
+                out_shape.append(1)
+                out_strides.append(0)
+                continue
+            dim = x.shape[dim_idx]
+            s_in = x._elem_strides[dim_idx]
+            dim_idx += 1
+            if isinstance(k, (int, np.integer)):
+                ik = int(k)
+                if ik < 0:
+                    ik += dim
+                if ik < 0 or ik >= dim:
+                    raise IndexError(f"index {k} is out of bounds for axis with size {dim}")
+                new_offset += ik * s_in
+            elif isinstance(k, slice):
+                st, sp, step = k.indices(dim)
+                if step == 0:
+                    raise ValueError("slice step cannot be zero")
+                if step > 0:
+                    length = builtins.max(0, (sp - st + step - 1) // step)
+                else:
+                    length = builtins.max(0, (st - sp - step - 1) // (-step))
+                if length > 0:
+                    new_offset += st * s_in
+                out_shape.append(length)
+                out_strides.append(s_in * step)
+            else:
+                raise TypeError(f"Unsupported index type: {type(k).__name__}")
+        out_shape_t = tuple(out_shape)
+        if 0 in out_shape_t:
+            new_offset = 0
+        return x._make_view(out_shape_t, tuple(out_strides), new_offset)
+
+    if isinstance(key, (builtins.bool, np.bool_)):
+        return _bool_getitem(x, asarray(builtins.bool(key), dtype=bool_, device=x.device))
     if isinstance(key, tuple) and _contains_advanced_index(key):
         _validate_advanced_index(key)
         res_np = np.asarray(x.to_numpy()[_to_numpy_index_key(key)])
@@ -1186,97 +1153,7 @@ def _slice_array(x: Array, key) -> Array:
         if np.issubdtype(k_np.dtype, np.integer):
             return take(x, asarray(k_np.astype(np.int32), dtype=int32, device=x.device), axis=0)
         raise TypeError(f"Unsupported index type: {type(key).__name__}")
-    if x.ndim > 4:
-        return asarray(np.asarray(x.to_numpy()[key]), dtype=x.dtype, device=x.device)
-    if not isinstance(key, tuple):
-        key = (key,)
-    # Count non-newaxis entries for Ellipsis expansion. Compare by identity only:
-    # equality against a pahoe.Array index would dispatch an elementwise GPU kernel.
-    n_non_new = builtins.sum(1 for k in key if k is not None and k is not Ellipsis)
-    ellipsis_positions = [i for i, k in enumerate(key) if k is Ellipsis]
-    if len(ellipsis_positions) > 1:
-        raise IndexError("an index can only have a single ellipsis ('...')")
-    if ellipsis_positions:
-        idx = ellipsis_positions[0]
-        n_fill = builtins.max(0, x.ndim - n_non_new)
-        key = key[:idx] + (slice(None),) * n_fill + key[idx + 1 :]
-    real_keys = [k for k in key if k is not None]
-    if len(real_keys) > x.ndim:
-        raise IndexError(f"too many indices for {x.ndim}D array")
-    key = key + (slice(None),) * (x.ndim - len(real_keys))
-
-    in_strides = _row_major_strides(x.shape)
-    starts, steps, slice_shape, out_shape = [], [], [], []
-    dim_idx = 0
-    for k in key:
-        if k is None:
-            out_shape.append(1)
-            continue
-        dim = x.shape[dim_idx]
-        dim_idx += 1
-        if isinstance(k, (int, np.integer)):
-            ik = int(k)
-            if ik < 0:
-                ik += dim
-            if ik < 0 or ik >= dim:
-                raise IndexError(f"index {k} is out of bounds for axis with size {dim}")
-            starts.append(ik)
-            steps.append(1)
-            slice_shape.append(1)
-        elif isinstance(k, slice):
-            st, sp, step = k.indices(dim)
-            if step == 0:
-                raise ValueError("slice step cannot be zero")
-            if step > 0:
-                length = builtins.max(0, (sp - st + step - 1) // step)
-            else:
-                length = builtins.max(0, (st - sp - step - 1) // (-step))
-            starts.append(st)
-            steps.append(step)
-            slice_shape.append(length)
-            out_shape.append(length)
-        else:
-            raise TypeError(f"Unsupported index type: {type(k).__name__}")
-
-    out_shape_t = tuple(out_shape)
-    n = _prod(out_shape_t)
-    dev = x.device
-    out_buf = _alloc_out(dev, out_shape_t, x.dtype)
-    if n > 0:
-        oshp4 = _pad4(slice_shape, pad=1)
-        istr4 = _pad4(in_strides, pad=0)
-        st4 = _pad4(starts, pad=0)
-        step4 = _pad4(steps, pad=1)
-        if x.dtype == complex64:
-            _c64_dispatch(
-                dev, "c64_slice_4d", x.buffer, x.buffer, out_buf, n,
-                p1=st4[0], p2=st4[1], p3=st4[2], k0=st4[3],
-                v0=oshp4, v1=istr4, v2=step4,
-            )
-        elif x.dtype == complex128:
-            kern = _c128_shape_kernel(dev, "c128_slice_4d")
-            push = _c128_shape_push(
-                n, k0=st4[0], k1=st4[1], k2=st4[2], k3=st4[3],
-                v0=oshp4, v1=istr4, v2=step4,
-            )
-            kern.dispatch([x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        elif x.dtype == float64:
-            _require_float64(dev, "float64 slicing")
-            kern = dev.cached_kernel("array/typed_select_f64.slang", entry="f64_slice_4d", num_buffers=4, push_bytes=80)
-            push = struct.pack("<4I4I4I4I4i", n, 0, 0, 0, *oshp4, *istr4, *st4, *step4)
-            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-        elif _is_int64_dtype(x.dtype):
-            _i64_dispatch(
-                dev, "i64_slice_4d", [x.buffer, x.buffer, out_buf], (n + 255) // 256,
-                p0=n, v0=oshp4, v1=istr4, v2=tuple(int(s) & 0xFFFFFFFF for s in step4), v3=st4,
-            )
-        elif _is_64bit_dtype(x.dtype):
-            raise NotImplementedError(f"slicing is not implemented for dtype {x.dtype}")
-        else:
-            kern = dev.cached_kernel("array/typed_select.slang", entry="typed_slice_4d", num_buffers=4, push_bytes=80)
-            push = struct.pack("<4I4I4I4I4i", n, 0, 0, 0, *oshp4, *istr4, *st4, *step4)
-            kern.dispatch([x.buffer, x.buffer, x.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)
-    return Array(out_buf, out_shape_t, dtype=x.dtype)
+    raise TypeError(f"Unsupported index type: {type(key).__name__}")
 
 
 def concat(arrays: Sequence[Array], axis: Optional[int] = 0) -> Array:
@@ -1305,7 +1182,7 @@ def concat(arrays: Sequence[Array], axis: Optional[int] = 0) -> Array:
         np_arrs = [np.asarray(a.to_numpy(), dtype=result_dtype) for a in arrs]
         res = np.concatenate(np_arrs, axis=ax)
         return _array_from_numpy(res, result_dtype, dev)
-    arrs = [_cast(a, result_dtype) if a.dtype != result_dtype else a for a in arrs]
+    arrs = [(_cast(a, result_dtype) if a.dtype != result_dtype else a).contiguous() for a in arrs]
 
     out_buf = _alloc_out(dev, out_shape, result_dtype)
     if _prod(out_shape) > 0:

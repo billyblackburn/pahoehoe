@@ -535,6 +535,7 @@ def quantized_matmul(x: Array, weight: GGUFWeight) -> Array:
         grid = ((N + 63) // 64, (M + 31) // 32, 1)
     else:
         grid = ((M * N + 255) // 256, 1, 1)
+    x = x.contiguous()
     kern.dispatch(
         [x.buffer, weight.raw, out.buffer],
         grid,

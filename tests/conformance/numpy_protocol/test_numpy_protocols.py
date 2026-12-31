@@ -503,40 +503,189 @@ def test_transpose_and_permute_dims_call_level(dev):
 
 
 def test_array_model_copy_view_aliasing_contract(dev):
-    """Pin documented value-copy semantics vs buffer-sharing reshape and write-back ops."""
+    """Pin true NumPy strided view semantics, overlap safety, read-only guards, and interop."""
     base_np = np.arange(12, dtype=np.float32).reshape(3, 4)
     a = pahoe.asarray(base_np, device=dev)
 
-    # Slices and transpose allocate new buffers (value-copy semantics, not NumPy views).
-    assert a[1:].buffer is not a.buffer
-    assert a[:, 1:].buffer is not a.buffer
-    assert a[::-1].buffer is not a.buffer
-    assert a.T.buffer is not a.buffer
+    # Slices, transposes, flips, squeeze/expand_dims, broadcast_to, diagonal return O(1) views.
+    views = [
+        (a[1:], base_np[1:]),
+        (a[:, 1:], base_np[:, 1:]),
+        (a[::-1], base_np[::-1]),
+        (a[:, ::2], base_np[:, ::2]),
+        (a[0], base_np[0]),
+        (a[..., None], base_np[..., None]),
+        (a[:1], base_np[:1]),
+        (a.T, base_np.T),
+        (a.mT, base_np.mT),
+        (np.transpose(a, (1, 0)), np.transpose(base_np, (1, 0))),
+        (np.swapaxes(a, 0, 1), np.swapaxes(base_np, 0, 1)),
+        (np.moveaxis(a, 0, 1), np.moveaxis(base_np, 0, 1)),
+        (np.flip(a), np.flip(base_np)),
+        (np.fliplr(a), np.fliplr(base_np)),
+        (np.flipud(a), np.flipud(base_np)),
+        (np.rot90(a), np.rot90(base_np)),
+        (np.squeeze(a[:1], axis=0), np.squeeze(base_np[:1], axis=0)),
+        (np.expand_dims(a, axis=1), np.expand_dims(base_np, axis=1)),
+        (np.broadcast_to(a[0], (3, 4)), np.broadcast_to(base_np[0], (3, 4))),
+        (np.broadcast_to(a[:1], (1, 4)), np.broadcast_to(base_np[:1], (1, 4))),
+        (np.diagonal(a), np.diagonal(base_np)),
+        (np.ravel(a), np.ravel(base_np)),
+        (np.reshape(a, (12,), copy=False), np.reshape(base_np, (12,), copy=False)),
+    ]
+    for v, v_np in views:
+        assert v._storage_buffer is a._storage_buffer
+        assert v.base is a
+        assert v.strides == v_np.strides
+        assert v.itemsize == v_np.itemsize
+        assert v.nbytes == v_np.nbytes
+        assert v.is_c_contiguous == v_np.flags.c_contiguous
+        np.testing.assert_array_equal(v.to_numpy(), v_np)
 
-    b = a.T
+    # Non-exact-flat views refuse raw .buffer exposure.
+    for nf in (a[1:], a[:, 1:], a[::-1], a.T, np.broadcast_to(a[0], (3, 4)), np.diagonal(a)):
+        with pytest.raises(ValueError, match="strided or offset view"):
+            _ = nf.buffer
+
+    # Incompatible reshape(copy=False) raises; default reshape copies cleanly.
+    with pytest.raises(ValueError):
+        a.T.reshape(-1, copy=False)
+    r_copy = a.T.reshape(-1)
+    assert r_copy._storage_buffer is not a._storage_buffer and r_copy.base is None
+    np.testing.assert_array_equal(r_copy.to_numpy(), base_np.T.reshape(-1))
+
+    # Shared-memory mutation through views (basic, slice, augmented, ufunc out=, boolean mask).
+    m_np = base_np.copy()
+    m = pahoe.asarray(m_np, device=dev)
+    b = m.T
     b[0, 0] = 77.0
-    np.testing.assert_array_equal(a.to_numpy(), base_np)
+    m_np.T[0, 0] = 77.0
+    np.testing.assert_array_equal(m.to_numpy(), m_np)
 
-    s = a[0]
+    s = m[0]
     s[0] = 99.0
-    np.testing.assert_array_equal(a.to_numpy(), base_np)
+    s_np = m_np[0]
+    s_np[0] = 99.0
+    s += 10.0
+    s_np += 10.0
+    np.testing.assert_array_equal(m.to_numpy(), m_np)
 
-    # Contiguous reshape shares the underlying buffer when layout is compatible.
-    r1 = np.reshape(a, (12,))
-    assert r1.buffer is a.buffer
-    r2 = np.reshape(a, (12,), copy=False)
-    assert r2.buffer is a.buffer
+    x_np = np.ones((3, 3), dtype=np.float32)
+    y_np = np.full((3, 3), 2.0, dtype=np.float32)
+    np.add(pahoe.asarray(x_np, device=dev), pahoe.asarray(y_np, device=dev), out=m[:, 1:])
+    np.add(x_np, y_np, out=m_np[:, 1:])
+    np.testing.assert_array_equal(m.to_numpy(), m_np)
 
-    # Overlapping slice assignment matches NumPy.
+    m.T[m.T > 5.0] = 0.0
+    m_np.T[m_np.T > 5.0] = 0.0
+    np.testing.assert_array_equal(m.to_numpy(), m_np)
+
+    # Overlap safety on self-referential writes.
     ov_np = np.arange(6, dtype=np.float32)
     ov = pahoe.asarray(ov_np, device=dev)
     ov[1:] = ov[:-1]
     ov_np[1:] = ov_np[:-1]
     np.testing.assert_array_equal(ov.to_numpy(), ov_np)
 
-    # Augmented slice assignment writes back into the parent array.
-    inc_np = np.arange(6, dtype=np.float32)
-    inc = pahoe.asarray(inc_np, device=dev)
-    inc[::-1] += 1.0
-    inc_np[::-1] += 1.0
-    np.testing.assert_array_equal(inc.to_numpy(), inc_np)
+    ov[:] = ov[::-1]
+    ov_np[:] = ov_np[::-1]
+    np.testing.assert_array_equal(ov.to_numpy(), ov_np)
+
+    sq_np = np.arange(9, dtype=np.float32).reshape(3, 3)
+    sq = pahoe.asarray(sq_np, device=dev)
+    sq.T[...] = sq
+    sq_np.T[...] = sq_np
+    np.testing.assert_array_equal(sq.to_numpy(), sq_np)
+
+    ov_copyto_np = np.arange(6, dtype=np.float32)
+    ov_copyto = pahoe.asarray(ov_copyto_np, device=dev)
+    np.copyto(ov_copyto[1:], ov_copyto[:-1])
+    np.copyto(ov_copyto_np[1:], ov_copyto_np[:-1])
+    np.testing.assert_array_equal(ov_copyto.to_numpy(), ov_copyto_np)
+
+    # Read-only views (broadcast_to, diagonal) enforce ValueError on write.
+    bv = np.broadcast_to(a[0], (3, 4))
+    dv = np.diagonal(a)
+    assert bv.writeable is False and dv.writeable is False
+    for ro in (bv, dv):
+        with pytest.raises(ValueError, match="read-only"):
+            ro[...] = 1.0
+        with pytest.raises(ValueError, match="read-only"):
+            ro += 1.0
+        with pytest.raises(ValueError, match="read-only"):
+            np.copyto(ro, 1.0)
+
+    # Scalar boolean indexing matches NumPy (not treated as integer 1 / 0).
+    for key in (True, False, np.bool_(True), np.bool_(False)):
+        np.testing.assert_array_equal(a[key].to_numpy(), base_np[key])
+    np.testing.assert_array_equal(a[True, :].to_numpy(), base_np[True, :])
+    bt_np = base_np.copy()
+    bt = pahoe.asarray(bt_np, device=dev)
+    bt[True] = 3.0
+    bt_np[True] = 3.0
+    np.testing.assert_array_equal(bt.to_numpy(), bt_np)
+    bt[False] = 99.0
+    bt_np[False] = 99.0
+    np.testing.assert_array_equal(bt.to_numpy(), bt_np)
+
+    # All dtypes (float64/complex128 gated on shaderFloat64) + 5D strided views & mutation.
+    dtypes = [np.float32, np.complex64, np.int32, np.int64, np.int8, np.uint8, np.bool_]
+    if dev.info().has_float64:
+        dtypes.extend([np.float64, np.complex128])
+    for dt in dtypes:
+        raw = (np.arange(12) % 2 == 0) if dt == np.bool_ else np.arange(12).astype(dt)
+        arr_np = raw.reshape(3, 4)
+        arr = pahoe.asarray(arr_np, dtype=dt, device=dev)
+        tv = arr.T
+        assert tv._storage_buffer is arr._storage_buffer and tv.strides == arr_np.T.strides
+        np.testing.assert_array_equal(tv.to_numpy(), arr_np.T)
+        tv[1, 0] = True if dt == np.bool_ else dt(5)
+        arr_np.T[1, 0] = True if dt == np.bool_ else dt(5)
+        np.testing.assert_array_equal(arr.to_numpy(), arr_np)
+
+    d5_np = np.arange(2 * 3 * 2 * 3 * 2, dtype=np.float32).reshape(2, 3, 2, 3, 2)
+    d5 = pahoe.asarray(d5_np, device=dev)
+    v5 = np.transpose(d5, (4, 2, 0, 3, 1))[::-1, :, :, ::2, :]
+    v5_np = np.transpose(d5_np, (4, 2, 0, 3, 1))[::-1, :, :, ::2, :]
+    assert v5._storage_buffer is d5._storage_buffer and v5.strides == v5_np.strides
+    np.testing.assert_array_equal(v5.to_numpy(), v5_np)
+    v5[...] = v5 * 2.0 + 1.0
+    v5_np[...] = v5_np * 2.0 + 1.0
+    np.testing.assert_array_equal(d5.to_numpy(), d5_np)
+
+    # Views flowing through ufuncs, reductions, matmul, linalg, fft, sort, DLPack, and custom kernels.
+    np.testing.assert_allclose(np.exp(a.T).to_numpy(), np.exp(base_np.T), rtol=1e-5)
+    np.testing.assert_allclose(np.sum(a[:, ::2], axis=0).to_numpy(), np.sum(base_np[:, ::2], axis=0), rtol=1e-5)
+    np.testing.assert_allclose((a.T @ a).to_numpy(), base_np.T @ base_np, rtol=1e-4)
+    _, sv, _ = pahoe.linalg.svd(a.T)
+    np.testing.assert_allclose(sv.to_numpy(), np.linalg.svd(base_np.T, compute_uv=False), rtol=1e-4, atol=1e-4)
+    v1d = pahoe.asarray(np.arange(16, dtype=np.float32), device=dev)
+    np.testing.assert_allclose(pahoe.fft.fft(v1d[::2]).to_numpy(), np.fft.fft(np.arange(16, dtype=np.float32)[::2]), rtol=1e-4, atol=1e-4)
+    np.testing.assert_array_equal(np.sort(v1d[::-1]).to_numpy(), np.sort(np.arange(16, dtype=np.float32)[::-1]))
+
+    # DLPack: CPU export succeeds on view; kDLVulkan export rejects copy=False on view.
+    np.testing.assert_array_equal(np.from_dlpack(a.T), base_np.T)
+    with pytest.raises(BufferError):
+        pahoe.dlpack.export_vulkan_dlpack(a.T, copy=False)
+    cap_vk = pahoe.dlpack.export_vulkan_dlpack(a.T)
+    np.testing.assert_array_equal(pahoe.dlpack.import_vulkan_dlpack(cap_vk, device=dev).to_numpy(), base_np.T)
+
+    # Custom Slang kernel: read-only view auto-materializes; writable view raises ValueError.
+    kern = dev.load_slang_source(
+        """
+[[vk::binding(0, 0)]] StructuredBuffer<float> x;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float> y;
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void double_copy(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    y[i] = x[i] * 2.0;
+}
+""",
+        entry="double_copy",
+    )
+    out_flat = pahoe.zeros((12,), dtype=np.float32, device=dev)
+    kern(x=a.T, y=out_flat, grid=(1, 1, 1))
+    np.testing.assert_array_equal(out_flat.to_numpy(), (base_np.T * 2.0).ravel())
+    with pytest.raises(ValueError, match="Writable kernel argument"):
+        kern(x=out_flat, y=a.T, grid=(1, 1, 1))

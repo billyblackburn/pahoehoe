@@ -52,20 +52,20 @@ SUPPORTED_NP_NEP18 = frozenset({
     "argpartition", "argsort", "argwhere", "around", "array_equal", "array_equiv",
     "array_split", "astype", "atleast_1d", "atleast_2d", "atleast_3d", "average",
     "bincount", "broadcast_arrays", "broadcast_shapes", "broadcast_to", "can_cast", "clip",
-    "column_stack", "common_type", "compress", "concat", "concatenate", "copy", "corrcoef",
+    "column_stack", "common_type", "compress", "concat", "concatenate", "copy", "copyto", "corrcoef",
     "count_nonzero", "cov", "cross", "cumprod", "cumsum", "cumulative_prod",
     "cumulative_sum", "diag", "diagflat", "diagonal", "diff", "digitize", "dot", "dsplit",
-    "dstack", "ediff1d", "einsum", "empty_like", "expand_dims", "extract", "fix",
+    "dstack", "ediff1d", "einsum", "empty_like", "expand_dims", "extract", "fill_diagonal", "fix",
     "flatnonzero", "flip", "fliplr", "flipud", "full_like", "gradient", "histogram",
     "hsplit", "hstack", "imag", "inner", "intersect1d", "isclose", "iscomplex",
     "iscomplexobj", "isin", "isneginf", "isposinf", "isreal", "isrealobj", "kron",
-    "matrix_transpose", "max", "mean", "median", "meshgrid", "min", "moveaxis",
+    "matrix_transpose", "max", "may_share_memory", "mean", "median", "meshgrid", "min", "moveaxis",
     "nan_to_num", "nanargmax", "nanargmin", "nancumprod", "nancumsum", "nanmax", "nanmean",
     "nanmedian", "nanmin", "nanpercentile", "nanprod", "nanquantile", "nanstd", "nansum",
     "nanvar", "ndim", "nonzero", "ones_like", "outer", "pad", "partition", "percentile",
     "permute_dims", "prod", "ptp", "put", "put_along_axis", "quantile", "ravel", "real",
     "real_if_close", "repeat", "reshape", "result_type", "roll", "rollaxis", "rot90",
-    "round", "searchsorted", "select", "setdiff1d", "setxor1d", "shape", "sinc", "size",
+    "round", "searchsorted", "select", "setdiff1d", "setxor1d", "shape", "shares_memory", "sinc", "size",
     "sort", "split", "squeeze", "stack", "std", "sum", "swapaxes", "take",
     "take_along_axis", "tensordot", "tile", "trace", "transpose", "trapezoid", "tril",
     "triu", "union1d", "unique", "unique_all", "unique_counts", "unique_inverse",
@@ -85,12 +85,12 @@ OUT_OF_SCOPE_NP_NEP18 = frozenset({
 })
 
 EXPLICIT_NOT_IMPLEMENTED_NP_NEP18 = frozenset({
-    "apply_along_axis", "apply_over_axes", "block", "choose", "convolve", "copyto",
-    "correlate", "delete", "diag_indices_from", "einsum_path", "fill_diagonal",
+    "apply_along_axis", "apply_over_axes", "block", "choose", "convolve",
+    "correlate", "delete", "diag_indices_from", "einsum_path",
     "geomspace", "histogram2d", "histogram_bin_edges", "histogramdd", "i0", "insert",
-    "interp", "ix_", "lexsort", "linspace", "logspace", "may_share_memory",
+    "interp", "ix_", "lexsort", "linspace", "logspace",
     "min_scalar_type", "packbits", "piecewise", "place", "putmask", "ravel_multi_index",
-    "resize", "shares_memory", "sort_complex", "tril_indices_from", "trim_zeros",
+    "resize", "sort_complex", "tril_indices_from", "trim_zeros",
     "triu_indices_from", "unpackbits", "unravel_index", "unwrap", "vander",
 })
 
@@ -189,8 +189,6 @@ def test_explicit_not_implemented_ops_fail_loudly(dev):
         "histogramdd": lambda: np.histogramdd(a),
         "lexsort": lambda: np.lexsort((a, a)),
         "sort_complex": lambda: np.sort_complex(a),
-        "fill_diagonal": lambda: np.fill_diagonal(m, 0.0),
-        "copyto": lambda: np.copyto(a, a),
         "packbits": lambda: np.packbits(pahoe.asarray([1, 0, 1], dtype=pahoe.uint8, device=dev)),
         "unpackbits": lambda: np.unpackbits(pahoe.asarray([5, 3], dtype=pahoe.uint8, device=dev)),
         "trim_zeros": lambda: np.trim_zeros(a),
@@ -661,3 +659,64 @@ def test_strict_numpy_dtype_promotion_and_validation(dev):
     assert isinstance(e0, pahoe.Array) and e0.shape == ()
     bc0 = np.bitwise_count(z0_i)
     assert isinstance(bc0, pahoe.Array) and bc0.shape == () and bc0.dtype == np.uint8
+
+
+def test_memory_sharing_copyto_fill_diagonal_parity(dev):
+    base_np = np.arange(12, dtype=np.float32).reshape(3, 4)
+    a = pahoe.asarray(base_np, device=dev)
+    copy_a = a.copy()
+
+    # may_share_memory / shares_memory
+    assert np.may_share_memory(a, a.T) is True
+    assert np.shares_memory(a, a.T) is True
+    assert np.may_share_memory(a, copy_a) is False
+    assert np.shares_memory(a, copy_a) is False
+    assert np.may_share_memory(a[0], a[1]) is False
+    assert np.shares_memory(a[0], a[1]) is False
+    assert np.may_share_memory(a[:, ::2], a[:, 1::2]) is True
+    assert np.shares_memory(a[:, ::2], a[:, 1::2]) is False
+    assert np.shares_memory(a[1:], a[:-1]) is True
+    assert np.shares_memory(a, np.asarray(base_np)) is False
+
+    # copyto: basic, casting, where=, and overlap safety
+    dst_np = np.zeros_like(base_np)
+    dst = pahoe.asarray(dst_np, device=dev)
+    np.copyto(dst, a)
+    np.testing.assert_array_equal(dst.to_numpy(), base_np)
+
+    mask_np = (base_np % 2) == 0
+    mask = pahoe.asarray(mask_np, device=dev)
+    dst_w_np = np.full_like(base_np, -1.0)
+    dst_w = pahoe.asarray(dst_w_np, device=dev)
+    np.copyto(dst_w, a, where=mask)
+    np.copyto(dst_w_np, base_np, where=mask_np)
+    np.testing.assert_array_equal(dst_w.to_numpy(), dst_w_np)
+
+    i_dst = pahoe.zeros((3, 4), dtype=pahoe.int32, device=dev)
+    with pytest.raises(TypeError, match="Cannot cast"):
+        np.copyto(i_dst, a, casting="safe")
+
+    ov_np = np.arange(6, dtype=np.float32)
+    ov = pahoe.asarray(ov_np, device=dev)
+    np.copyto(ov[1:], ov[:-1])
+    np.copyto(ov_np[1:], ov_np[:-1])
+    np.testing.assert_array_equal(ov.to_numpy(), ov_np)
+
+    # fill_diagonal: 2D scalar, wrap=True with non-scalar val, and 3D equal-dim
+    sq_np = np.zeros((3, 3), dtype=np.float32)
+    sq = pahoe.asarray(sq_np, device=dev)
+    np.fill_diagonal(sq, 5.0)
+    np.fill_diagonal(sq_np, 5.0)
+    np.testing.assert_array_equal(sq.to_numpy(), sq_np)
+
+    tall_np = np.zeros((5, 3), dtype=np.float32)
+    tall = pahoe.asarray(tall_np, device=dev)
+    np.fill_diagonal(tall, [10.0, 20.0], wrap=True)
+    np.fill_diagonal(tall_np, [10.0, 20.0], wrap=True)
+    np.testing.assert_array_equal(tall.to_numpy(), tall_np)
+
+    cube_np = np.zeros((3, 3, 3), dtype=np.float32)
+    cube = pahoe.asarray(cube_np, device=dev)
+    np.fill_diagonal(cube, [7.0, 8.0, 9.0])
+    np.fill_diagonal(cube_np, [7.0, 8.0, 9.0])
+    np.testing.assert_array_equal(cube.to_numpy(), cube_np)

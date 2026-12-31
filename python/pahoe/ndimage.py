@@ -82,7 +82,7 @@ def _resolve_input(x: Any, device: Optional[Device]) -> Tuple[Array, builtins.bo
     arr = x if is_gpu else asarray(np.asarray(x, dtype=np.float32), dtype=float32, device=dev)
     if arr.dtype != float32:
         arr = arr.astype(float32)
-    return arr, is_gpu, dev
+    return arr.contiguous(), is_gpu, dev
 
 
 def _return_like(arr: Array, is_gpu: builtins.bool) -> Union[Array, np.ndarray]:
@@ -138,6 +138,8 @@ def _correlate1d_impl(
     )
     if w_arr.ndim != 1 or w_arr.size == 0:
         raise ValueError(f"weights must be a non-empty 1D array, got shape {w_arr.shape}")
+    arr = arr.contiguous()
+    w_arr = w_arr.contiguous()
 
     outer = _prod(arr.shape[:ax])
     axis_len = arr.shape[ax]
@@ -205,6 +207,8 @@ def _correlate2d_impl(
     )
     if w_arr.ndim != 2 or w_arr.size == 0:
         raise ValueError(f"2D weights must be a non-empty 2D array, got shape {w_arr.shape}")
+    arr = arr.contiguous()
+    w_arr = w_arr.contiguous()
     kh, kw = w_arr.shape
     n = arr.size
     out_buf = _alloc_out(dev, orig_shape, float32)
@@ -696,6 +700,8 @@ def map_coordinates(
     n = cy.size
     out_buf = _alloc_out(dev, out_shape, float32)
     if n > 0:
+        cy = cy.contiguous()
+        cx = cx.contiguous()
         kern = dev.cached_kernel(_FILTER_SHADER, entry="map_coordinates_2d_f32", num_buffers=4, push_bytes=48)
         push = _pack_nd_pc(n, outer=H, axis_len=W, k_w=int(order), mode=_mode_code(mode), cval=cval)
         kern.dispatch([arr.buffer, cy.buffer, cx.buffer, out_buf], ((n + 255) // 256, 1, 1), push=push)

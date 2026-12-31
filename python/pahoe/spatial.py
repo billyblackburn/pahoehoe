@@ -125,6 +125,8 @@ def _dispatch_cdist_kernel(
     out_buf = _alloc_out(dev, (M, N), work_dtype)
     if M == 0 or N == 0:
         return Array(out_buf, (M, N), dtype=work_dtype)
+    x = x.contiguous()
+    y = y.contiguous()
     push = _pack_dist_pc(M, N, D, 0, p)
     if work_dtype == float64:
         entry = _F64_CDIST_ENTRIES.get(metric)
@@ -198,6 +200,7 @@ def _squareform_to_vec(mat: Array, dev: Device) -> Array:
     length = N * (N - 1) // 2
     out_buf = _alloc_out(dev, (length,), mat.dtype)
     if length > 0:
+        mat = mat.contiguous()
         shader = "spatial/distance_f64.slang" if mat.dtype == float64 else "spatial/distance.slang"
         entry = "squareform_to_vec_f64" if mat.dtype == float64 else "squareform_to_vec_f32"
         kern = dev.cached_kernel(shader, entry=entry, num_buffers=4, push_bytes=32)
@@ -212,6 +215,7 @@ def _squareform_to_vec(mat: Array, dev: Device) -> Array:
 def _squareform_to_mat(vec: Array, N: int, dev: Device) -> Array:
     out_buf = _alloc_out(dev, (N, N), vec.dtype)
     if N > 0:
+        vec = vec.contiguous()
         shader = "spatial/distance_f64.slang" if vec.dtype == float64 else "spatial/distance.slang"
         entry = "squareform_to_mat_f64" if vec.dtype == float64 else "squareform_to_mat_f32"
         kern = dev.cached_kernel(shader, entry=entry, num_buffers=4, push_bytes=32)
@@ -304,6 +308,8 @@ def _nearest_centroid_f32(dev: Device, x: Array, y: Array, *, use_sqrt: builtins
     labels_buf = _alloc_out(dev, (M,), int32)
     dists_buf = _alloc_out(dev, (M,), float32)
     if M > 0:
+        x = x.contiguous()
+        y = y.contiguous()
         kern = dev.cached_kernel("spatial/distance.slang", entry="nearest_centroid_f32", num_buffers=4, push_bytes=32)
         kern.dispatch(
             [x.buffer, y.buffer, labels_buf, dists_buf],
@@ -373,6 +379,8 @@ def _gather_u32(dev: Device, src: Array, indices: Array) -> Array:
     n = indices.size
     out_buf = _alloc_out(dev, (n,), src.dtype)
     if n > 0:
+        src = src.contiguous()
+        indices = indices.contiguous()
         _ops_dispatch(
             dev,
             "gather_u32",
@@ -679,7 +687,8 @@ class KMeans:
     ) -> Tuple[Array, Array, float, int]:
         M, D = X_gpu.shape
         K = C_init.shape[0]
-        C_gpu = C_init
+        X_gpu = X_gpu.contiguous()
+        C_gpu = C_init.contiguous()
         k_accum = dev.cached_kernel("spatial/distance.slang", entry="kmeans_accum_f32", num_buffers=4, push_bytes=32)
         k_fin = dev.cached_kernel("spatial/distance.slang", entry="kmeans_finalize_f32", num_buffers=4, push_bytes=32)
         pc_accum = _pack_dist_pc(M, K, D)

@@ -949,6 +949,12 @@ class Kernel:
                     continue
                 raise KeyError(f"Missing required buffer argument {bb.name!r} (binding {bb.binding})")
             arg = kwargs[bb.name]
+            if hasattr(arg, "_is_exact_flat") and not arg._is_exact_flat:
+                if bb.writable:
+                    raise ValueError(
+                        f"Writable kernel argument {bb.name!r} requires a contiguous exact-flat Array (got view)"
+                    )
+                arg = arg.contiguous()
             bufs.append(arg)
             if bb.writable and target_buf is None:
                 target_buf = arg
@@ -1050,6 +1056,12 @@ class Kernel:
                 raise KeyError(f"Missing required {what} argument {name!r} (binding {obj.binding})")
             val = kwargs[name]
             if kind == _KERNEL_RES_STORAGE_BUFFER:
+                if hasattr(val, "_is_exact_flat") and not val._is_exact_flat:
+                    if getattr(obj, "writable", False):
+                        raise ValueError(
+                            f"Writable kernel argument {name!r} requires a contiguous exact-flat Array (got view)"
+                        )
+                    val = val.contiguous()
                 rb = getattr(val, "buffer", val)
                 if not getattr(rb, "_ptr", 0):
                     raise RuntimeError(f"Buffer argument {name!r} is closed")

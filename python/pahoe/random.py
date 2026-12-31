@@ -125,7 +125,8 @@ def _gather_1d(dev: Device, src: Array, indices: Array) -> Array:
     n = indices.size
     out_buf = _alloc_out(dev, indices.shape, src.dtype)
     if n > 0:
-        idx_flat = indices.reshape((n,))
+        src = src.contiguous()
+        idx_flat = indices.reshape((n,)).contiguous()
         if src.dtype == float64:
             _rank_ops_dispatch_64(dev, "gather_f64", [src.buffer, idx_flat.buffer, None, out_buf], n, n=n)
         else:
@@ -461,6 +462,7 @@ class Generator:
         if arr.dtype != float32:
             raise NotImplementedError(f"dropout currently supports float32 arrays (got {arr.dtype})")
         inv_keep = 1.0 / (1.0 - pf)
+        arr = arr.contiguous()
         return self._dispatch_f32("rng_dropout_f32", arr.shape, float32, p0=pf, p1=inv_keep, in_buf=arr.buffer)
 
 
