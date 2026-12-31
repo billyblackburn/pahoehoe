@@ -10,7 +10,7 @@ from __future__ import annotations
 import ctypes
 import struct
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -517,6 +517,48 @@ def _concat_host_arrow_chunks(chunks: List[HostArrowData], raw_format: str = "")
     )
 
 
+def _empty_host_arrow_data(field: ArrowField) -> HostArrowData:
+    """Construct a valid length-0 HostArrowData matching ``field`` (recursive for nested/dict)."""
+    dtype = field.dtype
+    offsets_bytes: Optional[bytes] = None
+    values_bytes: Optional[bytes] = None
+    children: Tuple[HostArrowData, ...] = ()
+    dictionary_data: Optional[HostArrowData] = None
+
+    if dtype.is_dictionary:
+        assert dtype.value_type is not None
+        values_bytes = b""
+        dictionary_data = _empty_host_arrow_data(ArrowField(name="", dtype=dtype.value_type, nullable=True))
+    elif dtype.is_boolean or dtype.is_primitive:
+        values_bytes = b""
+    elif dtype.is_varlen_bytes:
+        off_dt = dtype.offset_dtype
+        assert off_dt is not None
+        offsets_bytes = np.zeros((1,), dtype=off_dt).tobytes()
+        values_bytes = b""
+    elif dtype.kind in ("list", "large_list"):
+        off_dt = dtype.offset_dtype
+        assert off_dt is not None and dtype.value_field is not None
+        offsets_bytes = np.zeros((1,), dtype=off_dt).tobytes()
+        children = (_empty_host_arrow_data(dtype.value_field),)
+    elif dtype.kind == "fixed_size_list":
+        assert dtype.value_field is not None
+        children = (_empty_host_arrow_data(dtype.value_field),)
+    elif dtype.is_struct:
+        children = tuple(_empty_host_arrow_data(cf) for cf in dtype.fields)
+
+    return HostArrowData(
+        field=field,
+        length=0,
+        null_count=0,
+        validity_bytes=None,
+        values_bytes=values_bytes,
+        offsets_bytes=offsets_bytes,
+        children=children,
+        dictionary=dictionary_data,
+    )
+
+
 def _import_from_arrow_c_stream(obj: Any) -> HostArrowData:
     """Import an Arrow array from any `__arrow_c_stream__` producer (merging chunks if needed)."""
     src = obj.rechunk() if hasattr(obj, "rechunk") else obj
@@ -556,8 +598,7 @@ def _import_from_arrow_c_stream(obj: Any) -> HostArrowData:
                 _RELEASE_ARRAY_CB(c_arr.release)(ctypes.addressof(c_arr))
 
     if len(chunks) == 0:
-        # Empty stream: construct empty HostArrowData matching schema
-        return HostArrowData(field=field, length=0, null_count=0, validity_bytes=None, values_bytes=b"", offsets_bytes=None)
+        return _empty_host_arrow_data(field)
     return _concat_host_arrow_chunks(chunks, raw_fmt)
 
 
@@ -847,3 +888,162 @@ def export_array_capsules(data: HostArrowData) -> Tuple[Any, Any]:
         ptr, _ARRAY_CAP_NAME, ctypes.cast(_array_capsule_destructor, ctypes.c_void_p)
     )
     return schema_cap, array_cap
+
+
+# ---------------------------------------------------------------------------
+# Export: ArrowField + Sequence[HostArrowData] -> "arrow_array_stream" PyCapsule
+# ---------------------------------------------------------------------------
+
+_STREAM_GET_LAST_ERROR_CB = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p)
+_LIVE_STREAM_EXPORTS: Dict[int, Dict[str, Any]] = {}
+_STREAM_CAPSULE_OWNERS: Dict[int, ArrowArrayStream] = {}
+
+
+def _make_stream_get_schema(
+    cast: Any = ctypes.cast,
+    stream_ptr_type: Any = ctypes.POINTER(ArrowArrayStream),
+    memmove: Any = ctypes.memmove,
+    addressof: Any = ctypes.addressof,
+    sizeof: Any = ctypes.sizeof,
+    live_streams: Dict[int, Dict[str, Any]] = _LIVE_STREAM_EXPORTS,
+    live_schemas: Dict[int, Any] = _LIVE_SCHEMA_EXPORTS,
+    build_schema: Any = _build_c_schema,
+) -> Any:
+    @_STREAM_GET_SCHEMA_CB
+    def stream_get_schema(stream_ptr: int, out_ptr: int) -> int:
+        if not stream_ptr or not out_ptr:
+            return 22  # EINVAL
+        c_stream = cast(stream_ptr, stream_ptr_type).contents
+        key = c_stream.private_data
+        state = live_streams.get(int(key)) if key else None
+        if state is None:
+            return 22
+        keepalive: List[Any] = []
+        cs = build_schema(state["field"], keepalive)
+        sk = id(keepalive)
+        cs.private_data = ctypes.c_void_p(sk)
+        live_schemas[sk] = keepalive
+        memmove(out_ptr, addressof(cs), sizeof(cs))
+        return 0
+
+    return stream_get_schema
+
+
+def _make_stream_get_next(
+    cast: Any = ctypes.cast,
+    stream_ptr_type: Any = ctypes.POINTER(ArrowArrayStream),
+    memmove: Any = ctypes.memmove,
+    memset: Any = ctypes.memset,
+    addressof: Any = ctypes.addressof,
+    sizeof: Any = ctypes.sizeof,
+    live_streams: Dict[int, Dict[str, Any]] = _LIVE_STREAM_EXPORTS,
+    live_arrays: Dict[int, Any] = _LIVE_ARRAY_EXPORTS,
+    build_array: Any = _build_c_array,
+    empty_array_cls: Any = ArrowArray,
+) -> Any:
+    @_STREAM_GET_NEXT_CB
+    def stream_get_next(stream_ptr: int, out_ptr: int) -> int:
+        if not stream_ptr or not out_ptr:
+            return 22  # EINVAL
+        c_stream = cast(stream_ptr, stream_ptr_type).contents
+        key = c_stream.private_data
+        state = live_streams.get(int(key)) if key else None
+        if state is None:
+            return 22
+        idx = state["index"]
+        batches = state["batches"]
+        if idx >= len(batches):
+            memset(out_ptr, 0, sizeof(empty_array_cls))
+            return 0
+        state["index"] = idx + 1
+        keepalive: List[Any] = []
+        ca = build_array(batches[idx], keepalive)
+        ak = id(keepalive)
+        ca.private_data = ctypes.c_void_p(ak)
+        live_arrays[ak] = keepalive
+        memmove(out_ptr, addressof(ca), sizeof(ca))
+        return 0
+
+    return stream_get_next
+
+
+def _make_stream_get_last_error() -> Any:
+    @_STREAM_GET_LAST_ERROR_CB
+    def stream_get_last_error(stream_ptr: int) -> Optional[bytes]:
+        del stream_ptr
+        return None
+
+    return stream_get_last_error
+
+
+def _make_stream_release(
+    cast: Any = ctypes.cast,
+    stream_ptr_type: Any = ctypes.POINTER(ArrowArrayStream),
+    live_streams: Dict[int, Dict[str, Any]] = _LIVE_STREAM_EXPORTS,
+) -> Any:
+    @_STREAM_RELEASE_CB
+    def stream_release(stream_ptr: int) -> None:
+        if not stream_ptr:
+            return
+        c_stream = cast(stream_ptr, stream_ptr_type).contents
+        c_stream.release = None
+        key = c_stream.private_data
+        c_stream.private_data = None
+        if key:
+            live_streams.pop(int(key), None)
+
+    return stream_release
+
+
+def _make_stream_capsule_destructor(
+    is_valid: Any = _PyCapsule_IsValid_Raw,
+    get_pointer: Any = _PyCapsule_GetPointer_Raw,
+    cap_name: bytes = _STREAM_CAP_NAME,
+    owners: Dict[int, ArrowArrayStream] = _STREAM_CAPSULE_OWNERS,
+    release_cb_type: Any = _STREAM_RELEASE_CB,
+) -> Any:
+    @_CAPSULE_DESTRUCTOR
+    def stream_capsule_destructor(capsule_ptr: int) -> None:
+        if is_valid(capsule_ptr, cap_name):
+            ptr = get_pointer(capsule_ptr, cap_name)
+            if ptr:
+                c_stream = owners.pop(int(ptr), None)
+                if c_stream is not None and c_stream.release:
+                    fn = release_cb_type(c_stream.release)
+                    fn(ptr)
+
+    return stream_capsule_destructor
+
+
+_stream_get_schema = _pin_callback(_make_stream_get_schema())
+_stream_get_next = _pin_callback(_make_stream_get_next())
+_stream_get_last_error = _pin_callback(_make_stream_get_last_error())
+_stream_release = _pin_callback(_make_stream_release())
+_stream_capsule_destructor = _pin_callback(_make_stream_capsule_destructor())
+
+_STREAM_GET_SCHEMA_ADDR = ctypes.cast(_stream_get_schema, ctypes.c_void_p).value
+_STREAM_GET_NEXT_ADDR = ctypes.cast(_stream_get_next, ctypes.c_void_p).value
+_STREAM_GET_LAST_ERROR_ADDR = ctypes.cast(_stream_get_last_error, ctypes.c_void_p).value
+_STREAM_RELEASE_ADDR = ctypes.cast(_stream_release, ctypes.c_void_p).value
+
+
+def export_stream_capsule(field: ArrowField, batches: Sequence[HostArrowData]) -> Any:
+    """Export an Arrow schema + sequence of record-batch HostArrowData as an ``arrow_array_stream`` PyCapsule."""
+    state: Dict[str, Any] = {
+        "field": field,
+        "batches": tuple(batches),
+        "index": 0,
+    }
+    key = id(state)
+    _LIVE_STREAM_EXPORTS[key] = state
+    c_stream = ArrowArrayStream()
+    c_stream.get_schema = _STREAM_GET_SCHEMA_ADDR
+    c_stream.get_next = _STREAM_GET_NEXT_ADDR
+    c_stream.get_last_error = _STREAM_GET_LAST_ERROR_ADDR
+    c_stream.release = _STREAM_RELEASE_ADDR
+    c_stream.private_data = ctypes.c_void_p(key)
+    ptr = ctypes.addressof(c_stream)
+    _STREAM_CAPSULE_OWNERS[ptr] = c_stream
+    return _PyCapsule_New(
+        ptr, _STREAM_CAP_NAME, ctypes.cast(_stream_capsule_destructor, ctypes.c_void_p)
+    )

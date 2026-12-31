@@ -38,6 +38,9 @@ _DL_UINT = 1
 _DL_FLOAT = 2
 _DL_COMPLEX = 5
 
+# DLPack v1.0 DLManagedTensorVersioned flags bitmask (dlpack.h).
+_DLPACK_FLAG_READ_ONLY = 1 << 0
+
 _NATIVE_VULKAN_EXPORT_SYMBOL = "pahoe_buf_export_vulkan_dlpack"
 _NATIVE_VULKAN_IMPORT_SYMBOL = "pahoe_buf_import_vulkan_dlpack"
 
@@ -383,8 +386,7 @@ def import_dlpack(
     from .array import Array, asarray
 
     if type(obj).__name__ == "PyCapsule":
-        arr = import_vulkan_dlpack(obj, device=device)
-        return arr.copy() if copy is True else arr
+        return import_vulkan_dlpack(obj, device=device, copy=copy)
 
     if isinstance(obj, Array):
         if device is None or obj.device is device:
@@ -445,7 +447,11 @@ def export_vulkan_dlpack(
     - Supports DLPack v1.0 (``"dltensor_versioned"``) when ``max_version`` is ``None`` or
       ``>= (1, 0)``, and legacy v0.8 (``"dltensor"``) when ``max_version < (1, 0)``.
     """
-    del stream
+    if stream is not None and stream != -1:
+        raise BufferError(
+            f"kDLVulkan DLPack export flushes Vulkan work before export and does not accept stream={stream!r}. "
+            "Pass stream=None or stream=-1, or use pahoe.dlpack.export_semaphore() for async GPU synchronization."
+        )
     from .runtime import _err, _lib, _normalize_handle_type_code
 
     dev = array.device
@@ -498,7 +504,7 @@ def export_vulkan_dlpack(
     return _PyCapsule_New(ptr, cap_name, dtor_ptr)
 
 
-def import_vulkan_dlpack(capsule: Any, *, device: Any = None):
+def import_vulkan_dlpack(capsule: Any, *, device: Any = None, copy: Optional[bool] = None):
     """Import a ``kDLVulkan`` (device type 7) DLPack PyCapsule into a ``pahoe.Array``."""
     from .array import Array, _pad_buffer_shape
     from .runtime import Buffer, _err, _lib, _PahoeDLPackImportMetaC
@@ -544,6 +550,14 @@ def import_vulkan_dlpack(capsule: Any, *, device: Any = None):
             lib.pahoe_buf_destroy(dev._ptr, buf_ptr)
             raise NotImplementedError(f"Unsupported DLPack dtype tuple (code, bits, lanes)={spec}.")
 
+        is_read_only = bool(int(meta.flags) & _DLPACK_FLAG_READ_ONLY)
+        if is_read_only and copy is False:
+            lib.pahoe_buf_destroy(dev._ptr, buf_ptr)
+            raise BufferError(
+                "Cannot zero-copy import a read-only kDLVulkan DLPack tensor with copy=False. "
+                "Pass copy=None or copy=True to copy into a writable Vulkan buffer."
+            )
+
         if _PyCapsule_SetName(capsule, used_name) != 0:
             lib.pahoe_buf_destroy(dev._ptr, buf_ptr)
             raise RuntimeError("Failed to mark DLPack capsule as consumed.")
@@ -552,7 +566,10 @@ def import_vulkan_dlpack(capsule: Any, *, device: Any = None):
         shape = tuple(int(meta.shape[i]) for i in range(int(meta.ndim)))
         buf = Buffer(dev, _pad_buffer_shape(shape), dtype, buf_ptr)
         dev._live_buffers.add(buf)
-    return Array(buf, shape=shape, dtype=dtype)
+    arr = Array(buf, shape=shape, dtype=dtype)
+    if is_read_only or copy is True:
+        return arr.copy()
+    return arr
 
 
 def empty_shareable(

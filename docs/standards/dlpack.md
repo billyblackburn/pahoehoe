@@ -32,7 +32,10 @@ Implemented in `csrc/pahoe_runtime.{h,c}` (with vendored `vkinterop 0.3.0`, comm
   - Reports `vulkan_device_export=True` and `vulkan_external_memory=True` only when `vkinterop`, both native hooks, and at least one export+import handle type are available.
   - Exposes granular booleans (`opaque_fd_buffer_export`/`import`, `dma_buf_buffer_export`/`import`, `semaphore_opaque_fd`/`_export`/`_import`, `semaphore_sync_fd`/`_export`/`_import`, `image_drm_format_modifier`) plus `supported_buffer_handles` and `supported_semaphore_handles` tuples.
   - Prefers `OPAQUE_FD` (supported on RADV, NVIDIA, and Lavapipe); also supports `DMA_BUF` where advertised (e.g. RADV, NVIDIA).
-- **Capsule ABI & lifetime:**
+- **Capsule ABI, dtype matrix & flags:**
+  - Supports **12 dtype codes** across both CPU-staged and zero-copy `kDLVulkan` paths: `kDLInt` (`int8`/`16`/`32`/`64`), `kDLUInt` (`uint8`/`16`/`32`/`64`), `kDLFloat` (`float32`/`64`), and `kDLComplex` (`complex64`/`128`). `bool_` (`kDLBool`) is CPU-staged only; `float16` is rejected loudly (`NotImplementedError`).
+  - `export_vulkan_dlpack(..., stream=...)` accepts `stream=None` or `stream=-1` and raises `BufferError` for custom stream handles (use `export_semaphore()` for async GPU sync). CPU-staged `__dlpack__(stream=...)` accepts `stream=None` only (NumPy CPU contract).
+  - Respects `DLPACK_FLAG_BITMASK_READ_ONLY` (`flags & 1`): importing a read-only `kDLVulkan` capsule with `copy=False` raises `BufferError`; `copy=None`/`True` returns a writable GPU copy so the producer's buffer cannot be mutated.
   - Supports both DLPack v1.0 (`"dltensor_versioned"`, `DLManagedTensorVersioned`) and legacy v0.8 (`"dltensor"`, `DLManagedTensor`).
   - `DLTensor.data` points to `PahoeVulkanDLPackHandle` (`magic`, `version`, `struct_size`, `FD_CLOEXEC` `fd`, `handle_type`, `dedicated_allocation`, `size`, `allocation_size`, `semaphore_fd`, `device_uuid[16]`).
   - Uses a pure-C11 `PyCapsule` destructor (via `pahoe_dlpack_set_capsule_api`) so unconsumed capsules close their FDs and free metadata deterministically with zero leaks and no Python refcount cycles.

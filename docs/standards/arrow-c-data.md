@@ -4,7 +4,12 @@
 
 ## Entry points & contract
 
-- **PyCapsule protocol:** `Column.__arrow_c_schema__()` and `Column.__arrow_c_array__(requested_schema=None)` implement the Arrow C Data Interface for importing/exporting schemas, validity bitmaps, offsets, nested/encoded types, and extension metadata (e.g. GeoArrow CRS/PROJJSON).
+- **PyCapsule protocol:**
+  - `Column.__arrow_c_schema__()` and `Column.__arrow_c_array__(requested_schema=None)` implement the Arrow C Data Interface for importing/exporting schemas, validity bitmaps, offsets, nested/encoded types, and extension metadata (e.g. GeoArrow CRS/PROJJSON).
+  - `Table.__arrow_c_schema__()`, `Table.__arrow_c_stream__(requested_schema=None)`, and `Table.from_arrow(obj)` implement the Arrow C Stream Interface for record-batch / table interchange (`+s` struct schema, multi-batch stream merging, 0-batch empty streams preserving schema, and lifetime-safe pinned ctypes callbacks — zero PyArrow dependency).
+- **Format-code manifest (machine-checked in `test_arrow_cdata_format_code_manifest`):**
+  - **Supported roundtrip:** primitives (`b`, `c`, `C`, `s`, `S`, `i`, `I`, `l`, `L`, `f`, `g`, `tdD`, `tdm`), timestamps (`tss:`, `tsm:`, `tsu:`, `tsn:`, optional tz), varlen (`u`, `U`, `z`, `Z`), nested (`+l`, `+L`, `+w:N`, `+s`), and dictionary (`int*` index). Views (`vu`, `vz`) are supported on import (exported canonically as `u`/`z`).
+  - **Explicitly rejected (`NotImplementedError`):** `n` (null), `e` (float16), `d:*` (decimal128/256), `tt*` (time), `tD*`/`ti*` (duration/interval), `w:N` (fixed_size_binary), `+m` (map), `+ud:*`/`+us:*` (unions), `+r` (REE), `+vl`/`+vL` (list views).
 - **Generic protocol producers:** `Column.from_arrow(obj)` accepts any object implementing `__arrow_c_array__` or `__arrow_c_stream__` (not just PyArrow/Polars/DuckDB/pandas). Multi-chunk streams are merged into one `Column` for primitive/timestamp/bool/utf8/binary/list/large_list/fixed_size_list/struct and dictionary columns; differing dictionaries across chunks fail loudly.
 - **Capsule lifetime:** exported capsules keep their backing storage valid even after the source `pahoe.arrow.Column` is deleted.
 - **Kleene null semantics:** GPU Slang kernels over Arrow columns evaluate three-valued Kleene null logic directly alongside validity bitmaps.

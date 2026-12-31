@@ -39,10 +39,17 @@ from ..array import where as gpu_where
 from ..array import zeros as arr_zeros
 from ..cache import shader_path
 from ..runtime import Buffer, Device
-from .cdata import HostArrowData, nbytes_for_bits, pack_bool_array
+from .cdata import (
+    HostArrowData,
+    export_schema_capsule,
+    export_stream_capsule,
+    import_from_arrow_c,
+    nbytes_for_bits,
+    pack_bool_array,
+)
 from .column import Column
 from .ops import utf8_hash
-from .schema import ArrowField, ArrowType, bool_, float64, int32, int64, utf8
+from .schema import ArrowField, ArrowType, bool_, float64, int32, int64, struct_, utf8
 
 _TABLE_SHADER = "arrow/table.slang"
 _TABLE_F64_SHADER = "arrow/table_f64.slang"
@@ -683,6 +690,72 @@ class Table:
     def from_dict(cls, data: Mapping[str, Any], *, device: Optional[Device] = None) -> "Table":
         dev = device or default_device()
         cols = {str(k): _infer_column(str(k), v, dev) for k, v in data.items()}
+        return cls(cols, device=dev)
+
+    def _schema_field(self) -> ArrowField:
+        fields = [
+            ArrowField(
+                name=name,
+                dtype=col.field.dtype,
+                nullable=col.field.nullable,
+                metadata=col.field.metadata,
+            )
+            for name, col in self._columns.items()
+        ]
+        return ArrowField(name="", dtype=struct_(fields), nullable=False)
+
+    def __arrow_c_schema__(self) -> Any:
+        return export_schema_capsule(self._schema_field())
+
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
+        if requested_schema is not None:
+            raise NotImplementedError(
+                "pahoe.arrow.Table.__arrow_c_stream__ does not support requested_schema casting; "
+                "cast columns explicitly before exporting."
+            )
+        field = self._schema_field()
+        children = []
+        for (name, col), cf in zip(self._columns.items(), field.dtype.fields):
+            ch = col._to_host_data()
+            if ch.field.name != name:
+                ch = HostArrowData(
+                    field=cf,
+                    length=ch.length,
+                    null_count=ch.null_count,
+                    validity_bytes=ch.validity_bytes,
+                    values_bytes=ch.values_bytes,
+                    offsets_bytes=ch.offsets_bytes,
+                    children=ch.children,
+                    dictionary=ch.dictionary,
+                )
+            children.append(ch)
+        batch = HostArrowData(
+            field=field,
+            length=self.num_rows,
+            null_count=0,
+            validity_bytes=None,
+            values_bytes=None,
+            offsets_bytes=None,
+            children=tuple(children),
+        )
+        return export_stream_capsule(field, [batch])
+
+    @classmethod
+    def from_arrow(cls, obj: Any, *, device: Optional[Device] = None) -> "Table":
+        """Import a Table from any Arrow C Stream or struct C Data producer (zero PyArrow dep)."""
+        dev = device or default_device()
+        host = import_from_arrow_c(obj)
+        if not host.field.dtype.is_struct:
+            raise TypeError(
+                f"Table.from_arrow expects a struct ('+s') schema from __arrow_c_stream__ or "
+                f"__arrow_c_array__, got {host.field.dtype.name!r} ({host.field.dtype.format!r})."
+            )
+        if host.null_count != 0:
+            raise ValueError("Arrow Table/RecordBatch stream cannot contain top-level struct nulls")
+        cols = {
+            child.field.name: Column._from_host_data(child, dev)
+            for child in host.children
+        }
         return cls(cols, device=dev)
 
     @classmethod

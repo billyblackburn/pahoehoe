@@ -643,3 +643,107 @@ assert type(array_cap).__name__ == "PyCapsule"
 """
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_dlpack_dtype_code_manifest_and_flags(dev):
+    """Exhaustive DLPack dtype-code matrix, rejection contracts, stream=, and read-only flags."""
+    caps = dlpack.capabilities(dev)
+    has_f64 = dev.info().has_float64
+
+    # 1. All 12 supported DLPack dtype codes (kDLInt, kDLUInt, kDLFloat, kDLComplex).
+    supported_dtypes = [
+        np.int8, np.int16, np.int32, np.int64,
+        np.uint8, np.uint16, np.uint32, np.uint64,
+        np.float32, np.complex64,
+    ]
+    if has_f64:
+        supported_dtypes.extend([np.float64, np.complex128])
+
+    for np_dt in supported_dtypes:
+        dt = np.dtype(np_dt)
+        if np.issubdtype(dt, np.complexfloating):
+            vals = np.array([1 + 2j, -3 + 4j, 5 - 6j, 0 + 0j], dtype=dt)
+        elif np.issubdtype(dt, np.floating):
+            vals = np.array([1.5, -2.25, 0.0, 3.75], dtype=dt)
+        elif np.issubdtype(dt, np.unsignedinteger):
+            vals = np.array([0, 1, 7, 42], dtype=dt)
+        else:
+            vals = np.array([-7, 0, 1, 42], dtype=dt)
+
+        # CPU-staged __dlpack__() <-> np.from_dlpack roundtrip
+        gpu_cpu = pahoe.asarray(vals, dtype=dt, device=dev)
+        np.testing.assert_array_equal(np.from_dlpack(gpu_cpu), vals)
+        assert np.from_dlpack(gpu_cpu).dtype == dt
+
+        # Zero-copy kDLVulkan v1.0 & legacy v0.8 roundtrip
+        if caps.vulkan_external_memory:
+            shared = dlpack.empty_shareable(vals.shape, dt, device=dev)
+            shared.buffer.upload(vals)
+            for max_ver in ((1, 0), (0, 8)):
+                dev.reset_stats()
+                cap = dlpack.export_vulkan_dlpack(shared, max_version=max_ver, copy=False)
+                imp = dlpack.import_vulkan_dlpack(cap, device=dev)
+                st = dev.stats()
+                assert st.uploads == 0 and st.downloads == 0, f"{dt} {max_ver}: {st}"
+                assert imp.dtype == dt and imp.shape == vals.shape
+                np.testing.assert_array_equal(imp.to_numpy(), vals)
+
+    # 2. Explicit rejections: bool_ (kDLBool) on Vulkan zero-copy; float16 everywhere.
+    b_np = np.array([True, False, True, False], dtype=np.bool_)
+    b_gpu = pahoe.asarray(b_np, dtype=np.bool_, device=dev)
+    np.testing.assert_array_equal(np.from_dlpack(b_gpu), b_np)  # CPU-staged works
+    with pytest.raises(NotImplementedError, match="bool_"):
+        dlpack.export_vulkan_dlpack(b_gpu)
+    with pytest.raises(NotImplementedError, match="bool_"):
+        dlpack.empty_shareable((4,), np.bool_, device=dev)
+    with pytest.raises(NotImplementedError, match="bool_"):
+        dlpack.export_external_buffer(b_gpu)
+
+    f16_np = np.array([1.0, 2.0], dtype=np.float16)
+    with pytest.raises(NotImplementedError):
+        pahoe.from_dlpack(f16_np, device=dev)
+    with pytest.raises(NotImplementedError):
+        dlpack.empty_shareable((2,), np.float16, device=dev)
+
+    # 3. stream= contract (CPU-staged and kDLVulkan).
+    f32 = dlpack.empty_shareable((4,), np.float32, device=dev)
+    f32.buffer.upload(np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))
+    assert type(f32.__dlpack__(stream=None)).__name__ == "PyCapsule"
+    with pytest.raises(ValueError, match="stream"):
+        f32.__dlpack__(stream=1)
+    if caps.vulkan_external_memory:
+        for ok_stream in (None, -1):
+            cap_s = dlpack.export_vulkan_dlpack(f32, stream=ok_stream, copy=False)
+            assert dlpack.import_vulkan_dlpack(cap_s, device=dev).shape == (4,)
+        with pytest.raises(BufferError, match="stream"):
+            dlpack.export_vulkan_dlpack(f32, stream=1, copy=False)
+
+    # 4. Read-only tensor handling (CPU NumPy read-only & kDLVulkan DLPACK_FLAG_BITMASK_READ_ONLY).
+    ro_np = np.array([10.0, 20.0, 30.0], dtype=np.float32)
+    ro_np.flags.writeable = False
+    np.testing.assert_array_equal(pahoe.from_dlpack(ro_np, device=dev).to_numpy(), ro_np)
+
+    if caps.vulkan_external_memory:
+        import ctypes
+
+        def _make_readonly_cap():
+            cap = dlpack.export_vulkan_dlpack(f32, max_version=(1, 0), copy=False)
+            ptr = dlpack._PyCapsule_GetPointer(cap, b"dltensor_versioned")
+            # DLManagedTensorVersioned: version(8B) + manager_ctx(8B) + deleter(8B) + flags(uint64 at +24)
+            flags_ptr = ctypes.c_uint64.from_address(ptr + 24)
+            assert flags_ptr.value == 0
+            flags_ptr.value = 1  # DLPACK_FLAG_BITMASK_READ_ONLY
+            return cap
+
+        cap_ro_fail = _make_readonly_cap()
+        with pytest.raises(BufferError, match="read-only"):
+            dlpack.import_vulkan_dlpack(cap_ro_fail, device=dev, copy=False)
+        # Capsule remains unconsumed & cleans up cleanly on drop.
+        del cap_ro_fail
+
+        cap_ro_ok = _make_readonly_cap()
+        ro_imp = dlpack.import_vulkan_dlpack(cap_ro_ok, device=dev, copy=None)
+        np.testing.assert_array_equal(ro_imp.to_numpy(), f32.to_numpy())
+        # Mutating the imported copy must NOT mutate the read-only source buffer.
+        ro_imp.buffer.upload(np.array([9.0, 9.0, 9.0, 9.0], dtype=np.float32))
+        np.testing.assert_array_equal(f32.to_numpy(), np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))

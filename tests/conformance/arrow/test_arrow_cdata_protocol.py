@@ -145,3 +145,184 @@ def test_arrow_cdata_accepts_arbitrary_protocol_producers(dev):
     for chunked in chunked_cases:
         col2 = pa_gpu.from_arrow(StreamOnly(chunked), device=dev)
         assert pa.array(col2).equals(chunked.combine_chunks())
+
+
+# ---------------------------------------------------------------------------
+# Arrow C Data format-code manifest & Table __arrow_c_stream__ protocol
+# ---------------------------------------------------------------------------
+
+def test_arrow_cdata_format_code_manifest(dev):
+    """Machine-checked manifest of supported vs explicitly rejected Arrow C Data format strings."""
+    import ctypes
+
+    from pahoe.arrow import cdata, schema
+
+    # Supported primitive, date, timestamp, varlen, view, nested, and dictionary formats.
+    supported_roundtrip_arrays = {
+        "b": pa.array([True, None, False], type=pa.bool_()),
+        "c": pa.array([-1, None, 12], type=pa.int8()),
+        "C": pa.array([0, None, 255], type=pa.uint8()),
+        "s": pa.array([-1000, None, 2000], type=pa.int16()),
+        "S": pa.array([0, None, 60000], type=pa.uint16()),
+        "i": pa.array([-10, None, 42], type=pa.int32()),
+        "I": pa.array([0, None, 99], type=pa.uint32()),
+        "l": pa.array([-(1 << 40), None, 1 << 40], type=pa.int64()),
+        "L": pa.array([0, None, 1 << 41], type=pa.uint64()),
+        "f": pa.array([1.5, None, -2.25], type=pa.float32()),
+        "g": pa.array([1.5, None, -2.25], type=pa.float64()),
+        "tdD": pa.array([1, None, 100], type=pa.date32()),
+        "tdm": pa.array([86400000, None, 172800000], type=pa.date64()),
+        "tss:": pa.array([10, None, 20], type=pa.timestamp("s")),
+        "tsm:": pa.array([10, None, 20], type=pa.timestamp("ms")),
+        "tsu:": pa.array([10, None, 20], type=pa.timestamp("us")),
+        "tsn:": pa.array([10, None, 20], type=pa.timestamp("ns")),
+        "tsu:UTC": pa.array([10, None, 20], type=pa.timestamp("us", tz="UTC")),
+        "u": pa.array(["alpha", None, "gamma"], type=pa.string()),
+        "U": pa.array(["alpha", None, "gamma"], type=pa.large_string()),
+        "z": pa.array([b"ab", None, b"cde"], type=pa.binary()),
+        "Z": pa.array([b"ab", None, b"cde"], type=pa.large_binary()),
+        "+l": pa.array([[1, 2], None, [3]], type=pa.list_(pa.int32())),
+        "+L": pa.array([[1, 2], None, [3]], type=pa.large_list(pa.int32())),
+        "+w:2": pa.array([[1, 2], None, [3, 4]], type=pa.list_(pa.int32(), 2)),
+        "+s": pa.array([{"x": 1, "y": "a"}, None, {"x": 2, "y": "b"}]),
+        "dict(i,u)": pa.array(["red", "blue", None, "red"]).dictionary_encode(),
+    }
+    for label, pa_arr in supported_roundtrip_arrays.items():
+        col = pa_gpu.from_arrow(pa_arr, device=dev)
+        got = pa.array(col)
+        assert got.equals(pa_arr), f"Arrow roundtrip mismatch for {label}: {got} != {pa_arr}"
+
+    # String/binary view formats ('vu', 'vz'): parse & import supported (exported as canonical u/z).
+    for fmt, pa_arr, expected_fmt in (
+        ("vu", pa.array(["short", None, "a_longer_string_over_12_bytes"], type=pa.string_view()), "u"),
+        ("vz", pa.array([b"hi", None, b"0123456789abcdef"], type=pa.binary_view()), "z"),
+    ):
+        assert schema.parse_arrow_format(fmt).format == expected_fmt
+        col_v = pa_gpu.from_arrow(pa_arr, device=dev)
+        assert col_v.to_list() == pa_arr.to_pylist()
+
+    # Explicitly unsupported Arrow C Data format strings must fail loudly with NotImplementedError
+    # both in parse_arrow_format() and via raw ArrowSchema C capsule import.
+    unsupported_formats = (
+        "n", "e", "d:10,2", "d:10,2,256",
+        "tts", "ttm", "ttu", "ttn",
+        "tDs", "tDm", "tDu", "tDn",
+        "tiM", "tiD", "tin",
+        "w:4", "+m", "+ud:0,1", "+us:0,1", "+r", "+vl", "+vL",
+    )
+
+    class _RawUnsupportedSchema:
+        def __init__(self, fmt_str: str):
+            self._fmt_b = ctypes.create_string_buffer(fmt_str.encode("utf-8"))
+            self._s = cdata.ArrowSchema()
+            self._s.format = ctypes.cast(self._fmt_b, ctypes.c_char_p)
+            self._a = cdata.ArrowArray()
+            self._a.length = 0
+            self._a.null_count = 0
+            self._a.offset = 0
+            self._a.n_buffers = 0
+            self._a.n_children = 0
+
+        def __arrow_c_array__(self, requested_schema=None):
+            s_cap = cdata._PyCapsule_New(ctypes.addressof(self._s), b"arrow_schema", None)
+            a_cap = cdata._PyCapsule_New(ctypes.addressof(self._a), b"arrow_array", None)
+            return s_cap, a_cap
+
+    for fmt in unsupported_formats:
+        with pytest.raises(NotImplementedError):
+            schema.parse_arrow_format(fmt)
+        with pytest.raises(NotImplementedError):
+            pa_gpu.from_arrow(_RawUnsupportedSchema(fmt), device=dev)
+
+
+def test_arrow_table_c_stream_protocol_and_multibatch(dev):
+    """pahoe.arrow.Table implements __arrow_c_schema__, __arrow_c_stream__, and Table.from_arrow."""
+    from pahoe.arrow import Table, cdata
+
+    # Build Table with mixed dtypes, nulls, utf8, and column metadata (plus dict key != col.name).
+    c_id = pa_gpu.Column.from_numpy(np.array([10, 20, 30, 40], dtype=np.int32), name="orig", device=dev)
+    c_val_base = pa_gpu.Column.from_arrow(
+        pa.array([1.25, None, -3.5, 4.75], type=pa.float64()), device=dev
+    )
+    c_val = pa_gpu.Column(
+        pa_gpu.ArrowField.make("val", c_val_base.dtype, nullable=True, metadata={"unit": "m/s"}),
+        c_val_base.length,
+        device=dev,
+        null_count=c_val_base.null_count,
+        validity=c_val_base.validity,
+        values=c_val_base.values,
+        values_nbytes=c_val_base._values_nbytes,
+    )
+    c_tag = pa_gpu.Column.from_arrow(pa.array(["a", None, "gamma", "d"], type=pa.string()), device=dev)
+    tbl = Table({"id": c_id, "val": c_val, "tag": c_tag}, device=dev)
+
+    # __arrow_c_schema__ returns valid "arrow_schema" capsule with +s struct schema.
+    sc = tbl.__arrow_c_schema__()
+    assert type(sc).__name__ == "PyCapsule"
+    pa_schema = pa.schema(tbl)
+    assert pa_schema.names == ["id", "val", "tag"]
+    assert pa_schema.field("val").metadata == {b"unit": b"m/s"}
+
+    # __arrow_c_stream__ -> Table.from_arrow roundtrip + PyArrow pa.table(tbl) zero-boilerplate interop.
+    roundtrip = Table.from_arrow(tbl, device=dev)
+    assert roundtrip.column_names == ["id", "val", "tag"]
+    assert roundtrip.num_rows == 4
+    assert roundtrip.to_dict() == tbl.to_dict()
+    assert roundtrip["val"].metadata == {"unit": "m/s"}
+
+    pa_tbl = pa.table(tbl)
+    assert pa_tbl.column_names == ["id", "val", "tag"]
+    assert pa_tbl.to_pydict() == tbl.to_dict()
+
+    # Capsule lifetime: stream stays valid after deleting source Table.
+    stream_cap = tbl.__arrow_c_stream__()
+    del tbl, c_id, c_val, c_tag
+    gc.collect()
+
+    class _CapWrapper:
+        def __init__(self, cap):
+            self._cap = cap
+
+        def __arrow_c_stream__(self, requested_schema=None):
+            return self._cap
+
+    wrapper = _CapWrapper(stream_cap)
+    del stream_cap
+    after_del = Table.from_arrow(wrapper, device=dev)
+    del wrapper
+    gc.collect()
+    assert after_del.column_names == ["id", "val", "tag"]
+    assert after_del.num_rows == 4
+    assert after_del["val"].to_list() == [1.25, None, -3.5, 4.75]
+
+    # Multi-batch custom pure-Python __arrow_c_stream__ producer (2 RecordBatches).
+    b1 = pa.record_batch({"k": pa.array([1, 2], type=pa.int32()), "s": pa.array(["x", None], type=pa.string())})
+    b2 = pa.record_batch({"k": pa.array([3, None, 5], type=pa.int32()), "s": pa.array(["yy", "z", "w"], type=pa.string())})
+    multi_pa = pa.Table.from_batches([b1, b2])
+
+    class _StreamProducer:
+        def __init__(self, t):
+            self._t = t
+
+        def __arrow_c_stream__(self, requested_schema=None):
+            return self._t.__arrow_c_stream__(requested_schema)
+
+    multi_gpu = Table.from_arrow(_StreamProducer(multi_pa), device=dev)
+    assert multi_gpu.num_rows == 5
+    assert multi_gpu.to_dict() == {"k": [1, 2, 3, None, 5], "s": ["x", None, "yy", "z", "w"]}
+
+    # Empty 0-batch stream preserves schema and num_rows == 0.
+    empty_pa = pa.table({"k": pa.array([], type=pa.int32()), "s": pa.array([], type=pa.string())})
+    empty_gpu = Table.from_arrow(_StreamProducer(empty_pa), device=dev)
+    assert empty_gpu.column_names == ["k", "s"]
+    assert empty_gpu.num_rows == 0
+    assert empty_gpu["k"].dtype.name == "int32"
+    assert empty_gpu["s"].dtype.name == "utf8"
+
+    # requested_schema rejected loudly; non-struct rejected with TypeError.
+    with pytest.raises(NotImplementedError, match="requested_schema"):
+        after_del.__arrow_c_stream__(requested_schema=pa.schema([]).__arrow_c_schema__())
+    with pytest.raises(TypeError, match="struct"):
+        Table.from_arrow(pa_gpu.Column.from_numpy(np.array([1, 2], dtype=np.int32), device=dev), device=dev)
+    gc.collect()
+    assert cdata._LIVE_STREAM_EXPORTS == {}
