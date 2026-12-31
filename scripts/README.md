@@ -54,10 +54,10 @@ VK_DRIVER_FILES=/path/to/icd.json python scripts/check_numerical_accuracy.py --j
 
 ### `make_promo.py`
 
-Renders the 30-second README promo assets from a live GPU N-body run and inline Slang renderer:
-`docs/assets/promo.mp4`, `docs/assets/promo_poster.png`, and `docs/assets/promo_loop.gif`.
-Requires NumPy, pahoehoe with a Vulkan device, Pillow, `ffmpeg` on `PATH`, and DejaVu fonts under
-`/usr/share/fonts/dejavu/`. Regenerate only when changing the promo creative:
+Renders optional 30-second promo assets locally from a live GPU N-body run and Slang renderer
+(`docs/assets/promo.mp4`, `docs/assets/promo_poster.png`, and `docs/assets/promo_loop.gif` —
+output binaries are gitignored, not tracked in the repo). Requires NumPy, pahoehoe with a
+Vulkan device, Pillow, `ffmpeg` on `PATH`, and DejaVu fonts under `/usr/share/fonts/dejavu/`:
 
 ```bash
 pixi run python scripts/make_promo.py

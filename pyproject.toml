@@ -69,7 +69,14 @@ cmake.source-dir = "csrc"
 wheel.packages = ["python/pahoe"]
 wheel.py-api = "py3"
 build-dir = "build/{wheel_tag}"
-sdist.exclude = ["docs/assets/*.mp4", "docs/assets/*.gif", "docs/assets/*.png"]
+sdist.exclude = [
+    "docs/assets/*.mp4",
+    "docs/assets/*.gif",
+    "docs/assets/*.png",
+    "python/pahoe_workloads",
+    "apps",
+    "repros",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

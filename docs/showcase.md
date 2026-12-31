@@ -1,24 +1,13 @@
-# pahoehoe showcase — 30-second demo & two tiny examples
+# pahoehoe showcase — two tiny examples & live plain-Python demos
 
-[Back to README](../README.md) · [Standards & architecture](standards/README.md)
-
-<p align="center">
-  <a href="assets/promo.mp4"><img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/promo_poster.png?v=5" alt="pahoehoe — 30 second GPU demo" width="720" /></a>
-</p>
-
-▶ **[Watch the 30-second demo (MP4)](assets/promo.mp4)** — 1280×720, 30 fps, silent.
-The right side is a real pahoehoe Vulkan/Slang run (4,096-star N-body + GPU splat/tonemap);
-the left side shows the two shortest ways to use the library. Across the 30 seconds the
-camera tilt/zoom/exposure and N-body gravity, softening, and simulation speed all evolve,
-with two contrasting galaxy collisions and a slow-motion wide outro.
+[Back to README](../README.md) · [Standards & architecture](standards/README.md) · [Plain-Python apps](../apps/README.md)
 
 For runnable plain-Python demos — one per conformance surface plus GPU-kernel/autodiff
-showcases, with no notebook runtime — see [`apps/README.md`](../apps/README.md).
+showcases (`--frames`/`--out` headless or `--serve` live browser viewer, with no notebook
+runtime) — see [`apps/README.md`](../apps/README.md).
 
-> The main README keeps a compact standards-first hero; this page hosts the full demo and
-> promo assets. `promo_loop.gif` remains available as a lightweight silent loop for PyPI or
-> release posts, and `promo_poster.png` is the poster/link-preview image. To use YouTube or a
-> GitHub Release asset instead, replace the video link here while keeping the poster checked in.
+> Rendered promo video/GIF binaries are not tracked in git to keep repository clones lean.
+> You can render them locally on any Vulkan device via `python scripts/make_promo.py` (see below).
 
 ---
 
@@ -72,21 +61,22 @@ kernel binding name (`a=`, `b=`).
 ---
 
 <details>
-<summary>Regenerating the promo assets</summary>
+<summary>Rendering promo assets locally</summary>
 
-The checked-in assets were generated on a Steam Deck (RADV VANGOGH):
+`scripts/make_promo.py` renders a 30-second 4,096-star N-body + GPU splat/tonemap demo
+locally (outputs are gitignored rather than checked into the repository):
 
 ```bash
 python scripts/make_promo.py          # needs Pillow + ffmpeg + a Vulkan device
 ```
 
-Outputs:
+Outputs written locally:
 
 | File | Purpose |
 |---|---|
-| [`docs/assets/promo.mp4`](assets/promo.mp4) | 30 s, 1280×720, 30 fps silent H.264 (~10.5 MB) |
-| [`docs/assets/promo_poster.png`](assets/promo_poster.png) | 1280×720 poster / YouTube or Release thumbnail |
-| [`docs/assets/promo_loop.gif`](assets/promo_loop.gif) | 4.5 s, 640 px, 12 fps silent autoplay loop (~1.9 MB) |
+| `docs/assets/promo.mp4` | 30 s, 1280×720, 30 fps silent H.264 (~11 MB) |
+| `docs/assets/promo_poster.png` | 1280×720 poster / YouTube or Release thumbnail |
+| `docs/assets/promo_loop.gif` | 4.5 s, 640 px, 12 fps silent autoplay loop (~1.9 MB) |
 
 `scripts/make_promo.py` is deterministic: it renders a live N-body + GPU splat/tonemap pass
 through pahoehoe and composites the code panels with Pillow before piping raw frames to

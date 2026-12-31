@@ -13,3 +13,6 @@ python/pahoe/libpahoe_slang.so
 python/pahoe/_shaders/
 examples/rust/target/
 examples/rust/Cargo.lock
+docs/assets/promo.mp4
+docs/assets/promo_loop.gif
+docs/assets/promo_poster.png

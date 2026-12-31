@@ -96,3 +96,51 @@ jobs:
           print("Zero-pixi clean-venv wheel smoke test PASSED!")
           '
           rm -rf "$TMPV"
+
+      - name: Upload x86_64 wheel for Python 3.10/3.11 matrix smoke test
+        if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-wheel-x86_64
+          path: wheelhouse/*.whl
+          retention-days: 1
+
+  wheel-python-matrix:
+    needs: lint-and-test-lavapipe
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install system Vulkan loader & Mesa Lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+
+      - name: Download built x86_64 wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-wheel-x86_64
+          path: wheelhouse
+
+      - name: Smoke-test wheel on Python ${{ matrix.python-version }} (Lavapipe)
+        run: |
+          set -e
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet numpy pytest wheelhouse/*.whl
+          LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
+          echo "Testing wheel on $(python --version), ICD=$LVP_ICD"
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" python -c "import pahoe; assert pahoe.shader_dir().name == '_shaders' and pahoe.is_inprocess_slang_available()"
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" pahoe doctor --json
+          VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" \
+            PAHOE_REQUIRE_VULKAN=1 \
+            pytest -q tests/conformance/numpy_protocol/test_numpy_protocols.py \
+                      tests/conformance/dlpack/ \
+                      tests/conformance/arrow/
