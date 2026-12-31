@@ -23,6 +23,7 @@ out = df.with_columns(
 | Script | What it shows | Optional dep |
 | --- | --- | --- |
 | [`pyarrow_example.py`](pyarrow_example.py) | Arrow `Column` import/export and GPU compute | `pyarrow` |
+| [`pandas_example.py`](pandas_example.py) | `pandas_apply` GPU Series arithmetic + `Column.from_pandas`/`to_pandas` | `pandas`, `pyarrow` |
 | [`polars_example.py`](polars_example.py) | `polars_expr` inline GPU expression in a `LazyFrame` | `polars`, `pyarrow` |
 | [`duckdb_example.py`](duckdb_example.py) | `register_duckdb_udf` called directly from SQL | `duckdb`, `pyarrow` |
 | [`arrow_stream_example.py`](arrow_stream_example.py) | Custom `__arrow_c_array__` / multi-chunk `__arrow_c_stream__` producers | `pyarrow` |

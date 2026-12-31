@@ -112,6 +112,7 @@ RUNNABLE_INTEGRATIONS: dict[str, tuple[str, ...]] = {
     "dlpack/all_in_one_interop_showcase.py": (),
     "arrow/pyarrow_example.py": ("pyarrow",),
     "arrow/arrow_stream_example.py": ("pyarrow",),
+    "arrow/pandas_example.py": ("pandas", "pyarrow"),
     "arrow/polars_example.py": ("polars", "pyarrow"),
     "arrow/duckdb_example.py": ("duckdb", "pyarrow"),
     "arrow/geoarrow_example.py": ("pyarrow",),

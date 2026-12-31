@@ -7,7 +7,7 @@
 | Folder | Surface | Flagship tools |
 | --- | --- | --- |
 | [`array_api/`](array_api/README.md) | **Array API 2025.12** | SciPy 2.0, scikit-learn (`array_api_dispatch`), Xarray, Dask |
-| [`arrow/`](arrow/README.md) | **Arrow C Data / Stream** | PyArrow, Polars, DuckDB, GeoArrow |
+| [`arrow/`](arrow/README.md) | **Arrow C Data / Stream** | PyArrow, pandas, Polars, DuckDB, GeoArrow |
 | [`dlpack/`](dlpack/README.md) | **DLPack & `vkinterop`** | `kDLVulkan`, PyTorch/Slang autograd, CUDA/EGL zero-copy, 5-stage showcase |
 | [`numpy/`](numpy/README.md) | **NumPy NEP-13 / NEP-18** | NumPy drop-in, Pint, emcee, Optuna, Pillow |
 | [`media/`](media/README.md) | **`pahoe.Image` 2D / Media** | FFmpeg NV12, GStreamer NV12, Wayland/EGL, [`gst-pahoe`](https://github.com/billyblackburn/gst-pahoe), [`obs-vkinterop`](https://github.com/billyblackburn/obs-vkinterop) |
