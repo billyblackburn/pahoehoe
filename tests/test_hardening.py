@@ -44,6 +44,28 @@ def test_multithreaded_shared_device_dispatch_and_pool(device):
             f.result()
 
 
+def test_batched_elementwise_chain_reuses_intra_batch_buffers(device):
+    """Temporary buffers dropped inside one open batch are reused instead of pool-churned."""
+    rng = np.random.default_rng(41)
+    an = rng.normal(size=1000).astype(np.float32)
+    bn = rng.normal(size=1000).astype(np.float32)
+    cn = rng.normal(size=1000).astype(np.float32)
+    a = pahoe.asarray(an, device=device)
+    b = pahoe.asarray(bn, device=device)
+    c = pahoe.asarray(cn, device=device)
+    device.sync()
+    device.trim_pool()
+    before = device.memory_info()["total_allocs"]
+    for _ in range(50):
+        y = a + b * c + pahoe.sin(a)
+    got = y.to_numpy()
+    info = device.memory_info()
+    # 50 iterations x 4 ops would allocate 200 live temporaries without intra-batch reuse.
+    assert info["total_allocs"] - before <= 12
+    assert info["pending_bytes"] == 0
+    np.testing.assert_allclose(got, an + bn * cn + np.sin(an), rtol=1e-5, atol=1e-5)
+
+
 def test_buffer_pool_churn_and_trim_pool_clean(device):
     """Rapid mixed-size buffer alloc/free churn + trim_pool() stays clean under VVL."""
     sizes = [1, 7, 63, 256, 1003, 4096, 16384, 65536]

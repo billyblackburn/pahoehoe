@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import math
 import os
 import re
+import struct
 import sys
 import threading
 import weakref
@@ -18,6 +20,7 @@ import numpy as np
 from ._pretty import fmt_bytes, render_box
 from .cache import CompileResult, compile_slang, repo_root, shader_path
 from .slang_rt import (
+    _PUSH_FMT_MAP,
     Reflection,
     RuntimeCompileResult,
     _normalize_opt_level,
@@ -468,7 +471,10 @@ def _err() -> str:
 
 
 def _trace_enabled() -> bool:
-    return os.environ.get("PAHOE_TRACE", "").strip().lower() in ("1", "true", "yes", "on")
+    val = os.environ.get("PAHOE_TRACE")
+    if not val:
+        return False
+    return val.strip().lower() in ("1", "true", "yes", "on")
 
 
 class Buffer:
@@ -482,7 +488,7 @@ class Buffer:
 
     @property
     def nbytes(self) -> int:
-        return int(np.prod(self.shape)) * self.dtype.itemsize if self.shape else self.dtype.itemsize
+        return math.prod(self.shape) * self.dtype.itemsize if self.shape else self.dtype.itemsize
 
     @property
     def is_device_local(self) -> bool:
@@ -815,6 +821,35 @@ class Kernel:
         )
         self._label = f"{Path(source).name}:{entry}" if source else entry
 
+        # Precompute reflected dispatch metadata once; this path is on every array op.
+        buffers = reflection.buffers if reflection is not None else ()
+        self._push_fields = reflection.push_fields if reflection is not None else ()
+        self._push_field_names = frozenset(f.name for f in self._push_fields)
+        self._known_names = frozenset(bb.name for bb in buffers) | self._push_field_names
+        self._buffer_specs = tuple(
+            (bb.name, bool(bb.used), bool(bb.writable), int(bb.binding)) for bb in buffers
+        )
+        self._push_plan: tuple[tuple[str, int, int, str, Optional[struct.Struct]], ...] = tuple(
+            (
+                fld.name,
+                int(fld.offset),
+                int(fld.count),
+                fld.dtype,
+                (
+                    struct.Struct("<" + _PUSH_FMT_MAP[fld.dtype] * int(fld.count))
+                    if fld.dtype in _PUSH_FMT_MAP
+                    else None
+                ),
+            )
+            for fld in self._push_fields
+        )
+        if reflection is not None:
+            tx, ty, tz = reflection.threadgroup
+            self._tx, self._ty, self._tz = max(int(tx), 1), max(int(ty), 1), max(int(tz), 1)
+        else:
+            self._tx, self._ty, self._tz = 1, 1, 1
+        self._buf_ptrs = (ctypes.c_void_p * max(int(num_buffers), 1))()
+
     def describe(self) -> str:
         """Return a human- and agent-readable signature describing bindings, push fields, and threadgroup."""
         if self.reflection is None:
@@ -931,9 +966,8 @@ class Kernel:
             self._call_versioned(grid=grid, threads=threads, push=push, kwargs=kwargs)
             return
 
-        push_field_names = {f.name for f in self.reflection.push_fields}
-        known_names = {bb.name for bb in self.reflection.buffers} | push_field_names
-        unknown = [k for k in kwargs if k not in known_names]
+        push_field_names = self._push_field_names
+        unknown = [k for k in kwargs if k not in self._known_names]
         if unknown:
             raise TypeError(
                 f"Unexpected keyword argument(s) for kernel {self.reflection.entry!r}: {', '.join(sorted(unknown))}"
@@ -947,29 +981,28 @@ class Kernel:
 
         bufs: list[object] = []
         target_buf: object | None = None
-        for bb in self.reflection.buffers:
-            if bb.name not in kwargs:
-                if not bb.used:
+        for name, used, writable, binding in self._buffer_specs:
+            if name not in kwargs:
+                if not used:
                     bufs.append(self._device._dummy_buffer())
                     continue
-                raise KeyError(f"Missing required buffer argument {bb.name!r} (binding {bb.binding})")
-            arg = kwargs[bb.name]
+                raise KeyError(f"Missing required buffer argument {name!r} (binding {binding})")
+            arg = kwargs[name]
             if hasattr(arg, "_is_exact_flat") and not arg._is_exact_flat:
-                if bb.writable:
+                if writable:
                     raise ValueError(
-                        f"Writable kernel argument {bb.name!r} requires a contiguous exact-flat Array (got view)"
+                        f"Writable kernel argument {name!r} requires a contiguous exact-flat Array (got view)"
                     )
                 arg = arg.contiguous()
             bufs.append(arg)
-            if bb.writable and target_buf is None:
+            if writable and target_buf is None:
                 target_buf = arg
         if target_buf is None and bufs:
             target_buf = bufs[0]
 
-        tx, ty, tz = self.reflection.threadgroup
-        tx, ty, tz = max(tx, 1), max(ty, 1), max(tz, 1)
+        tx, ty, tz = self._tx, self._ty, self._tz
         shape = tuple(getattr(target_buf, "shape", ())) if target_buf is not None else ()
-        total = int(np.prod(shape)) if shape else 0
+        total = math.prod(shape) if shape else 0
 
         if grid is None:
             if threads is not None:
@@ -982,26 +1015,24 @@ class Kernel:
                 if ty > 1 and len(shape) >= 2:
                     w = int(shape[-1])
                     h = int(shape[-2])
-                    d = int(np.prod(shape[:-2])) if len(shape) > 2 else 1
+                    d = math.prod(shape[:-2]) if len(shape) > 2 else 1
                     grid = ((w + tx - 1) // tx, (h + ty - 1) // ty, (d + tz - 1) // tz)
                 else:
                     grid = ((total + tx - 1) // tx, 1, 1)
             else:
                 raise ValueError("Cannot infer dispatch grid without `grid`, `threads`, or a shaped buffer.")
 
-        push_vals = dict(kwargs)
-        if shape:
-            field_names = {f.name for f in self.reflection.push_fields}
-            if "n" in field_names and "n" not in push_vals:
-                push_vals["n"] = total
-            if len(shape) >= 2:
-                if "width" in field_names and "width" not in push_vals:
-                    push_vals["width"] = int(shape[-1])
-                if "height" in field_names and "height" not in push_vals:
-                    push_vals["height"] = int(shape[-2])
-
         if push is None:
-            packed_push = self.reflection.pack_push(push_vals, strict=True)
+            push_vals = dict(kwargs)
+            if shape:
+                if "n" in push_field_names and "n" not in push_vals:
+                    push_vals["n"] = total
+                if len(shape) >= 2:
+                    if "width" in push_field_names and "width" not in push_vals:
+                        push_vals["width"] = int(shape[-1])
+                    if "height" in push_field_names and "height" not in push_vals:
+                        push_vals["height"] = int(shape[-2])
+            packed_push = self._pack_push_values(push_vals)
         else:
             packed_push = bytes(push)
             if len(packed_push) != self.reflection.push_bytes:
@@ -1009,6 +1040,29 @@ class Kernel:
                     f"Raw push= must be exactly {self.reflection.push_bytes} bytes for {self.reflection.entry!r}, got {len(packed_push)}"
                 )
         self.dispatch(bufs, grid, push=packed_push)
+
+    def _pack_push_values(self, values: dict[str, Any]) -> bytes:
+        """Pack reflected push fields using precomputed offsets and struct packers."""
+        if self.push_bytes == 0:
+            return b""
+        buf = bytearray(self.push_bytes)
+        for name, offset, count, dtype, packer in self._push_plan:
+            if name not in values:
+                raise KeyError(f"Missing required push-constant argument {name!r} ({dtype})")
+            if packer is None:
+                raise TypeError(
+                    f"Push-constant field {name!r} has layout dtype {dtype!r} that reflection "
+                    f"cannot pack as a scalar/vector; pass raw push=<{self.push_bytes} bytes> instead"
+                )
+            val = values[name]
+            if count == 1:
+                packer.pack_into(buf, offset, val)
+            else:
+                seq = tuple(val)
+                if len(seq) != count:
+                    raise ValueError(f"Field {name!r} expects {count} values, got {len(seq)}")
+                packer.pack_into(buf, offset, *seq)
+        return bytes(buf)
 
     def _call_versioned(
         self,
@@ -1217,27 +1271,65 @@ class Kernel:
             c_args[i].image_plane = int(plane)
             c_args[i].reserved = 0
             c_args[i].sampler = sampler_ptr or None
-        push_buf = ctypes.create_string_buffer(push, len(push)) if push else None
+        if push and type(push) is not bytes:
+            push = bytes(push)
         with self._device._lock:
             rc = _lib().pahoe_dispatch_resources(
                 self._device._ptr,
                 self._ptr,
                 c_args,
                 n,
-                ctypes.addressof(push_buf) if push_buf is not None else None,
+                push if push else None,
                 len(push),
                 int(grid[0]),
                 int(grid[1]),
                 int(grid[2]),
             )
             if rc == 0:
-                self._device._record(
-                    "dispatches",
-                    0,
-                    f"dispatch {self._label} grid={tuple(int(g) for g in grid)} resources={n}",
+                self._device._record_dispatch(
+                    self._label, (int(grid[0]), int(grid[1]), int(grid[2])), n, kind="resources"
                 )
         if rc != 0:
             raise RuntimeError(f"pahoe_dispatch_resources failed: {_err()}")
+
+    def _dispatch_fast(
+        self,
+        raw_bufs: Sequence[object],
+        gx: int,
+        gy: int,
+        gz: int,
+        push_bytes: bytes = b"",
+    ) -> None:
+        """Lean dispatch path for already-validated raw Buffers (used by @pahoe.fuse)."""
+        if not self._ptr:
+            raise RuntimeError("Cannot dispatch a closed Kernel")
+        n = len(raw_bufs)
+        push = push_bytes
+        if push and type(push) is not bytes:
+            push = bytes(push)
+        device = self._device
+        with device._lock:
+            ptrs = self._buf_ptrs
+            if n > len(ptrs):
+                ptrs = (ctypes.c_void_p * n)()
+                self._buf_ptrs = ptrs
+            for i, rb in enumerate(raw_bufs):
+                ptrs[i] = rb._ptr
+            rc = _lib().pahoe_dispatch(
+                device._ptr,
+                self._ptr,
+                ptrs,
+                n,
+                push if push else None,
+                len(push),
+                int(gx),
+                int(gy),
+                int(gz),
+            )
+            if rc == 0:
+                device._record_dispatch(self._label, (int(gx), int(gy), int(gz)), n)
+        if rc != 0:
+            raise RuntimeError(f"pahoe_dispatch failed: {_err()}")
 
     def dispatch(
         self,
@@ -1257,28 +1349,7 @@ class Kernel:
                 raise RuntimeError(f"Buffer argument {idx} is closed")
             if getattr(rb, "_device", None) is not self._device:
                 raise ValueError(f"Buffer argument {idx} belongs to a different Device")
-        n = len(raw_bufs)
-        arr_t = ctypes.c_void_p * n
-        buf_ptrs = arr_t(*(rb._ptr for rb in raw_bufs))
-        push_buf = ctypes.create_string_buffer(push, len(push)) if push else None
-        with self._device._lock:
-            rc = _lib().pahoe_dispatch(
-                self._device._ptr,
-                self._ptr,
-                buf_ptrs,
-                n,
-                ctypes.addressof(push_buf) if push_buf is not None else None,
-                len(push),
-                int(grid[0]),
-                int(grid[1]),
-                int(grid[2]),
-            )
-            if rc == 0:
-                self._device._record(
-                    "dispatches", 0, f"dispatch {self._label} grid={tuple(int(g) for g in grid)} buffers={n}"
-                )
-        if rc != 0:
-            raise RuntimeError(f"pahoe_dispatch failed: {_err()}")
+        self._dispatch_fast(raw_bufs, grid[0], grid[1], grid[2], push)
 
     def close(self) -> None:
         if self._ptr and self._device._ptr:
@@ -1342,6 +1413,22 @@ class Device:
             self._stats["download_bytes"] += int(nbytes)
         if detail and _trace_enabled():
             print(f"[pahoe-trace] {detail}", file=sys.stderr)
+
+    def _record_dispatch(
+        self,
+        label: str,
+        grid: Tuple[int, int, int],
+        nresources: int,
+        *,
+        kind: str = "buffers",
+    ) -> None:
+        """Increment dispatch counter and format trace output only when tracing is enabled."""
+        self._stats["dispatches"] += 1
+        if _trace_enabled():
+            print(
+                f"[pahoe-trace] dispatch {label} grid={grid} {kind}={nresources}",
+                file=sys.stderr,
+            )
 
     def _record_staged(self, op: str = "") -> None:
         with self._lock:
@@ -1839,7 +1926,7 @@ class Device:
     ) -> Buffer:
         dt = np.dtype(dtype)
         shp = (int(shape),) if isinstance(shape, int) else tuple(int(d) for d in shape)
-        nbytes = (int(np.prod(shp)) if shp else 1) * dt.itemsize
+        nbytes = (math.prod(shp) if shp else 1) * dt.itemsize
         with self._lock:
             if shareable:
                 ht_code = _normalize_handle_type_code(handle_type)

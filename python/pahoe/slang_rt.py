@@ -112,6 +112,21 @@ class PushField:
         return _find_attr(self.attributes, name)
 
 
+_PUSH_FMT_MAP = {
+    "float32": "f",
+    "float64": "d",
+    "int32": "i",
+    "uint32": "I",
+    "int64": "q",
+    "uint64": "Q",
+    "int16": "h",
+    "uint16": "H",
+    "int8": "b",
+    "uint8": "B",
+    "bool": "I",
+}
+
+
 @dataclass(frozen=True)
 class Reflection:
     entry: str
@@ -133,25 +148,12 @@ class Reflection:
         if self.push_bytes == 0:
             return b""
         buf = bytearray(self.push_bytes)
-        fmt_map = {
-            "float32": "f",
-            "float64": "d",
-            "int32": "i",
-            "uint32": "I",
-            "int64": "q",
-            "uint64": "Q",
-            "int16": "h",
-            "uint16": "H",
-            "int8": "b",
-            "uint8": "B",
-            "bool": "I",
-        }
         for fld in self.push_fields:
             if fld.name not in values:
                 if strict:
                     raise KeyError(f"Missing required push-constant argument {fld.name!r} ({fld.dtype})")
                 continue
-            fc = fmt_map.get(fld.dtype)
+            fc = _PUSH_FMT_MAP.get(fld.dtype)
             if not fc:
                 raise TypeError(
                     f"Push-constant field {fld.name!r} has layout dtype {fld.dtype!r} that reflection "

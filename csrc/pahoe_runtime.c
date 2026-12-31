@@ -28,7 +28,7 @@
 
 #define PAHOE_MAX_BATCH_DISPATCHES 256u
 #define PAHOE_POOL_BUCKETS 32u
-#define PAHOE_POOL_MAX_PER_BUCKET 16u
+#define PAHOE_POOL_MAX_PER_BUCKET 64u
 #define PAHOE_POOL_MAX_TOTAL_BYTES (256ULL * 1024ULL * 1024ULL)
 #define PAHOE_WC_READBACK_THRESHOLD 16384u
 
@@ -141,6 +141,12 @@ struct PahoeContext {
     uint32_t pool_counts[PAHOE_POOL_BUCKETS];
     uint64_t pool_total_bytes;
     uint64_t pending_free_bytes;
+
+    /* Buffers destroyed during an open batch (no older in-flight submits). They are
+     * reusable by a subsequent dispatch in the same batch once the compute-to-compute
+     * barrier is recorded; on flush they move to the submit slot and wait for its fence. */
+    PahoeBuffer *intra_free;
+    uint64_t intra_free_bytes;
 
     /* Memory accounting (capacity-based, in bytes) for Device.memory_info(). */
     uint64_t live_alloc_bytes;
@@ -256,7 +262,35 @@ static void drain_slot_pending_free(PahoeContext *ctx, PahoeSubmitSlot *slot) {
     }
 }
 
+static void move_intra_free_to_slot(PahoeContext *ctx, PahoeSubmitSlot *slot) {
+    PahoeBuffer *cur = ctx->intra_free;
+    ctx->intra_free = NULL;
+    ctx->intra_free_bytes = 0u;
+    while (cur) {
+        PahoeBuffer *next = cur->next;
+        cur->next = slot->pending_free;
+        slot->pending_free = cur;
+        slot->pending_free_bytes += cur->capacity;
+        cur = next;
+    }
+}
+
+static void drain_intra_free_to_pool(PahoeContext *ctx) {
+    PahoeBuffer *cur = ctx->intra_free;
+    ctx->intra_free = NULL;
+    ctx->intra_free_bytes = 0u;
+    while (cur) {
+        PahoeBuffer *next = cur->next;
+        cur->next = NULL;
+        uint64_t cap = cur->capacity;
+        ctx->pending_free_bytes = (ctx->pending_free_bytes >= cap) ? (ctx->pending_free_bytes - cap) : 0u;
+        buf_recycle(ctx, cur);
+        cur = next;
+    }
+}
+
 static void drain_all_pending_free(PahoeContext *ctx) {
+    drain_intra_free_to_pool(ctx);
     for (uint32_t i = 0; i < PAHOE_MAX_INFLIGHT; ++i) {
         drain_slot_pending_free(ctx, &ctx->slots[i]);
     }
@@ -892,6 +926,7 @@ int32_t pahoe_flush(PahoeContext *ctx) {
 
     if (ctx->batch_count > 0u) {
         PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
+        move_intra_free_to_slot(ctx, slot);
         VkResult rc = vkEndCommandBuffer(slot->cmd_buf);
         if (rc != VK_SUCCESS) {
             ctx->batch_count = 0u;
@@ -1082,6 +1117,31 @@ PahoeBuffer *pahoe_buf_create(PahoeContext *ctx, uint64_t size_bytes) {
         return buf;
     }
 
+    /* Active-batch reuse: a buffer freed after its last recorded dispatch can be
+     * recycled by a later dispatch in the same command buffer because pahoe_dispatch
+     * inserts a compute-to-compute execution/memory barrier between dispatches. */
+    if (ctx->batch_count > 0u && ctx->intra_free) {
+        PahoeBuffer **pp = &ctx->intra_free;
+        while (*pp) {
+            PahoeBuffer *cand = *pp;
+            if (cand->bucket == bucket &&
+                (bucket < PAHOE_POOL_BUCKETS || cand->capacity == alloc_size)) {
+                *pp = cand->next;
+                cand->next = NULL;
+                ctx->intra_free_bytes -= cand->capacity;
+                ctx->pending_free_bytes =
+                    (ctx->pending_free_bytes >= cand->capacity)
+                        ? (ctx->pending_free_bytes - cand->capacity)
+                        : 0u;
+                cand->size = size_bytes;
+                ctx->live_alloc_bytes += cand->capacity;
+                ctx->live_buffers += 1u;
+                return cand;
+            }
+            pp = &cand->next;
+        }
+    }
+
     PahoeBuffer *buf = (PahoeBuffer *)calloc(1, sizeof(PahoeBuffer));
     if (!buf) {
         set_error("out of host memory");
@@ -1186,7 +1246,12 @@ void pahoe_buf_destroy(PahoeContext *ctx, PahoeBuffer *buf) {
     uint64_t cap = buf->capacity;
     ctx->live_alloc_bytes = (ctx->live_alloc_bytes >= cap) ? (ctx->live_alloc_bytes - cap) : 0u;
     if (ctx->live_buffers > 0u) ctx->live_buffers -= 1u;
-    if (ctx->batch_count > 0u) {
+    if (ctx->batch_count > 0u && ctx->inflight_count == 0u && !buf->is_external) {
+        buf->next = ctx->intra_free;
+        ctx->intra_free = buf;
+        ctx->intra_free_bytes += cap;
+        ctx->pending_free_bytes += cap;
+    } else if (ctx->batch_count > 0u) {
         PahoeSubmitSlot *slot = &ctx->slots[ctx->cur_slot];
         buf->next = slot->pending_free;
         slot->pending_free = buf;
@@ -2579,6 +2644,7 @@ int32_t pahoe_flush_sync(
         if (wrc != 0) return wrc;
     }
     if (had_batch) {
+        move_intra_free_to_slot(ctx, slot);
         VkResult rc = vkEndCommandBuffer(slot->cmd_buf);
         if (rc != VK_SUCCESS) {
             ctx->batch_count = 0u;
