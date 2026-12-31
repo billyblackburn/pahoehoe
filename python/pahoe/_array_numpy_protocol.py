@@ -314,14 +314,9 @@ def _np_expand_dims(a, axis):
     return expand_dims(a, axis)
 
 
-@_implements(np.transpose)
+@_implements(np.transpose, getattr(np, "permute_dims", None))
 def _np_transpose(a, axes=None):
     return transpose(a, axes=axes)
-
-
-@_implements(getattr(np, "permute_dims", None))
-def _np_permute_dims(x, axes):
-    return permute_dims(x, axes)
 
 
 @_implements(getattr(np, "matrix_transpose", None))

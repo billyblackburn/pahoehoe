@@ -53,6 +53,20 @@ hardware/driver/build dependent — re-run on the same machine and note `git_dir
 commits. The file name comes from `pahoe.gpu_slug(results["device"])`, so running on a new GPU
 adds a new report rather than overwriting another adapter's results.
 
+## Transfer & dispatch overhead (Steam Deck RADV)
+
+Median timings on Steam Deck (`AMD Custom GPU 0405 (RADV VANGOGH)`, Mesa 26.2.0-devel):
+
+| Measurement | Default (`unified_zero_copy`) | `PAHOE_FORCE_STAGING=1` (`discrete_staging`) |
+| --- | ---: | ---: |
+| `single_dispatch_sync` (`16` f32 `add` + `sync()`) | `0.117 ms` | — |
+| `chain10` (`1K` f32): batched vs per-op `sync()` | `0.667 ms` vs `1.244 ms` | — |
+| `H2D` `4 KB` / `1 MB` / `4 MB` | `0.039` / `0.145` (`7.2 GB/s`) / `0.807 ms` (`5.2 GB/s`) | `0.116` / `0.390` (`2.7 GB/s`) / `1.335 ms` (`3.1 GB/s`) |
+| `D2H` `4 KB` / `1 MB` / `4 MB` | `0.044` / `6.095` (`0.17 GB/s`) / `26.148 ms` (`0.16 GB/s`) | `0.111` / `10.188` (`0.10 GB/s`) / `38.012 ms` (`0.11 GB/s`) |
+| `upload + exp + download` (`4 MB`) vs CPU NumPy | `29.078 ms` vs `2.247 ms` | `38.765 ms` vs `2.249 ms` |
+
+*Known bottleneck:* download buffers are not currently allocated with `VK_MEMORY_PROPERTY_HOST_CACHED_BIT` in `csrc/pahoe_runtime.c`, so CPU reads from mapped unified/staging memory hit uncached write-combined bandwidth (`~0.16 GB/s`). Stay GPU-resident between compute stages until `HOST_CACHED` readback staging is added.
+
 ## Verified hardware
 
 This table only lists hardware with runs recorded in this repo or CI (updated 2026-12-29). Priority follows the market we actually need to serve: **NVIDIA** (largest discrete-GPU/AI install base), **AMD RADV** (Steam Deck RDNA 2 + discrete RDNA 4), **Intel Arc / Battlemage (ANV)**, and **CPU Mesa Lavapipe** (universal CI). AMD RDNA 3 and other Vulkan 1.2+ GPUs are valid targets of the portable Vulkan path but are **not yet hardware-verified here**.

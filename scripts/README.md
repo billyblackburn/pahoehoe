@@ -41,6 +41,17 @@ Validates documentation consistency before commits:
 pixi run python scripts/check_docs_sync.py
 ```
 
+### `check_numerical_accuracy.py`
+
+Measures `float32` Vulkan/Slang numerical accuracy against a `float64`-evaluated reference rounded
+to `float32` (`exp`, `exp2`, `log`, `tanh`, `sin`/`cos` on `[-pi, pi]` and `[0, 1e5]`, plus
+`2M`-element `sum` reduction drift) using only stdlib + NumPy + pahoehoe:
+
+```bash
+python scripts/check_numerical_accuracy.py               # Markdown table for device 0
+VK_DRIVER_FILES=/path/to/icd.json python scripts/check_numerical_accuracy.py --json
+```
+
 ### `make_promo.py`
 
 Renders the 30-second README promo assets from a live GPU N-body run and inline Slang renderer:

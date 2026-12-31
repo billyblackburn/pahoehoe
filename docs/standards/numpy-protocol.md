@@ -22,6 +22,62 @@
   - Defers cleanly to `np.ndarray` subclasses and foreign `__array_function__` types (`t is np.ndarray`, not `issubclass(t, np.ndarray)`).
 - **Residency & manifest:** composed NEP-13 + NEP-18 GPU hot-path pipelines run with zero host transfers between initial upload and final download (verified via `Device.stats()` and `PAHOE_TRACE=1`). `tests/conformance/numpy_protocol/test_numpy_manifest.py` machine-checks every ufunc and callable in `np.__all__`, `np.linalg.__all__`, and `np.fft.__all__` into disjoint `supported`, `out_of_scope`, `host_only`, and `explicit_not_implemented` buckets.
 
+## Array model: copies, views & aliasing
+
+Unlike NumPy's strided `ndarray` views, `pahoe.Array` currently uses **value-copy semantics** for slicing and transposition (contiguous `reshape` shares the underlying Vulkan buffer when layout-compatible). Real strided views via buffer offset/strides would be a larger runtime refactor and are not implemented today.
+
+| Expression | NumPy | `pahoehoe` (`pahoe.Array`) |
+| --- | --- | --- |
+| `a[1:]` / `a[:, 1:]` / `a[::-1]` / `a.T` | view sharing memory | **new buffer (copy)** |
+| `np.reshape(a, ...)` / `reshape(..., copy=False)` | view when possible | **shares buffer** when contiguous (`buffer is a.buffer`) |
+| `b = a.T; b[0, 0] = 77` | mutates `a` | mutates only `b`; `a` unchanged |
+| `s = a[0]; s[0] = 99` | mutates `a` | mutates only `s`; `a` unchanged |
+| `a[1:] = a[:-1]` | overlap-handled | matches NumPy |
+| `a[::-1] += 1` | mutates `a` | mutates `a` via copy + `__setitem__` write-back |
+
+Pinned by `test_array_model_copy_view_aliasing_contract` in [`tests/conformance/numpy_protocol/test_numpy_protocols.py`](../../tests/conformance/numpy_protocol/test_numpy_protocols.py).
+
+## Numerical contract & tolerances
+
+**"NumPy contract" means API/dtype semantics plus documented tolerances — not bitwise identity across Vulkan drivers.** SPIR-V / GLSL extended math builtins (`exp`, `exp2`, `log`, `tanh`, `sin`, `cos`) are implemented per-driver and only guarantee loose Vulkan spec bounds; outside `[-π, π]` range reduction varies sharply by driver, and parallel GPU reductions differ in summation order from NumPy's pairwise CPU summation.
+
+Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numerical_accuracy.py) (`n=65,536` samples per unary op, `float64`-evaluated reference rounded to `float32`):
+
+### AMD Custom GPU 0405 (RADV VANGOGH) — Mesa 26.2.0-devel (Vulkan 1.4.350)
+
+| Op | Domain | Max ULP | Median ULP | Max rel err | Max abs err (vs f64) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `exp` | `[-20, 20]` | 15 | 2.0 | 9.64e-07 | 4.55e+02 |
+| `exp2` | `[-100, 100]` | 1 | 0.0 | 7.96e-08 | 5.11e+22 |
+| `log` | `[1e-30, 1e30]` | 2 | 1.0 | 1.60e-07 | 9.19e-06 |
+| `tanh` | `[-20, 20]` | 1184 | 0.0 | 1.13e-04 | 1.72e-07 |
+| `sin` | `[-pi, pi]` | n/a (near zeros) | — | — | 2.66e-07 |
+| `cos` | `[-pi, pi]` | n/a (near zeros) | — | — | 2.39e-07 |
+| `sin` | `[0, 1e5]` | n/a (near zeros) | — | — | **7.00e-03** |
+| `cos` | `[0, 1e5]` | n/a (near zeros) | — | — | **6.97e-03** |
+
+- **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `7.62e-04`, NumPy abs err vs `f64` = `2.13e-04` (`3.6×` NumPy err).
+
+### CPU — Mesa Lavapipe (Mesa 26.3.1, LLVM 23.1.6, Vulkan 1.4.363)
+
+| Op | Domain | Max ULP | Median ULP | Max rel err | Max abs err (vs f64) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `exp` | `[-20, 20]` | 17 | 2.0 | 1.12e-06 | 4.54e+02 |
+| `exp2` | `[-100, 100]` | 3 | 1.0 | 2.57e-07 | 1.97e+23 |
+| `log` | `[1e-30, 1e30]` | 251 | 0.0 | 1.85e-05 | 6.57e-06 |
+| `tanh` | `[-20, 20]` | 268 | 0.0 | 1.71e-05 | 1.41e-07 |
+| `sin` | `[-pi, pi]` | n/a (near zeros) | — | — | 6.73e-08 |
+| `cos` | `[-pi, pi]` | n/a (near zeros) | — | — | 7.42e-08 |
+| `sin` | `[0, 1e5]` | n/a (near zeros) | — | — | 7.44e-08 |
+| `cos` | `[0, 1e5]` | n/a (near zeros) | — | — | 7.37e-08 |
+
+- **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `8.84e-04`, NumPy abs err vs `f64` = `2.13e-04` (`4.2×` NumPy err).
+
+*Driver coverage note:* Intel ANV and NVIDIA rows are not yet recorded from `check_numerical_accuracy.py` (run it via `VK_DRIVER_FILES=...` on those hosts to append verified measurements).
+
+- **Already hardened in custom Slang:** Cody–Waite / range-reduced `complex64` trig, mantissa/exponent-normalized complex inverse trig & logs, `atan2`-based scalar `asin`/`acos`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`.
+- **Known gaps:** real `float32` `sin`/`cos` still delegate to Vulkan builtins (drifting to `~7e-3` on `[0, 1e5]` on RADV), and `float32` reductions use parallel GPU tree summation rather than pairwise/Kahan accumulation. High-precision range-reduced `float32` trig is a candidate follow-up when users need wide-domain accuracy.
+
 ## Known limitations / host-staged fallbacks
 
 - **Integer widths beyond `int32` & integer ufuncs:** `int8`, `int16`, `int64`, `uint8`, `uint16`, `uint32`, and `uint64` are stored natively in Vulkan buffers, but ops whose shaders assume 32-bit `int32` slots (plus `bitwise_count`, `frexp`, `ldexp`, `gcd`, and `lcm`) currently stage through host NumPy.
@@ -39,6 +95,9 @@ pytest -v tests/conformance/numpy_protocol/
 
 # Broader NumPy op parity suites
 pytest -v tests/test_array.py tests/test_ops.py tests/test_sort_scan.py tests/test_fft.py
+
+# Float32 ULP / wide-range trig / reduction drift table for the current Vulkan driver
+python scripts/check_numerical_accuracy.py
 ```
 
 `tests/conformance/numpy_protocol/test_numpy_protocols.py` verifies the non-subclass guarantee, NumPy 2.0 `__array__(copy=False)`, NEP-13 GPU dispatch (`__call__`, `reduce`, `accumulate`, `outer`, `out=`, `where=`, multi-output), foreign/`ndarray`-subclass deferral across ufuncs and operators, NEP-18 dispatch (including full `np.linalg.*` and `out=`), and zero-transfer residency via `Device.stats()`.

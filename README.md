@@ -34,6 +34,8 @@ X   = np.fft.rfft2(x)                 # complex64 GPU FFT
 np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
 
+> **Dtype, precision & view contract:** `pahoe.asarray(np_ndarray)` preserves the exact NumPy dtype (`float64`/`complex128` raise on GPUs without `shaderFloat64` — never silently downcast). Python lists/scalars follow Array API defaults (`float32`, `complex64`, `int32`, `bool`); pass `dtype=pahoe.float64` to opt into 64-bit. Slicing/transposition allocate **value copies** (only contiguous `reshape` shares the buffer), and math uses Vulkan builtins with **documented tolerances, not bitwise identity** — see [`docs/standards/numpy-protocol.md`](docs/standards/numpy-protocol.md).
+
 Each call compiles to a pure Slang compute shader — e.g. `np.exp(x)` (`pahoe.show(k_exp)`):
 
 ```slang
@@ -125,7 +127,7 @@ Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/
 
 *Same-host baseline:* each speedup compares the GPU against CPU NumPy on that same host (different host CPUs/BLAS explain why similar GPU times show different × ratios — compare `ms` across GPUs).
 
-*Breakeven caveat:* each flushed dispatch+sync adds ~0.05–0.3 ms overhead — tiny arrays (< ~10k elements) or single-op upload→compute→download roundtrips are faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
+*Breakeven & transfer caveat:* On Steam Deck RADV (`unified_zero_copy`), a single flushed `add`+sync takes `0.12 ms`, 10 batched `1K` ops take `0.67 ms` (`1.24 ms` if synced per op), `H2D` `4 MB` takes `0.81 ms` (`5.2 GB/s`), and **`D2H` `4 MB` takes `26.1 ms` (`0.16 GB/s` — uncached write-combined readback; known `HOST_CACHED` opportunity)**, making a `4 MB` `upload+exp+download` roundtrip `29.1 ms` vs CPU `2.25 ms`. Stay GPU-resident across chains; single roundtrips and tiny arrays (< ~10k elements) are faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
 
 *Scope & fusion:* `pahoehoe` is not trying to beat cuBLAS/rocBLAS on datacenter GPUs. Consecutive `np.*` calls batch into one Vulkan command buffer between syncs, but do not auto-fuse — fuse hot chains with `pahoe.elementwise()` or a `.slang` kernel.
 

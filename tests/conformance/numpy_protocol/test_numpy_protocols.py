@@ -483,3 +483,60 @@ def test_nep13_nep18_zero_host_transfer_residency(dev):
     exp_comb = np.add.reduce(exp_s) + np.tensordot(np.linalg.matmul(exp_o, exp_o), exp_o, axes=2)
     np.testing.assert_allclose(sum_dst.to_numpy(), np.sum(exp_s), rtol=1e-3)
     np.testing.assert_allclose(combined.to_numpy(), exp_comb, rtol=1e-3)
+
+
+def test_transpose_and_permute_dims_call_level(dev):
+    """Regression: np.transpose and np.permute_dims share one function object in NumPy 2.x."""
+    a_np = np.arange(6, dtype=np.float32).reshape(2, 3)
+    a = pahoe.asarray(a_np, device=dev)
+
+    np.testing.assert_array_equal(np.transpose(a).to_numpy(), np.transpose(a_np))
+    np.testing.assert_array_equal(np.transpose(a, (1, 0)).to_numpy(), np.transpose(a_np, (1, 0)))
+    np.testing.assert_array_equal(np.transpose(a, axes=(1, 0)).to_numpy(), np.transpose(a_np, axes=(1, 0)))
+    np.testing.assert_array_equal(a.T.to_numpy(), a_np.T)
+    if hasattr(np, "matrix_transpose"):
+        np.testing.assert_array_equal(np.matrix_transpose(a).to_numpy(), np.matrix_transpose(a_np))
+    if hasattr(np, "permute_dims"):
+        np.testing.assert_array_equal(np.permute_dims(a, (1, 0)).to_numpy(), np.permute_dims(a_np, (1, 0)))
+        if np.permute_dims is np.transpose:
+            np.testing.assert_array_equal(np.permute_dims(a).to_numpy(), np.permute_dims(a_np))
+
+
+def test_array_model_copy_view_aliasing_contract(dev):
+    """Pin documented value-copy semantics vs buffer-sharing reshape and write-back ops."""
+    base_np = np.arange(12, dtype=np.float32).reshape(3, 4)
+    a = pahoe.asarray(base_np, device=dev)
+
+    # Slices and transpose allocate new buffers (value-copy semantics, not NumPy views).
+    assert a[1:].buffer is not a.buffer
+    assert a[:, 1:].buffer is not a.buffer
+    assert a[::-1].buffer is not a.buffer
+    assert a.T.buffer is not a.buffer
+
+    b = a.T
+    b[0, 0] = 77.0
+    np.testing.assert_array_equal(a.to_numpy(), base_np)
+
+    s = a[0]
+    s[0] = 99.0
+    np.testing.assert_array_equal(a.to_numpy(), base_np)
+
+    # Contiguous reshape shares the underlying buffer when layout is compatible.
+    r1 = np.reshape(a, (12,))
+    assert r1.buffer is a.buffer
+    r2 = np.reshape(a, (12,), copy=False)
+    assert r2.buffer is a.buffer
+
+    # Overlapping slice assignment matches NumPy.
+    ov_np = np.arange(6, dtype=np.float32)
+    ov = pahoe.asarray(ov_np, device=dev)
+    ov[1:] = ov[:-1]
+    ov_np[1:] = ov_np[:-1]
+    np.testing.assert_array_equal(ov.to_numpy(), ov_np)
+
+    # Augmented slice assignment writes back into the parent array.
+    inc_np = np.arange(6, dtype=np.float32)
+    inc = pahoe.asarray(inc_np, device=dev)
+    inc[::-1] += 1.0
+    inc_np[::-1] += 1.0
+    np.testing.assert_array_equal(inc.to_numpy(), inc_np)
