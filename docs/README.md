@@ -4,7 +4,7 @@
 
 ## Documentation index
 
-- **Standards & programming model:** [`standards/README.md`](standards/README.md) (4 conformance surfaces, 3-layer architecture diagram, roadmap) · [`standards/pahoe-programming-model.md`](standards/pahoe-programming-model.md) (normative dispatch, ownership, ABI, and conformance contract)
+- **Standards & programming model:** [`standards/README.md`](standards/README.md) (4 conformance surfaces, 3-layer architecture diagram, roadmap) · [`standards/pahoe-programming-model.md`](standards/pahoe-programming-model.md) (normative dispatch, ownership, ABI, and conformance contract) · [`standards/numpy-differences.md`](standards/numpy-differences.md) (intentional differences from `np.ndarray`)
 - **2D images, video & display (`pahoe.Image`, M0–M3):** [`design/pahoe-image.md`](design/pahoe-image.md) · [`../examples/integrations/media/m3_video_display.md`](../examples/integrations/media/m3_video_display.md) (FFmpeg, GStreamer, Wayland, EGL)
 - **Integrations & zero-copy interop:** [`../examples/integrations/README.md`](../examples/integrations/README.md) (by surface) · [`../examples/integrations/dlpack/all_in_one_interop_showcase.py`](../examples/integrations/dlpack/all_in_one_interop_showcase.py) · [`../examples/integrations/ecosystem_guide.md`](../examples/integrations/ecosystem_guide.md) (plug-in patterns)
 - **Plain-Python interactive apps:** [`showcase.md`](showcase.md) · [`../apps/README.md`](../apps/README.md) (6 surface apps + `showcase/`, headless `--out` or live `--serve`, no notebook runtime)

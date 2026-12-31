@@ -1165,3 +1165,99 @@ def test_astype_reshape_copy_tobytes_choose_parity(dev):
     dst = pahoe.zeros((4,), dtype=pahoe.float32, device=dev)
     assert idx.choose([x, y], out=dst) is dst
     np.testing.assert_array_equal(dst.to_numpy(), idx_np.choose([x_np, y_np]))
+
+
+def test_numpy_differences_contract(dev):
+    """Pin documented intentional differences and GPU exception rules."""
+    # 1. Non-ndarray & NumPy 2.0 __array__(copy=False)
+    a = pahoe.asarray([1.0, 2.0, 3.0], device=dev)
+    assert not isinstance(a, np.ndarray)
+    with pytest.raises(ValueError):
+        np.array(a, copy=False)
+
+    # 2. Array API literal defaults vs exact ndarray preservation & mixed promotion
+    assert pahoe.asarray([1.0], device=dev).dtype == np.float32
+    assert pahoe.asarray([1], device=dev).dtype == np.int32
+    if dev.info().has_float64:
+        assert pahoe.asarray(np.array([1.0], dtype=np.float64), device=dev).dtype == np.float64
+    i32 = pahoe.asarray(np.array([1], dtype=np.int32), device=dev)
+    f32 = pahoe.asarray(np.array([1.0], dtype=np.float32), device=dev)
+    assert (i32 + f32).dtype == np.float32
+
+    # 3. 0-d pahoe.Array returns instead of host NumPy scalars
+    v = pahoe.asarray(np.array([10.0, 20.0], dtype=np.float32), device=dev)
+    v0 = v[0]
+    s = np.sum(v)
+    assert isinstance(v0, pahoe.Array) and v0.shape == ()
+    assert isinstance(s, pahoe.Array) and s.shape == ()
+    assert isinstance(v0.item(), float) and v0.item() == 10.0
+
+    # 4. Array API 2025.12 floor_divide(+-inf, finite) -> +-inf
+    xf = pahoe.asarray(np.array([np.inf, -np.inf], dtype=np.float32), device=dev)
+    yf = pahoe.asarray(np.array([2.0, 2.0], dtype=np.float32), device=dev)
+    fd = (xf // yf).to_numpy()
+    assert np.isposinf(fd[0]) and np.isneginf(fd[1])
+
+    # 5. np.errstate(all="raise") is ignored on GPU; yields IEEE inf/nan
+    zf = pahoe.asarray(np.array([1.0, -1.0], dtype=np.float32), device=dev)
+    zeros_f = pahoe.asarray(np.array([0.0, 0.0], dtype=np.float32), device=dev)
+    with np.errstate(all="raise"):
+        div_res = (zf / zeros_f).to_numpy()
+        sqrt_res = np.sqrt(zf).to_numpy()
+    assert np.isposinf(div_res[0]) and np.isneginf(div_res[1])
+    assert sqrt_res[0] == 1.0 and np.isnan(sqrt_res[1])
+
+    # 6. Integer // 0, % 0, INT_MIN // -1, INT_MIN % -1 match NumPy values
+    xi_np = np.array([5, -5, 0, -2147483648], dtype=np.int32)
+    yi_np = np.array([0, 0, 0, -1], dtype=np.int32)
+    xi = pahoe.asarray(xi_np, device=dev)
+    yi = pahoe.asarray(yi_np, device=dev)
+    np.testing.assert_array_equal((xi // yi).to_numpy(), np.array([0, 0, 0, -2147483648], dtype=np.int32))
+    np.testing.assert_array_equal((xi % yi).to_numpy(), np.array([0, 0, 0, 0], dtype=np.int32))
+
+    # 7. Float -> int cast: finite values match exactly; NaN/+-inf succeed cleanly
+    fin_np = np.array([-3.9, -0.0, 0.0, 4.7, 100.0], dtype=np.float32)
+    fin = pahoe.asarray(fin_np, device=dev)
+    np.testing.assert_array_equal(fin.astype(pahoe.int32).to_numpy(), fin_np.astype(np.int32))
+    sp = pahoe.asarray(np.array([np.nan, np.inf, -np.inf], dtype=np.float32), device=dev)
+    assert sp.astype(pahoe.int32).to_numpy().shape == (3,)
+    assert sp.astype(pahoe.uint32).to_numpy().shape == (3,)
+
+    # 8. Out-of-bounds GPU-array fancy indexing raises IndexError cleanly
+    b = pahoe.asarray(np.arange(5, dtype=np.float32), device=dev)
+    for bad in ([10], [-6]):
+        bad_idx = pahoe.asarray(np.array(bad, dtype=np.int32), device=dev)
+        with pytest.raises(IndexError):
+            _ = b[bad_idx]
+        with pytest.raises(IndexError):
+            b[bad_idx] = 99.0
+    b2 = pahoe.asarray(np.arange(6, dtype=np.float32).reshape(2, 3), device=dev)
+    with pytest.raises(IndexError):
+        _ = b2[
+            pahoe.asarray(np.array([5], dtype=np.int32), device=dev),
+            pahoe.asarray(np.array([0], dtype=np.int32), device=dev),
+        ]
+
+    # 9. Singular linalg.inv/solve and non-PD linalg.cholesky raise LinAlgError
+    sing = pahoe.asarray(np.array([[1.0, 2.0], [2.0, 4.0]], dtype=np.float32), device=dev)
+    rhs = pahoe.asarray(np.array([1.0, 2.0], dtype=np.float32), device=dev)
+    not_pd = pahoe.asarray(np.array([[1.0, 2.0], [2.0, 1.0]], dtype=np.float32), device=dev)
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.inv(sing)
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.solve(sing, rhs)
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.cholesky(not_pd)
+
+    # 10. Duplicate-index accumulation: np.add.at is deterministic; buffered += writes once
+    acc = pahoe.zeros(4, dtype=pahoe.float32, device=dev)
+    big_idx = pahoe.asarray(np.zeros(256, dtype=np.int32), device=dev)
+    np.add.at(acc, big_idx, 1.0)
+    assert acc[0].item() == 256.0
+    dup = pahoe.zeros(4, dtype=pahoe.float32, device=dev)
+    dup[pahoe.asarray(np.array([0, 0], dtype=np.int32), device=dev)] += 1.0
+    assert dup[0].item() == 1.0
+
+    # 11. Out-of-scope np.isnat raises TypeError by default
+    with pytest.raises(TypeError):
+        np.isnat(a)

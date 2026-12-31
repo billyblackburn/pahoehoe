@@ -2,6 +2,8 @@
 
 **Status:** implemented and conformance-tested on `pahoe.Array` as a compatibility layer over the same Vulkan + Slang kernel runtime (`__array__`, `__array_ufunc__`, `__array_function__`), kept separate from the strict Array API 2025.12 namespace.
 
+> **Looking for what behaves differently?** See [`numpy-differences.md`](numpy-differences.md) for the concise, user-facing guide to intentional differences between `pahoe.Array` and `np.ndarray`.
+
 ## Entry points & contract
 
 - **Non-`ndarray` subclass & NumPy 2.0 `__array__`:** `isinstance(x, np.ndarray)` is `False`. Explicit host conversion uses `.to_numpy()` or `np.asarray(x)`. `__array__(dtype=..., copy=...)` honors NumPy 2.0 semantics (`copy=False` raises `ValueError` loudly because device buffers cannot be aliased as host NumPy memory).

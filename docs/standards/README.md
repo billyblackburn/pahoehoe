@@ -43,6 +43,7 @@ Conformance tests live under `tests/conformance/`; see [`tests/conformance/READM
   capsule lifetime tests.
 - **NumPy NEP-13/18** — `pahoe.Array` ufunc/function tables,
   [`docs/standards/numpy-protocol.md`](numpy-protocol.md),
+  [`docs/standards/numpy-differences.md`](numpy-differences.md),
   [`tests/conformance/numpy_protocol/`](../../tests/conformance/numpy_protocol/). `105/105` numeric
   top-level ufuncs (`100` native Vulkan + `5` explicitly host-staged), `242` registered NEP-18
   handlers (`196/218` top-level `np`, `0` explicit `NotImplemented`, plus

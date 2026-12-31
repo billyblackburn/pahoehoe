@@ -16,7 +16,7 @@ conformance tests live here:
   `DeviceStats.staged_ops`, opt-in `pahoe.cpu_fallback()`, and zero-transfer residency via `Device.stats()`.
   Daily-driver regressions: `test_reduction_where_initial_dtype_parity`,
   `test_python_protocol_contains_eq_divmod_format_pickle`, `test_sliding_window_view_and_array_flags`,
-  and `test_astype_reshape_copy_tobytes_choose_parity`.
+  `test_astype_reshape_copy_tobytes_choose_parity`, and `test_numpy_differences_contract`.
 - [`test_numpy_manifest.py`](test_numpy_manifest.py) — machine-checked `np.__all__` / `np.linalg` /
   `np.fft` manifest covering `105/105` numeric top-level ufuncs (`100` native Vulkan + `5`
   explicitly host-staged), `242` registered NEP-18 handlers (`196/218` top-level `np`, `0` explicit
@@ -32,5 +32,7 @@ in [`tests/test_array.py`](../../test_array.py), [`tests/test_ops.py`](../../tes
 [`tests/test_sort_scan.py`](../../test_sort_scan.py), and
 [`tests/test_fft.py`](../../test_fft.py).
 
-See [`docs/standards/numpy-protocol.md`](../../../docs/standards/numpy-protocol.md) for the full
+See [`docs/standards/numpy-differences.md`](../../../docs/standards/numpy-differences.md) for the
+concise list of intentional differences from `np.ndarray`, and
+[`docs/standards/numpy-protocol.md`](../../../docs/standards/numpy-protocol.md) for the full
 contract and host-staged fallbacks.
