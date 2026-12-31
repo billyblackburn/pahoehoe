@@ -99,15 +99,10 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 **pahoehoe is the GPU compute and external-memory bridge for the Linux Python stack.** Python is the control plane, Slang/Vulkan is the compute plane, NumPy is the contract — not a framework. It doesn’t replace your libraries; it lets them use the GPU driver your Linux system already ships.
 
 - **Linux + Vulkan, RADV primary.** Mesa ships **RADV** (AMD consumer Radeons and APUs, primary target) and **ANV** (Intel Arc) out of the box; the same wheel runs on NVIDIA and CPU Lavapipe. Slang is bundled — no vendor SDK or shader toolchain install.
+- **Consumer AMD is the gap.** AMD's [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) (hipDF 4.0, hipMM, hipRAFT, hipVS, dask-hip) supports **AMD Instinct datacenter GPUs only** (`gfx950` MI355X, `gfx942` MI300X/MI325X, `gfx90a` MI210/MI250); consumer Radeons and Ryzen AI APUs are not part of it. ROCm itself supports only select Radeon/Ryzen AI parts, and those Data Science packages are absent there. Stock Mesa RADV works across consumer Radeons and APUs out of the box, so pahoehoe targets NumPy/Array-API compute and custom Slang kernels there — not a drop-in replacement for those libraries, and no ROCm install or vendor SDK.
 - **Python orchestrator, `numpy` as the only dependency.** Hot loops compile to Slang/SPIR-V; Python glues existing libraries. `numpy` is the array contract (NEP-13/18, Array API) and sole core dep; everything else is opt-in/lazy or protocol-based.
 - **Standards are the ports.** Array API 2025.12 + NumPy NEP-13/18 target `pahoe.Array`; DLPack shares tensors (zero-copy `kDLVulkan` across Vulkan contexts; CPU-staged for frameworks without `kDLVulkan`); Arrow C Data & Stream meet columnar engines at the host capsule boundary; Linux DMA-BUF/DRM sync (`pahoe.Image`) shares GPU memory zero-copy with FFmpeg, GStreamer, OBS, Wayland, and EGL. Conformance tests keep the claim falsifiable.
 - **Explicit ownership, honest fallbacks.** One `pahoe.Device` per array; host-staged fallback ops count in `device.stats().staged_ops`; unimplemented `np.*` functions return `NotImplemented` per NEP-18 by default, with opt-in `with pahoe.cpu_fallback():` for host staging (preserving foreign deferral).
-
-### Where it fits in the AMD stack
-
-AMD's [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) — hipDF 4.0, hipMM, hipRAFT, hipVS, and dask-hip — packages and supports **AMD Instinct datacenter GPUs only** (`gfx950` MI355X, `gfx942` MI300X/MI325X, `gfx90a` MI210/MI250); consumer Radeons and Ryzen AI APUs are not part of that stack. (ROCm itself supports some Radeon/Ryzen hardware; those Data Science components do not.)
-
-`pahoehoe` is **not** a drop-in replacement for hipDF's DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip. It fills the adjacent gap for NumPy/Array-API code and custom Slang kernels on consumer Radeon GPUs/APUs with stock Mesa — no ROCm install, no vendor SDK. (Intel Arc is also supported through stock Mesa ANV; Intel's own oneAPI stack covers Intel GPUs.)
 
 ### How it differs
 
