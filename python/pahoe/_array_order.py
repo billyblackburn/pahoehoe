@@ -356,8 +356,8 @@ def _sort_axis_core(
     x: Array, axis: Optional[int], *, carry_indices: builtins.bool, want_values: builtins.bool = True
 ) -> Tuple[Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
-    if _is_host_int_dtype(x.dtype):
-        x.device._record_staged("rankdata")
+    if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype):
+        x.device._record_staged("sort" if want_values else "argsort")
         arr = x.to_numpy()
         if axis is None:
             flat = arr.reshape((-1,))
@@ -419,10 +419,15 @@ def _sort_axis_core(
 def sort(x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = False, stable: builtins.bool = True) -> Array:
     """GPU sort along ``axis`` (flattened for ``axis=None``); stable on ties."""
     x = _as_gpu(x)
-    if _is_host_int_dtype(x.dtype):
+    if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype):
         x.device._record_staged("sort")
         arr = x.to_numpy()
         kind = "stable" if stable else "quicksort"
+        if _is_complex_dtype(x.dtype):
+            res = np.sort(arr, axis=axis, kind=kind)
+            if descending:
+                res = np.flip(res, axis=0 if axis is None else _normalize_axis(axis, x.ndim))
+            return _array_from_numpy(res, x.dtype, x.device)
         key = np.invert(arr) if descending else arr
         res = np.sort(key, axis=axis, kind=kind)
         if descending:
@@ -443,10 +448,11 @@ def argsort(
     if descending and stable:
         # Reversing an ascending order flips equal-element groups; instead sort
         # by an order-reversing key so equal elements preserve original order.
-        if _is_host_int_dtype(x.dtype):
+        if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype):
             x.device._record_staged("argsort")
             arr = x.to_numpy()
-            idx_np = np.argsort(np.invert(arr), axis=axis, kind="stable")
+            key = -arr if _is_complex_dtype(x.dtype) else np.invert(arr)
+            idx_np = np.argsort(key, axis=axis, kind="stable")
             return _array_from_numpy(idx_np, int32, x.device)
         if x.dtype in (float32, float64):
             key = negative(x)
@@ -463,10 +469,15 @@ def argsort(
         key = -arr if np.issubdtype(arr.dtype, np.floating) else np.invert(arr)
         idx_np = np.argsort(key, axis=axis, kind="stable")
         return _array_from_numpy(idx_np, int32, x.device)
-    if _is_host_int_dtype(x.dtype):
+    if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype):
         x.device._record_staged("argsort")
         arr = x.to_numpy()
         kind = "stable" if stable else "quicksort"
+        if _is_complex_dtype(x.dtype):
+            idx_np = np.argsort(arr, axis=axis, kind=kind)
+            if descending:
+                idx_np = np.flip(idx_np, axis=0 if axis is None else _normalize_axis(axis, x.ndim))
+            return _array_from_numpy(idx_np, int32, x.device)
         key = np.invert(arr) if descending else arr
         idx_np = np.argsort(key, axis=axis, kind=kind)
         return _array_from_numpy(idx_np, int32, x.device)
@@ -1303,6 +1314,7 @@ def _quantile_impl(
     nan_aware: builtins.bool = False,
     scale_q: float = 1.0,
     empty_raises: builtins.bool = False,
+    median_mode: builtins.bool = False,
 ) -> Array:
     x = _as_gpu(a)
     dev = x.device
@@ -1353,7 +1365,7 @@ def _quantile_impl(
         counts_buf = counts_arr.buffer
         use_counts = 1
 
-    method_code = _QUANTILE_METHODS[method]
+    method_code = 5 if median_mode else _QUANTILE_METHODS[method]
     sorted_rows = sorted_rows.contiguous()
 
     if is_f64:
@@ -1458,7 +1470,7 @@ def percentile(
 def median(a: Any, axis: Any = None, out: Any = None, overwrite_input: builtins.bool = False, keepdims: builtins.bool = False) -> Array:
     if out is not None:
         raise NotImplementedError("median out= is not supported")
-    return _quantile_impl(a, 0.5, axis=axis, method="linear", keepdims=keepdims)
+    return _quantile_impl(a, 0.5, axis=axis, method="linear", keepdims=keepdims, median_mode=True)
 
 
 def nanquantile(
@@ -1496,7 +1508,7 @@ def nanpercentile(
 def nanmedian(a: Any, axis: Any = None, out: Any = None, overwrite_input: builtins.bool = False, keepdims: builtins.bool = False) -> Array:
     if out is not None:
         raise NotImplementedError("nanmedian out= is not supported")
-    return _quantile_impl(a, 0.5, axis=axis, method="linear", keepdims=keepdims, nan_aware=True)
+    return _quantile_impl(a, 0.5, axis=axis, method="linear", keepdims=keepdims, nan_aware=True, median_mode=True)
 
 
 def bincount(x: Any, weights: Any = None, minlength: int = 0) -> Array:

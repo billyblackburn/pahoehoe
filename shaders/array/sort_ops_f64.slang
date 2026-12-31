@@ -46,6 +46,10 @@ void quantile_rows_f64(uint3 tid : SV_DispatchThreadID) {
         Out[pc.out_offset + row] = bit_cast<double>(uint64_t(0x7FF8000000000000ULL));
         return;
     }
+    if (pc.nan_aware == 0u && _q64_is_nan_bits(bit_cast<uint64_t>(In0[base + n - 1u]))) {
+        Out[pc.out_offset + row] = bit_cast<double>(uint64_t(0x7FF8000000000000ULL));
+        return;
+    }
     double vp = pc.q * double(n - 1u);
     uint lo = uint(floor(vp));
     if (lo >= n) lo = n - 1u;
@@ -62,6 +66,9 @@ void quantile_rows_f64(uint3 tid : SV_DispatchThreadID) {
         val = x1;
     } else if (pc.method == 3u) {
         val = 0.5lf * (x0 + x1);
+    } else if (pc.method == 5u) {
+        // NumPy median(): a[n/2] when odd (frac==0), 0.5*(x0+x1) when even.
+        val = (frac == 0.0lf) ? x0 : (0.5lf * (x0 + x1));
     } else {
         // NumPy's nearest method rounds half-way cases to the nearest even index.
         double base_idx = floor(vp);

@@ -13,6 +13,7 @@ This page documents every **intentional** difference between `pahoe.Array` and `
 | **Type & host transfer** | `np.ndarray` in host RAM | Non-subclass pinned to a `pahoe.Device` | `np.asarray(x)` / `x.to_numpy()` copy to host; `np.array(x, copy=False)` raises `ValueError` |
 | **Python literal defaults** | `float64`, `int64`, `complex128` | `float32`, `int32`, `complex64` | `pahoe.asarray(np_arr)` preserves exact dtype; pass `dtype=` for literals |
 | **Binary promotion** | `int32 + float32` → `float64` | `int32 + float32` → `float32` | Array API 2025.12 rule; NEP-18 `mean`/`var`/`cov`/etc. promote to `float64` when supported |
+| **Index & count dtypes** | `int64` (64-bit Linux) | `int32` | Array API 2025.12 default index dtype (`argsort`, `argmax`, `nonzero`, `searchsorted`, `bincount`, `histogram`) |
 | **0-d outputs** | Host NumPy scalar (`np.float32`, etc.) | GPU-resident 0-d `pahoe.Array` | Call `.item()` for a Python scalar |
 | **`floor_divide(±inf, finite)`** | `NaN` | `±inf` | Array API 2025.12 rule |
 | **`np.errstate`** | Raises / warns on FPU errors | Ignored on GPU | Ops yield IEEE `±inf` / `NaN` without traps or warnings |
@@ -35,6 +36,7 @@ This page documents every **intentional** difference between `pahoe.Array` and `
 - **Exact ndarray preservation:** `pahoe.asarray(np_ndarray)` and `np.generic` scalars preserve the exact NumPy dtype (`bool`, `int8..64`, `uint8..64`, `float32/64`, `complex64/128`) and never silently downcast.
 - **Python literal defaults:** Lists, tuples, and Python scalars follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool`) rather than NumPy's `float64`/`int64`. Pass `dtype=pahoe.float64` or `dtype=pahoe.int64` to opt in.
 - **Mixed integer/float promotion:** `(int32/int64, float32)` binary ops and `result_type` stay `float32` (Array API 2025.12 rule; NumPy promotes `int32 + float32` to `float64`). Float-promoting NEP-18 and ufunc ops (`np.mean`, `var`, `std`, `cov`, `corrcoef`, `average`, `sinc`, `spacing`, etc.) match NumPy `float64` promotion on `shaderFloat64`-capable GPUs.
+- **Index & count return dtypes:** `argsort`, `argmax`, `argmin`, `nonzero`, `searchsorted`, `bincount`, and `histogram` counts return `int32` (Array API 2025.12 default index dtype) rather than 64-bit Linux NumPy's `int64`.
 - **`float16` is unsupported:** 8/16-bit integer float-promoting ops promote to `float32` instead of `float16`.
 - **`float64` / `complex128` hardware gate:** On GPUs without `shaderFloat64`, `float64` and `complex128` raise `RuntimeError` mentioning `shaderFloat64` unless wrapped in `with pahoe.cpu_fallback():`.
 

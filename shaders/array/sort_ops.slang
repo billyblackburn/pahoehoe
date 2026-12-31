@@ -239,6 +239,10 @@ void quantile_rows(uint3 tid : SV_DispatchThreadID) {
         return;
     }
     uint base = row * pc.row_len;
+    if (pc.use_counts == 0u && isnan(asfloat(In0[base + n - 1u]))) {
+        Out[row] = asuint(asfloat(0x7FC00000u));
+        return;
+    }
     float vp = pc.q * float(n - 1u);
     uint lo = uint(floor(vp));
     if (lo >= n) lo = n - 1u;
@@ -255,6 +259,9 @@ void quantile_rows(uint3 tid : SV_DispatchThreadID) {
         val = x1;
     } else if (pc.method == 3u) {
         val = 0.5f * (x0 + x1);
+    } else if (pc.method == 5u) {
+        // NumPy median(): a[n/2] when odd (frac==0), 0.5*(x0+x1) when even.
+        val = (frac == 0.0f) ? x0 : (0.5f * (x0 + x1));
     } else {
         // NumPy's nearest method rounds half-way cases to the nearest even index.
         float base_idx = floor(vp);

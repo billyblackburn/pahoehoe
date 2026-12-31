@@ -806,6 +806,15 @@ def _binary(a, b, op_name: str) -> Array:
             common = float64 if common == float64 else float32
             out_sem = common
         elif common == bool_ and op_name in _INT_PROMOTE_BOOL_OPS:
+            if op_name == "subtract":
+                raise TypeError(
+                    "numpy boolean subtract, the '-' operator, is not supported, "
+                    "use the bitwise_xor, the '^' operator, or the logical_xor function instead."
+                )
+            if op_name == "add":
+                return _binary(a, b, "logical_or")
+            if op_name == "multiply":
+                return _binary(a, b, "logical_and")
             common = int32
             out_sem = common
         else:

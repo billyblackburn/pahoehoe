@@ -26,6 +26,9 @@ conformance tests live here:
 - [`test_numerical_parity.py`](test_numerical_parity.py) — differential parity tests vs CPU NumPy
   and `float64` reference for hardened `float32` trig/exp/hyperbolic/log/atan/asin/acos/wide-range trig,
   subnormals and signed zeros, `float64`/`complex64` specials, and IEEE `divide`/`atan2` edge cases.
+- [`test_numpy_invariants.py`](test_numpy_invariants.py) — cross-cutting invariant sweep across all
+  `105` numeric ufuncs, all `13` dtypes, negative-stride transposed views, 0-d and size-0 empty
+  arrays, `NaN`/`±inf` propagation, `out=` self-aliasing, `linalg`/`fft`, and read-only views.
 
 Run directly with `pytest -v tests/conformance/numpy_protocol/`. Broader parity coverage remains
 in [`tests/test_array.py`](../../test_array.py), [`tests/test_ops.py`](../../test_ops.py),

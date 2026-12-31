@@ -295,7 +295,16 @@ struct Gelu : IUnaryOp {
         return 0.5f * x * (1.0f + Tanh::apply(c, i, p0, p1));
     }
 }
-struct Clip : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return clamp(x, p0, p1); } }
+struct Clip : IUnaryOp {
+    // Explicit NaN propagation: SPIR-V FClamp / clamp(NaN, lo, hi) drops NaN.
+    static float apply(float x, uint i, float p0, float p1) {
+        if (isnan(x)) return x;
+        if (isnan(p0)) return p0;
+        if (isnan(p1)) return p1;
+        float y = x < p0 ? p0 : x;
+        return y > p1 ? p1 : y;
+    }
+}
 struct Fill : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return p0; } }
 struct Arange : IUnaryOp  { static float apply(float x, uint i, float p0, float p1) { return p0 + float(i) * p1; } }
 struct Floor : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return floor(x); } }
