@@ -6,7 +6,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**GPU NumPy and custom Slang kernels on Linux AMD & Intel GPUs using stock Mesa — no ROCm install.**
+**GPU NumPy and custom Slang kernels on Linux using stock Mesa.**
 
 Built for AMD APUs and consumer Radeons (RADV), and Intel Arc (ANV) — plus NVIDIA and CPU Lavapipe — with `numpy` as the contract and only dependency, bundled Slang/Vulkan compute, and provable conformance across Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
