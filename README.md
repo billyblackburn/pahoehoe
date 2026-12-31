@@ -123,6 +123,8 @@ Median GPU-resident timings (speedup vs CPU NumPy) from checked-in [`benchmarks/
 | `matmul_2048` (`2048²` f32) | 24.5 ms (**2.8×**) | 2.46 ms (**18×**) | 2.24 ms (**13×**) | 0.53 ms (**33×**) |
 | `fused_attention_4h_256x64` | 1.08 ms (**8.6×**) | 0.26 ms (**16×**) | 1.06 ms (**3.3×**) | 0.12 ms (**12×**) |
 
+*Same-host baseline:* each speedup compares the GPU against CPU NumPy on that same host (different host CPUs/BLAS explain why similar GPU times show different × ratios — compare `ms` across GPUs).
+
 *Breakeven caveat:* each flushed dispatch+sync adds ~0.05–0.3 ms overhead — tiny arrays (< ~10k elements) or single-op upload→compute→download roundtrips are faster in CPU NumPy. Full reports & methodology: [`benchmarks/README.md`](benchmarks/README.md).
 
 ## Core primitives, four open standards
