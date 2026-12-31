@@ -30,6 +30,7 @@ from .cache import (
     shader_source,
     slangc_version,
 )
+from .fuse import FuseError, fuse
 from .kernels import build_slang_source, elementwise, slang_kernel
 from .runtime import Buffer, Device, DeviceInfo, DeviceStats, Kernel, compile_kernel, sync_all_devices
 from .slang_rt import (
@@ -177,6 +178,8 @@ __all__ = [
     "DeviceInfo",
     "DeviceStats",
     "Kernel",
+    "FuseError",
+    "fuse",
     "build_slang_source",
     "elementwise",
     "slang_kernel",
