@@ -186,7 +186,7 @@ def test_binary_edge_cases_and_reductions_parity(dev):
     big = rng.standard_normal(262144).astype(np.float32)
     gbig = pahoe.asarray(big, device=dev)
     ref_sum = float(np.sum(big.astype(np.float64)))
-    assert abs(float(np.sum(gbig).to_numpy()) - ref_sum) < 1e-2
+    assert abs(float(np.sum(gbig).to_numpy()) - ref_sum) < 2e-4
     np.testing.assert_allclose(np.mean(gbig).to_numpy(), np.mean(big), rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(np.var(gbig).to_numpy(), np.var(big), rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(np.std(gbig).to_numpy(), np.std(big), rtol=1e-4, atol=1e-5)

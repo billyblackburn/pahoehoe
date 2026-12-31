@@ -104,9 +104,75 @@ void run_reduce<Op : IReduceOp>(uint3 gid, uint3 lid) {
     }
 }
 
+// Neumaier-compensated per-thread summation keeps float32 sum/mean error near NumPy's
+// pairwise CPU result even on large inputs; finite-only compensation preserves inf/NaN semantics.
+void sum_add(inout float s, inout float c, float x) {
+    if (!isfinite(x) || !isfinite(s)) {
+        s = s + x;
+        c = 0.0f;
+        return;
+    }
+    float t = s + x;
+    if (abs(s) >= abs(x)) c += (s - t) + x;
+    else c += (x - t) + s;
+    s = t;
+}
+
+void run_reduce_sum(uint3 gid, uint3 lid) {
+    uint out_idx = gid.x;
+    uint total_out = pc.outer * pc.inner;
+    if (out_idx >= total_out) return;
+
+    uint o = out_idx / pc.inner;
+    uint i = out_idx % pc.inner;
+    uint base = o * pc.reduce_len * pc.inner + i;
+
+    float s = 0.0f;
+    float c = 0.0f;
+    if (pc.inner == 1u && (base & 3u) == 0u) {
+        uint vec_n = pc.reduce_len >> 2u;
+        uint base_bytes = base * 4u;
+        for (uint v = lid.x; v < vec_n; v += WG) {
+            float4 x4 = asfloat(X.Load4(base_bytes + v * 16u));
+            sum_add(s, c, x4.x);
+            sum_add(s, c, x4.y);
+            sum_add(s, c, x4.z);
+            sum_add(s, c, x4.w);
+        }
+        uint tail_start = vec_n << 2u;
+        for (uint r = tail_start + lid.x; r < pc.reduce_len; r += WG) {
+            sum_add(s, c, asfloat(X.Load((base + r) * 4u)));
+        }
+    } else {
+        for (uint r = lid.x; r < pc.reduce_len; r += WG) {
+            sum_add(s, c, asfloat(X.Load((base + r * pc.inner) * 4u)));
+        }
+    }
+
+    uint lane = WaveGetLaneIndex();
+    uint wave_size = WaveGetLaneCount();
+    uint wave_id = lid.x / wave_size;
+    uint num_waves = (WG + wave_size - 1u) / wave_size;
+
+    float wval = WaveActiveSum(s + c);
+    if (lane == 0u) smem[wave_id] = wval;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (wave_id == 0u) {
+        float v = 0.0f;
+        for (uint w = lane; w < num_waves; w += wave_size) {
+            v += smem[w];
+        }
+        float total = WaveActiveSum(v);
+        if (lane == 0u) {
+            Y[out_idx] = (pc.divide_by_len != 0u) ? (total / float(pc.reduce_len)) : total;
+        }
+    }
+}
+
 [shader("compute")] [numthreads(256, 1, 1)]
 void reduce_sum(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
-    run_reduce<ReduceSum>(gid, lid);
+    run_reduce_sum(gid, lid);
 }
 
 [shader("compute")] [numthreads(256, 1, 1)]

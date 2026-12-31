@@ -86,7 +86,7 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 | `acosh` | `[1, 1e4]` | 2 | 0.0 | 1.51e-07 | 1.18e-06 |
 | `atanh` | `[-0.999, 0.999]` | **4** *(was 16,649)* | 0.0 | 4.34e-07 | 4.20e-07 |
 
-- **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `7.62e-04`, NumPy abs err vs `f64` = `2.13e-04` (`3.6×` NumPy err).
+- **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `3.14e-05`, NumPy abs err vs `f64` = `2.13e-04` (`0.1×` NumPy err; Neumaier-compensated per-thread summation).
 
 ### CPU — Mesa Lavapipe (Mesa 26.3.1, LLVM 23.1.6, Vulkan 1.4.363)
 
@@ -118,12 +118,12 @@ Measured with [`scripts/check_numerical_accuracy.py`](../../scripts/check_numeri
 | `acosh` | `[1, 1e4]` | 2 | — |
 | `atanh` | `[-0.999, 0.999]` | 3 | — |
 
-- **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `8.84e-04`, NumPy abs err vs `f64` = `2.13e-04` (`4.2×` NumPy err).
+- **`sum (2M f32)` (`N(0, 1)`):** GPU abs err vs `f64` = `9.07e-05`, NumPy abs err vs `f64` = `2.13e-04` (`0.4×` NumPy err; Neumaier-compensated per-thread summation).
 
 *Driver coverage note:* Intel ANV and NVIDIA rows are not yet recorded from `check_numerical_accuracy.py` (run it via `VK_DRIVER_FILES=...` on those hosts to append verified measurements).
 
-- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64`, 256-bit Payne–Hanek for `|x| > 64`), custom `log`/`log2`/`log10`/`log1p` (integer subnormal normalization + atanh polynomial), `atan`/`atan2`/`asin`/`acos` (range-reduced degree-19 polynomial), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`. Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
-- **Known gaps:** `float32` reductions use parallel GPU tree summation rather than pairwise/Kahan accumulation (2M-element sum error ~3.6–4.2× NumPy), `log1p` reaches 6 ULP on the wide `[-0.999, 1e4]` range, and `asinh` remains at 5 ULP.
+- **Already hardened in custom Slang:** real `float32` `sin`/`cos`/`tan` (exact 4-part Cody–Waite for `|x| <= 64`, 256-bit Payne–Hanek for `|x| > 64`), custom `log`/`log2`/`log10`/`log1p` (integer subnormal normalization + atanh polynomial), `atan`/`atan2`/`asin`/`acos` (range-reduced degree-19 polynomial), FTZ-safe pure-integer IEEE subnormal `exp`/`expm1`/`sqrt`, `tanh`/`sinh`/`cosh`/`asinh`/`atanh`, `complex64` trig/inverse-trig/logs, IEEE `divide` and signed-zero/`inf` `atan2`, `sign(±0.0) == +0.0`, and IEEE `floor_divide`/`remainder`, and Neumaier-compensated float32 `sum`/`mean` accumulation (2M-element sum error now 0.1–0.4× NumPy on RADV/Lavapipe). Verified by [`tests/conformance/numpy_protocol/test_numerical_parity.py`](../../tests/conformance/numpy_protocol/test_numerical_parity.py).
+- **Known gaps:** `log1p` reaches 6 ULP on the wide `[-0.999, 1e4]` range and `asinh` remains at 5 ULP; `prod` still uses plain parallel tree multiplication (no compensated accumulation).
 
 ## Known limitations / host-staged fallbacks
 
