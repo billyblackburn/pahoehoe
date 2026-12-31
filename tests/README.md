@@ -90,14 +90,15 @@ PYTHON=.pixi/envs/default/bin/python scripts/run_array_api_tests.sh array_api_te
 ```
 
 If the tests are already cloned under `/tmp/pahoe-array-api-tests`, you can run the same suite
-directly without network access:
+directly without network access (from the repository root):
 
 ```bash
-cd /tmp/pahoe-array-api-tests
-PYTHONPATH="/tmp/pahoe-array-api-deps:/tmp/pahoe-array-api-tests" \
-ARRAY_API_TESTS_MODULE=pahoe.array_api ARRAY_API_TESTS_VERSION=2025.12 \
-/home/deck/Documents/antigravity/pahoehoe/.pixi/envs/default/bin/python -m pytest \
-  array_api_tests --max-examples=2 --disable-deadline -q
+REPO="$PWD"
+(cd /tmp/pahoe-array-api-tests && \
+  PYTHONPATH="/tmp/pahoe-array-api-deps:/tmp/pahoe-array-api-tests" \
+  ARRAY_API_TESTS_MODULE=pahoe.array_api ARRAY_API_TESTS_VERSION=2025.12 \
+  "$REPO/.pixi/envs/default/bin/python" -m pytest \
+    array_api_tests --max-examples=2 --disable-deadline -q)
 ```
 
 Related checks:

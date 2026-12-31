@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.10"]
+requires = ["scikit-build-core>=0.11"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -7,14 +7,14 @@ name = "pahoehoe"
 version = "0.6.0"
 description = "Vulkan + Slang GPU runtime for Python where numpy is the contract and the only dependency — Array API 2025.12, DLPack, Arrow C Data & NumPy NEP-13/18 on one core."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/*", "csrc/third_party/vkinterop/LICENSE"]
 requires-python = ">=3.10"
 keywords = ["vulkan", "slang", "gpu", "compute", "spirv", "autodiff", "array-api"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: C",
     "Programming Language :: C++",

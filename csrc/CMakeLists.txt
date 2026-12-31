@@ -150,6 +150,19 @@ elseif(PAHOE_BUILD_C_SDK)
         @ONLY
     )
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/pahoe.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES.md"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/pahoe
+    )
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSES/"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/pahoe
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkinterop/LICENSE"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/pahoe
+        RENAME vkinterop-LICENSE
+    )
 endif()
 
 if(NOT SKBUILD AND PAHOE_BUILD_C_EXAMPLES AND TARGET pahoe_slang)

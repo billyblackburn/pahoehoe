@@ -21,6 +21,7 @@ MD_FILES = (
     ROOT / "AGENTS.md",
     ROOT / "CONTRIBUTING.md",
     ROOT / "CHANGELOG.md",
+    ROOT / "THIRD_PARTY_NOTICES.md",
     *sorted((ROOT / "docs").rglob("*.md")),
     *sorted((ROOT / "examples").rglob("*.md")),
     *sorted((ROOT / "tests/conformance").rglob("*.md")),
