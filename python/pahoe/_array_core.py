@@ -1837,6 +1837,32 @@ class Array:
             raise ValueError("The truth value of an array with more than one element is ambiguous")
         return bool(self.to_numpy().reshape(()))
 
+    def __contains__(self, item: Any) -> builtins.bool:
+        if self.size == 0 or item is None:
+            return False
+        if isinstance(item, (str, bytes, bytearray, dict, set, frozenset)):
+            return False
+        try:
+            return bool(any(equal(self, item)))
+        except (TypeError, ValueError, NotImplementedError):
+            return False
+
+    def __format__(self, format_spec: str) -> str:
+        if not format_spec:
+            return str(self)
+        if self.ndim == 0:
+            return format(self.to_numpy().reshape(()), format_spec)
+        raise TypeError("unsupported format string passed to Array.__format__")
+
+    def __copy__(self) -> "Array":
+        return self.copy()
+
+    def __deepcopy__(self, memo: Any) -> "Array":
+        return self.copy()
+
+    def __reduce_ex__(self, protocol: Any):
+        return (_unpickle_array, (self.to_numpy(), self._writeable))
+
     def __float__(self) -> float:
         if self.size != 1:
             raise TypeError("only length-1 arrays can be converted to Python scalars")
@@ -1945,6 +1971,10 @@ class Array:
     def __rfloordiv__(self, other) -> "Array": return self._bin_op(other, floor_divide, np.floor_divide, reverse=True)
     def __mod__(self, other) -> "Array": return self._bin_op(other, remainder, np.remainder)
     def __rmod__(self, other) -> "Array": return self._bin_op(other, remainder, np.remainder, reverse=True)
+    def __divmod__(self, other):
+        return NotImplemented if _is_foreign_ufunc_operand(other) else np.divmod(self, other)
+    def __rdivmod__(self, other):
+        return NotImplemented if _is_foreign_ufunc_operand(other) else np.divmod(other, self)
     def __pow__(self, other) -> "Array": return self._bin_op(other, pow, np.power)
     def __rpow__(self, other) -> "Array": return self._bin_op(other, pow, np.power, reverse=True)
     def __matmul__(self, other) -> "Array": return self._bin_op(other, matmul, np.matmul)
@@ -1961,10 +1991,24 @@ class Array:
     def __rshift__(self, other) -> "Array": return self._bin_op(other, bitwise_right_shift, np.right_shift)
     def __rrshift__(self, other) -> "Array": return self._bin_op(other, bitwise_right_shift, np.right_shift, reverse=True)
 
-    def __eq__(self, other) -> "Array":  # type: ignore[override]
-        return self._bin_op(other, equal, np.equal)
-    def __ne__(self, other) -> "Array":  # type: ignore[override]
-        return self._bin_op(other, not_equal, np.not_equal)
+    def _eq_ne(self, other, fn, np_ufunc, *, is_ne: builtins.bool):
+        if _is_foreign_ufunc_operand(other):
+            return NotImplemented
+        if other is None or isinstance(other, (str, bytes, bytearray, dict, set, frozenset)):
+            return is_ne
+        if (
+            not isinstance(other, (Array, np.ndarray, np.generic, builtins.bool, builtins.int, builtins.float, builtins.complex, list, tuple))
+            and not hasattr(other, "__array__")
+            and not hasattr(other, "__dlpack__")
+        ):
+            return is_ne
+        return self._bin_op(other, fn, np_ufunc)
+
+    def __eq__(self, other):  # type: ignore[override]
+        return self._eq_ne(other, equal, np.equal, is_ne=False)
+
+    def __ne__(self, other):  # type: ignore[override]
+        return self._eq_ne(other, not_equal, np.not_equal, is_ne=True)
     def __lt__(self, other) -> "Array": return self._bin_op(other, less, np.less)
     def __le__(self, other) -> "Array": return self._bin_op(other, less_equal, np.less_equal)
     def __gt__(self, other) -> "Array": return self._bin_op(other, greater, np.greater)
@@ -2482,6 +2526,17 @@ class _FlatIter:
 # ---------------------------------------------------------------------------
 # Creation & copy functions
 # ---------------------------------------------------------------------------
+
+def _unpickle_array(np_arr: np.ndarray, writeable: builtins.bool) -> Array:
+    dev = default_device()
+    dt = _normalize_dtype(np_arr.dtype)
+    if _is_64bit_dtype(dt) and not dev.info().has_float64 and _is_cpu_fallback_enabled():
+        arr = _array_from_numpy_staged(np_arr, dt, dev)
+    else:
+        arr = asarray(np_arr, dtype=dt, device=dev)
+    arr._writeable = builtins.bool(writeable)
+    return arr
+
 
 def asarray(
     obj,

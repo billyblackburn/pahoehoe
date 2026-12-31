@@ -980,3 +980,67 @@ def test_reduction_where_initial_dtype_parity(dev):
     out_v = pahoe.zeros((2,), dtype=pahoe.float32, device=dev)
     assert np.var(x, axis=1, mean=mu, out=out_v) is out_v
     np.testing.assert_allclose(out_v.to_numpy(), np.var(x_np, axis=1, mean=np.mean(x_np, axis=1, keepdims=True)), rtol=1e-5)
+
+
+def test_python_protocol_contains_eq_divmod_format_pickle(dev):
+    import copy as py_copy
+    import pickle
+
+    a_np = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+
+    # __contains__
+    assert (3.0 in a) is True
+    assert (99.0 in a) is False
+    assert (None in a) is False
+    assert ("x" in a) is False
+    assert (1.0 in pahoe.zeros((0,), dtype=pahoe.float32, device=dev)) is False
+
+    # == None / != None / incomparable objects, while preserving foreign deferral
+    assert (a == None) is False  # noqa: E711
+    assert (a != None) is True  # noqa: E711
+    assert (a == "x") is False
+    assert (a != "x") is True
+    assert (a == object()) is False
+    assert (a != object()) is True
+    foreign = _ForeignUfuncObj()
+    assert a.__eq__(foreign) is NotImplemented
+    assert a.__ne__(foreign) is NotImplemented
+
+    # __divmod__ / __rdivmod__ + foreign deferral
+    q, r = divmod(a, 2.0)
+    qr, rr = divmod(a_np, 2.0)
+    np.testing.assert_allclose(q.to_numpy(), qr)
+    np.testing.assert_allclose(r.to_numpy(), rr)
+    q2, r2 = divmod(10.0, a)
+    q2r, r2r = divmod(10.0, a_np)
+    np.testing.assert_allclose(q2.to_numpy(), q2r)
+    np.testing.assert_allclose(r2.to_numpy(), r2r)
+    assert a.__divmod__(foreign) is NotImplemented
+    assert a.__rdivmod__(foreign) is NotImplemented
+
+    # __format__ (0-d and empty spec)
+    assert f"{a[0, 0]:.2f}" == f"{a_np[0, 0]:.2f}"
+    assert f"{a}" == str(a)
+    with pytest.raises(TypeError):
+        _ = f"{a:.2f}"
+
+    # copy.copy / copy.deepcopy stay GPU-resident (zero host transfers)
+    dev.reset_stats()
+    c1 = py_copy.copy(a)
+    c2 = py_copy.deepcopy(a)
+    st = dev.stats()
+    assert st.uploads == 0 and st.downloads == 0
+    assert c1._storage_buffer is not a._storage_buffer and c2._storage_buffer is not a._storage_buffer
+    np.testing.assert_array_equal(c1.to_numpy(), a_np)
+    np.testing.assert_array_equal(c2.to_numpy(), a_np)
+
+    # pickle roundtrip preserves dtype, values, and writeable flag under use_device
+    with pahoe.use_device(dev):
+        rt = pickle.loads(pickle.dumps(a))
+        assert isinstance(rt, pahoe.Array) and rt.dtype == a.dtype and rt.writeable is True
+        np.testing.assert_array_equal(rt.to_numpy(), a_np)
+        ro = pahoe.broadcast_to(a[0], (2, 3))
+        rt_ro = pickle.loads(pickle.dumps(ro))
+        assert isinstance(rt_ro, pahoe.Array) and rt_ro.writeable is False
+        np.testing.assert_array_equal(rt_ro.to_numpy(), np.broadcast_to(a_np[0], (2, 3)))
