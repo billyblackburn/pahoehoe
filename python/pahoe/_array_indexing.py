@@ -957,15 +957,26 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
         x._storage_buffer.upload(uploaded)
         return
-    if isinstance(key, tuple) and _contains_advanced_index(key):
-        _validate_advanced_index(key)
-        arr_np = x.to_numpy().copy()
-        val_np = value.to_numpy() if isinstance(value, Array) else value
-        arr_np[_to_numpy_index_key(key)] = val_np
+    def _stage_advanced_setitem(target: Array, idx_key: Any, val: Any) -> None:
+        if isinstance(val, Array) and val.device is not dev:
+            raise ValueError("assigned array must reside on the same Device as the target array")
+        if isinstance(idx_key, Array) and idx_key.device is not dev:
+            raise ValueError("index array must reside on the same Device as the target array")
+        _validate_advanced_index(idx_key)
+        dev._record_staged("__setitem__")
+        key_np = _to_numpy_index_key(idx_key)
+        if isinstance(key_np, list) and len(key_np) == 0:
+            key_np = np.empty((0,), dtype=np.intp)
+        arr_np = target.to_numpy().copy()
+        val_np = val.to_numpy() if isinstance(val, Array) else val
+        arr_np[key_np] = val_np
         if arr_np.size == 0:
             return
-        uploaded = np.ascontiguousarray(arr_np, dtype=x.dtype).reshape(_pad_buffer_shape(x.shape))
-        x._storage_buffer.upload(uploaded)
+        uploaded = np.ascontiguousarray(arr_np, dtype=target.dtype).reshape(_pad_buffer_shape(target.shape))
+        target._storage_buffer.upload(uploaded)
+
+    if isinstance(key, tuple) and _contains_advanced_index(key):
+        _stage_advanced_setitem(x, key, value)
         return
     # Boolean mask write (in-place)
     is_bool_key = False
@@ -985,7 +996,10 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
     if is_bool_key:
         assert mask is not None
         if mask.device is not dev:
-            raise ValueError("boolean mask must be on the same Device as the target array")
+            raise ValueError("boolean mask must reside on the same Device as the target array")
+        if mask.ndim < x.ndim and mask.shape == x.shape[: mask.ndim]:
+            _stage_advanced_setitem(x, mask, value)
+            return
         if mask.shape != x.shape:
             raise IndexError(f"boolean index did not match indexed array; shape {mask.shape} vs {x.shape}")
         mask = mask.contiguous()
@@ -1037,6 +1051,11 @@ def _setitem_array(x: Array, key: Any, value: Any) -> None:
         put(x, key, value, mode="raise")
         return
 
+    # General N-D / empty-list fancy index write
+    if isinstance(key, (Array, np.ndarray, list)):
+        _stage_advanced_setitem(x, key, value)
+        return
+
     raise TypeError(f"Unsupported __setitem__ key type: {type(key).__name__}")
 
 
@@ -1070,10 +1089,12 @@ def _validate_advanced_index(key: Any) -> None:
             raise TypeError(f"Unsupported index type: {type(key).__name__}")
         return
     if isinstance(key, list):
+        if len(key) == 0:
+            return
         k_np = np.asarray(_to_numpy_index_key(key))
-        if k_np.dtype != np.bool_ and not np.issubdtype(k_np.dtype, np.integer):
-            raise TypeError(f"Unsupported index type: {type(key).__name__}")
-        return
+        if k_np.size == 0 or k_np.dtype == np.bool_ or np.issubdtype(k_np.dtype, np.integer):
+            return
+        raise TypeError(f"Unsupported index type: {type(key).__name__}")
     if isinstance(key, tuple):
         for item in key:
             _validate_advanced_index(item)
@@ -1164,7 +1185,9 @@ def _slice_array(x: Array, key) -> Array:
             return take(x, asarray(key.astype(np.int32), dtype=int32, device=x.device), axis=0)
         raise TypeError(f"Unsupported index type: {type(key).__name__}")
     if isinstance(key, list):
-        k_np = np.asarray(key)
+        if len(key) == 0:
+            return take(x, asarray(np.empty((0,), dtype=np.int32), dtype=int32, device=x.device), axis=0)
+        k_np = np.asarray(_to_numpy_index_key(key))
         if k_np.dtype == np.bool_:
             return _bool_getitem(x, asarray(k_np, dtype=bool_, device=x.device))
         if np.issubdtype(k_np.dtype, np.integer):

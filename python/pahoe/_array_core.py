@@ -3613,7 +3613,22 @@ def diag(v: Array, k: int = 0) -> Array:
     if v.ndim != 1:
         raise ValueError(f"diag requires a 1D or 2D array (got {v.ndim}D)")
     if _is_complex_dtype(v.dtype):
-        raise NotImplementedError(f"diag is not implemented for dtype {v.dtype}")
+        if v.dtype == complex128:
+            _require_float64(v.device, "complex128 diag")
+        re = diag(real(v), k=k)
+        im = diag(imag(v), k=k)
+        if re.size == 0:
+            return Array(_alloc_out(v.device, re.shape, v.dtype), re.shape, dtype=v.dtype)
+        if v.dtype == complex64:
+            out_buf = _alloc_out(v.device, re.shape, complex64)
+            _c64_dispatch(v.device, "c64_from_parts", re.buffer, im.buffer, out_buf, re.size)
+            return Array(out_buf, re.shape, dtype=complex64)
+        from ._array_indexing import stack as _op_stack
+
+        stacked = _op_stack((re, im), axis=-1).contiguous()
+        out_buf = _alloc_out(v.device, re.shape, complex128)
+        _copy_buffer_gpu(v.device, stacked.buffer, out_buf, re.size, complex128)
+        return Array(out_buf, re.shape, dtype=complex128)
     v = v.contiguous()
     diag_len = v.size
     M = diag_len + builtins.abs(int(k))

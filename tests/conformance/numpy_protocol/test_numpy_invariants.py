@@ -590,3 +590,86 @@ def test_zero_d_array_round(dev):
         _ = round(v1)
     with pytest.raises(TypeError):
         _ = round(v1, 1)
+
+
+def test_complex_diag_and_nd_fancy_setitem(dev):
+    """Complex64/128 np.diag/diagflat run on GPU bit-exact; N-D fancy/list/empty __setitem__ matches NumPy."""
+    # 1. Complex diag / diagflat (0 staged ops)
+    for dt in (np.complex64, np.complex128):
+        if dt == np.complex128 and not dev.info().has_float64:
+            continue
+        v_np = np.array([1.0 + 2.0j, np.nan + np.inf * 1j, -3.5 + 0.0j], dtype=dt)
+        e_np = np.empty((0,), dtype=dt)
+        v_ph = pahoe.asarray(v_np, device=dev)
+        e_ph = pahoe.asarray(e_np, device=dev)
+        s0 = dev.stats().staged_ops
+        for k in (0, 1, -1):
+            d_ph = np.diag(v_ph, k=k)
+            d_np = np.diag(v_np, k=k)
+            assert d_ph.dtype == dt
+            np.testing.assert_array_equal(d_ph.to_numpy(), d_np)
+            df_ph = np.diagflat(v_ph, k=k)
+            df_np = np.diagflat(v_np, k=k)
+            assert df_ph.dtype == dt
+            np.testing.assert_array_equal(df_ph.to_numpy(), df_np)
+            # 2D diagonal extraction
+            ext_ph = np.diag(d_ph, k=k)
+            ext_np = np.diag(d_np, k=k)
+            assert ext_ph.dtype == dt
+            np.testing.assert_array_equal(ext_ph.to_numpy(), ext_np)
+        ed_ph = np.diag(e_ph, k=0)
+        assert ed_ph.dtype == dt and ed_ph.shape == (0, 0)
+        assert dev.stats().staged_ops == s0
+
+    # 2. N-D fancy __setitem__ with list, ndarray, pahoe.Array, leading-axis bool mask, empty list
+    base = np.arange(12, dtype=np.float64 if dev.info().has_float64 else np.float32).reshape(3, 4)
+    for key_label, make_key in [
+        ("list", lambda: [0, 2]),
+        ("ndarray", lambda: np.array([0, 2], dtype=np.int64)),
+        ("Array", lambda: pahoe.asarray(np.array([0, 2], dtype=np.int32), device=dev)),
+    ]:
+        an = base.copy()
+        ap = pahoe.asarray(an, device=dev)
+        an[[0, 2]] = an[[2, 0]]
+        ap[make_key()] = ap[[2, 0]]
+        np.testing.assert_array_equal(ap.to_numpy(), an, err_msg=f"row_swap.{key_label}")
+
+    # Sub-slice fancy write: L[[0, 2], :2] = L[[2, 0], :2]
+    ln = base.copy()
+    lp = pahoe.asarray(ln, device=dev)
+    ln[[0, 2], :2] = ln[[2, 0], :2]
+    lp[[0, 2], :2] = lp[[2, 0], :2]
+    np.testing.assert_array_equal(lp.to_numpy(), ln)
+
+    # Strided view target write-back: U.T[[0, 2]] = -9.0
+    tn = base.copy()
+    tp = pahoe.asarray(tn, device=dev)
+    tn.T[[0, 2]] = -9.0
+    tp.T[[0, 2]] = -9.0
+    np.testing.assert_array_equal(tp.to_numpy(), tn)
+
+    # Leading-axis bool mask write
+    bn = base.copy()
+    bp = pahoe.asarray(bn, device=dev)
+    bn[[True, False, True]] = -1.0
+    bp[[True, False, True]] = -1.0
+    np.testing.assert_array_equal(bp.to_numpy(), bn)
+
+    # Empty list get/set on 1D and 2D
+    en = np.arange(4, dtype=np.float32)
+    ep = pahoe.asarray(en, device=dev)
+    assert ep[[]].shape == (0,)
+    ep[[]] = []
+    np.testing.assert_array_equal(ep.to_numpy(), en)
+    assert bp[[]].shape == (0, 4)
+    bp[[]] = np.empty((0, 4), dtype=bp.dtype)
+    np.testing.assert_array_equal(bp.to_numpy(), bn)
+
+    # Error paths: OOB, read-only view, float list
+    with pytest.raises(IndexError):
+        bp[[0, 99]] = 0.0
+    ro = pahoe.broadcast_to(pahoe.zeros((4,), dtype=pahoe.float32, device=dev), (3, 4))
+    with pytest.raises(ValueError, match="read-only"):
+        ro[[0, 1]] = 1.0
+    with pytest.raises(TypeError):
+        bp[[0.5, 1.5]] = 1.0
