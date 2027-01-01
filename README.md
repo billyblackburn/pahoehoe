@@ -18,6 +18,22 @@ Runs on AMD APUs and consumer Radeons (RADV), Intel Arc (ANV), NVIDIA, and CPU L
 
 Upload once with `pahoe.asarray()`. Standard `np.*` calls run on Vulkan and stay on the GPU until `.to_numpy()`.
 
+> ### ⚠️ Read this before porting NumPy code: Python literals default to 32-bit
+>
+> `np.array([1.2345678901234567])` is **`float64`**, but `pahoe.asarray([1.2345678901234567])` is **`float32`** and silently stores `1.2345679` — a real numerical difference, not just a type-label difference. Lists, tuples, Python scalars, and dtype-less constructors (`pahoe.zeros`, `ones`, `empty`, `full`, `arange`, `linspace`, `eye`) follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool`), and Python `float`/`complex` scalars mixed with integer or bool arrays also stay 32-bit. NumPy's defaults are 64-bit.
+>
+> **Preserve precision explicitly:**
+> ```python
+> import numpy as np
+> import pahoe
+>
+> x = pahoe.asarray([1.2345678901234567], dtype=pahoe.float64)  # explicit 64-bit
+> y = pahoe.asarray(np.array([1.2345678901234567]))              # exact NumPy ndarray dtype
+> z = pahoe.asarray([1.2345678901234567], dtype=np.float64)      # NumPy dtype accepted too
+> ```
+>
+> `pahoe.asarray(np_ndarray)` / `np.generic` never silently downcasts (`float64`/`complex128` require a `shaderFloat64` device, or `with pahoe.cpu_fallback():`). Dtype-less constructors (`pahoe.zeros`/`full`/`arange`/`linspace`/`eye`) also default to 32-bit — pass `dtype=` explicitly. Full rules and examples: [`numpy-differences.md`](docs/standards/numpy-differences.md).
+
 ```python
 import numpy as np
 import pahoe
@@ -35,7 +51,7 @@ np.testing.assert_allclose(s.to_numpy(), np.cumsum(x_np, axis=1), atol=2e-3)
 ```
 
 > **Dtypes, views & precision:**
-> - **Dtypes:** `pahoe.asarray(np_ndarray)` keeps the exact dtype (`float64`/`complex128` raise without `shaderFloat64` unless inside `with pahoe.cpu_fallback():`). Python lists and scalars default to `float32`, `complex64`, `int32`, `bool`; pass `dtype=pahoe.float64` to opt in.
+> - **Dtypes:** `pahoe.asarray(np_ndarray)` keeps the exact dtype (`float64`/`complex128` raise without `shaderFloat64` unless inside `with pahoe.cpu_fallback():`). Python lists and scalars default to `float32`, `complex64`, `int32`, `bool` (see the warning above); pass `dtype=pahoe.float64` to opt in.
 > - **Views:** Basic slicing, transposes, flips, `broadcast_to`/`diagonal` (read-only), and compatible `reshape` return O(1) strided views with overlap-safe writes.
 > - **Precision:** Documented tolerances, not bitwise identity — hardened `float32` kernels (`exp` 1 ULP, `tanh` 2–3 ULP, wide-range `sin`/`cos` `~1.2e-7` up to `1e9`). Details: [`numpy-differences.md`](docs/standards/numpy-differences.md) · [`numpy-protocol.md`](docs/standards/numpy-protocol.md).
 

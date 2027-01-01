@@ -3,6 +3,8 @@
 **Status:** implemented and conformance-tested on `pahoe.Array` as a compatibility layer over the same Vulkan + Slang kernel runtime (`__array__`, `__array_ufunc__`, `__array_function__`), kept separate from the strict Array API 2025.12 namespace.
 
 > **Looking for what behaves differently?** See [`numpy-differences.md`](numpy-differences.md) for the concise, user-facing guide to intentional differences between `pahoe.Array` and `np.ndarray`.
+>
+> **Precision warning — Python literals default to 32-bit:** `np.array([1.2345678901234567])` is `float64`, while `pahoe.asarray([1.2345678901234567])` is `float32` and rounds to `1.2345679` per Array API 2025.12 `default_dtypes()` (`float32`/`complex64`/`int32`/`bool`). Pass `dtype=pahoe.float64`/`int64` explicitly, or upload a NumPy array/scalar to preserve its exact dtype. The same default applies to Python `float`/`complex` scalars mixed with integer or bool arrays and to dtype-less constructors. See [`numpy-differences.md`](numpy-differences.md) for the full rule and examples.
 
 ## Entry points & contract
 

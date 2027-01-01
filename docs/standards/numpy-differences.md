@@ -6,6 +6,28 @@ This page documents every **intentional** difference between `pahoe.Array` and `
 >
 > For full NEP-13/18 conformance details, live handler coverage, and measured RADV/Lavapipe ULP tables, see [`numpy-protocol.md`](numpy-protocol.md).
 
+> ### ⚠️ Sharp edge: Python literal defaults are 32-bit
+>
+> This is the difference most likely to produce **wrong numbers without an error** when porting NumPy code.
+>
+> ```python
+> import numpy as np
+> import pahoe
+>
+> v = [1.2345678901234567]
+> np.array(v).dtype                                # float64
+> pahoe.asarray(v).dtype                           # float32 (Array API default)
+> pahoe.asarray(v).to_numpy()                      # array([1.2345679], dtype=float32)
+> pahoe.asarray(v, dtype=pahoe.float64).to_numpy() # array([1.23456789])
+> pahoe.asarray(np.array(v)).dtype                 # float64 (exact ndarray preservation)
+> ```
+>
+> Lists, tuples, Python scalars, and dtype-less constructors (`pahoe.zeros`, `ones`, `empty`, `full`, `arange`, `linspace`, `eye`) follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool`), not NumPy's 64-bit defaults. Python `float`/`complex` scalars mixed with integer or bool arrays also stay 32-bit, and NEP-18 functions that accept Python scalars/lists convert them with the same defaults (e.g. `np.select([cond], [5.0])` yields `float32`).
+>
+> **Workaround:** pass `dtype=pahoe.float64` / `dtype=pahoe.int64` explicitly (including to dtype-less constructors), or pass a NumPy array/scalar to `pahoe.asarray` (`pahoe.asarray(np.array([...]))`, `pahoe.asarray(np.float64(...))`), which preserves the exact dtype. `float64`/`complex128` still require a `shaderFloat64` device or `with pahoe.cpu_fallback():`.
+>
+> The 32-bit literal defaults are intentional: Array API 2025.12 `default_dtypes()` and the conformance suite pin them. They cannot be changed without breaking the Array API contract.
+
 ## Quick summary
 
 | Area | NumPy (`np.ndarray`) | `pahoe.Array` | Notes / workaround |
@@ -36,7 +58,7 @@ This page documents every **intentional** difference between `pahoe.Array` and `
 ## 2. Dtype defaults, promotion & `float16` / `float64`
 
 - **Exact ndarray preservation:** `pahoe.asarray(np_ndarray)` and `np.generic` scalars preserve the exact NumPy dtype (`bool`, `int8..64`, `uint8..64`, `float32/64`, `complex64/128`) and never silently downcast.
-- **Python literal defaults:** Lists, tuples, and Python scalars follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool`) rather than NumPy's `float64`/`int64`. Pass `dtype=pahoe.float64` or `dtype=pahoe.int64` to opt in.
+- **Python literal defaults:** Lists, tuples, Python scalars, and dtype-less constructors (`zeros`/`ones`/`empty`/`full`/`arange`/`linspace`/`eye`) follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool`) rather than NumPy's `float64`/`int64`. This can silently round values (see the sharp-edge box above). Pass `dtype=pahoe.float64` or `dtype=pahoe.int64` explicitly, or pass a NumPy array/scalar to preserve its dtype.
 - **Mixed integer/float promotion:** `(int32/int64, float32)` and `(int32/int64, complex64)` binary ops and `result_type` stay `float32`/`complex64` (Array API 2025.12 rule; NumPy promotes to 64-bit). Float-promoting NEP-18 and ufunc ops (`np.mean`, `var`, `std`, `cov`, `corrcoef`, `average`, `sinc`, `spacing`, `fabs`, `frexp`, `ldexp`, `modf`, `deg2rad`/`rad2deg`, `heaviside`, `logaddexp2`, `np.linalg.*` on integer/bool arrays, and unary float-only ufuncs such as `np.sin`/`np.exp`/`np.acosh` on `int32/uint32/int64/uint64`) match NumPy `float64` promotion on `shaderFloat64`-capable GPUs.
 - **Python scalar weak promotion vs NumPy scalars:** Python `int`/`bool` scalars are weak against an array operand, except an integer scalar never collapses into a `bool` array (`bool_array + 2` promotes out of bool; value arithmetic matches NumPy, with Array API's default `int32` in the operator/pahoe path). Python `float`/`complex` scalars with integer or bool arrays use default `float32`/`complex64` (NumPy uses 64-bit); binary float-only ufuncs on integer/bool arrays (`divide`, `atan2`, `hypot`, ...) likewise default to `float32`. NumPy scalar objects (`np.float32`, `np.float64`, `np.complex64`, ...) keep their concrete dtype as strong scalars (subject to the documented `int + float32` 32-bit rule). NEP-18 functions that accept Python scalars/lists convert them with Array API default dtypes (e.g. `np.select([cond], [5.0])` yields `float32`, not NumPy's `float64`).
 - **`float16` is unsupported:** 8/16-bit integer and bool float-promoting ops promote to `float32` instead of NumPy's `float16` (or `float32` for `int16`), including `np.rint(bool/int8/int16)`.
@@ -49,9 +71,11 @@ This page documents every **intentional** difference between `pahoe.Array` and `
 import numpy as np
 import pahoe
 
-pahoe.asarray([1.0]).dtype              # float32 (Array API default)
-pahoe.asarray([1.0], dtype=pahoe.float64).dtype  # float64 (explicit opt-in)
-pahoe.asarray(np.array([1.0])).dtype    # float64 (exact ndarray preservation)
+v = [1.2345678901234567]
+pahoe.asarray(v).dtype                   # float32 (Array API default)
+pahoe.asarray(v).to_numpy()              # array([1.2345679], dtype=float32)
+pahoe.asarray(v, dtype=pahoe.float64).dtype  # float64 (explicit opt-in)
+pahoe.asarray(np.array(v)).dtype         # float64 (exact ndarray preservation)
 ```
 
 ## 3. 0-d `pahoe.Array` instead of NumPy scalars

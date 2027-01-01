@@ -2840,6 +2840,13 @@ def asarray(
     ``copy`` follows Array API semantics: ``None`` reuses an existing Array when
     possible, ``False`` raises ``ValueError`` rather than copying, and ``True``
     guarantees a fresh Array/buffer.
+
+    Dtype defaults: NumPy arrays/scalars preserve their exact dtype, while Python
+    lists, tuples, and scalars follow Array API 2025.12 ``default_dtypes()``
+    (``float32``/``complex64``/``int32``/``bool``). In particular,
+    ``asarray([1.2345678901234567])`` is ``float32`` (rounded) unlike
+    ``np.array([1.2345678901234567])`` (``float64``); pass ``dtype=pahoe.float64``
+    or a NumPy array/scalar to preserve precision.
     """
     if copy is not None and not isinstance(copy, (builtins.bool, np.bool_)):
         raise TypeError(f"copy must be bool or None, got {type(copy).__name__}")
