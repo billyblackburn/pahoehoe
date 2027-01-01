@@ -202,6 +202,8 @@ float u_log1p_f32(float x) {
     if (x == 0.0f) return x;
     float u = 1.0f + x;
     if (u == 1.0f) return x;
+    // For large x, 1+x rounds to x and x/(u-1) hits reciprocal `/` underflow on RADV.
+    if (x > 1.0e6f) return u_log_f32(x);
     return u_log_f32(u) * (x / (u - 1.0f));
 }
 
@@ -408,7 +410,21 @@ struct Acos : IUnaryOp {
     }
 }
 struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return u_atan_f32(x); } }
-struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return (x == 0.0f) ? x : asinh(x); } }
+struct Asinh : IUnaryOp {
+    static float apply(float x, uint i, float p0, float p1) {
+        // Avoid builtin asinh overflow for large |x| (e.g. asinh(3e38) -> inf on Mesa).
+        if (isnan(x) || isinf(x) || x == 0.0f) return x;
+        float ax = abs(x);
+        float r;
+        if (ax > 1.0e8f) {
+            r = u_log_f32(ax) + 0.6931471805599453f;
+        } else {
+            float ax2 = ax * ax;
+            r = u_log1p_f32(ax + ax2 / (1.0f + sqrt(1.0f + ax2)));
+        }
+        return (x < 0.0f) ? -r : r;
+    }
+}
 static float u_acosh_f32(float x) {
     if (isnan(x)) return x;
     if (x < 1.0f) return asfloat(0x7FC00000u);

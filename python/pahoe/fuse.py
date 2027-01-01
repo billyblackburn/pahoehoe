@@ -91,7 +91,7 @@ def _helper_blocks() -> dict[str, str]:
         f64_unary = re.sub(rf"\b{old}\b", new, f64_unary)
     return {
         "f32_unary": _between(unary, "interface IUnaryOp", "void run_unary", "array/unary.slang"),
-        "f32_binary": _between(binary, "float f_hypot", "void run_binary", "array/binary.slang"),
+        "f32_binary": _between(binary, "float f_div_ieee", "void run_binary", "array/binary.slang"),
         "f64_unary": f64_unary,
         "f64_binary": _between(binary64, "static double _qnan64()", '[shader("compute")]', "array/binary_f64.slang"),
     }

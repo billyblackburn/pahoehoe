@@ -19,7 +19,7 @@ uint cast_bits(uint u, uint src_dt, uint dst_dt) {
     if (src_dt == 0u) {
         float v = asfloat(u);
         if (dst_dt == 1u) return asuint(int(v));
-        return (v != 0.0f) ? 1u : 0u;
+        return ((u & 0x7FFFFFFFu) != 0u) ? 1u : 0u;
     }
     if (src_dt == 1u) {
         int v = asint(u);

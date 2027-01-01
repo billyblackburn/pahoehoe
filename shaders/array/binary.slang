@@ -19,6 +19,91 @@ struct BinaryPC {
 [[vk::push_constant]]
 ConstantBuffer<BinaryPC> pc;
 
+// Robust IEEE-754 float32 division. Mesa/RADV lowers `/` to a * rcp(b), which
+// flushes 1/b to 0/inf when |b| > ~8.5e37 (e.g. 1e38 / 1e38 == 0) or subnormal.
+// Normalize both operands from integer bits, divide 24-bit significands where
+// 1/fb is always normal, refine with FMA, and repack (including subnormals).
+float f_div_ieee(float a, float b) {
+    uint ua = asuint(a);
+    uint ub = asuint(b);
+    uint sign = (ua ^ ub) & 0x80000000u;
+    uint mag_a = ua & 0x7FFFFFFFu;
+    uint mag_b = ub & 0x7FFFFFFFu;
+
+    if (mag_a > 0x7F800000u || mag_b > 0x7F800000u) return asfloat(0x7FC00000u);
+    if (mag_a == 0x7F800000u) {
+        return (mag_b == 0x7F800000u) ? asfloat(0x7FC00000u) : asfloat(sign | 0x7F800000u);
+    }
+    if (mag_b == 0x7F800000u) return asfloat(sign);
+    if (mag_b == 0u) {
+        return (mag_a == 0u) ? asfloat(0x7FC00000u) : asfloat(sign | 0x7F800000u);
+    }
+    if (mag_a == 0u) return asfloat(sign);
+
+    int ea;
+    int eb;
+    uint ma;
+    uint mb;
+    if (mag_a < 0x00800000u) {
+        uint shift = 0u;
+        uint m = mag_a;
+        while ((m & 0x00800000u) == 0u) {
+            m <<= 1u;
+            shift++;
+        }
+        ea = -126 - int(shift);
+        ma = m;
+    } else {
+        ea = int(mag_a >> 23u) - 127;
+        ma = (mag_a & 0x007FFFFFu) | 0x00800000u;
+    }
+    if (mag_b < 0x00800000u) {
+        uint shift = 0u;
+        uint m = mag_b;
+        while ((m & 0x00800000u) == 0u) {
+            m <<= 1u;
+            shift++;
+        }
+        eb = -126 - int(shift);
+        mb = m;
+    } else {
+        eb = int(mag_b >> 23u) - 127;
+        mb = (mag_b & 0x007FFFFFu) | 0x00800000u;
+    }
+
+    float fa = float(ma);
+    float fb = float(mb);
+    float q = fa / fb;
+    float r = fma(-q, fb, fa);
+    q = fma(r, 1.0f / fb, q);
+
+    int e = ea - eb;
+    if (q < 1.0f) {
+        q = q * 2.0f;
+        e -= 1;
+    }
+    if (q >= 2.0f) {
+        q = 1.0f;
+        e += 1;
+    }
+
+    uint frac = asuint(q) & 0x007FFFFFu;
+    int be = e + 127;
+    if (be >= 255) return asfloat(sign | 0x7F800000u);
+    if (be >= 1) return asfloat(sign | (uint(be) << 23u) | frac);
+
+    int shift = 1 - be;
+    if (shift > 24) return asfloat(sign);
+    uint m24 = 0x00800000u | frac;
+    uint sh = uint(shift);
+    uint half = 1u << (sh - 1u);
+    uint mask = (1u << sh) - 1u;
+    uint low = m24 & mask;
+    uint res = m24 >> sh;
+    if (low > half || (low == half && ((res & 1u) != 0u))) res += 1u;
+    return asfloat(sign | res);
+}
+
 float f_hypot(float a, float b) {
     float x = abs(a);
     float y = abs(b);
@@ -27,7 +112,7 @@ float f_hypot(float a, float b) {
     float hi = max(x, y);
     float lo = min(x, y);
     if (hi == 0.0f) return 0.0f;
-    float r = lo / hi;
+    float r = f_div_ieee(lo, hi);
     return hi * sqrt(1.0f + r * r);
 }
 
@@ -58,9 +143,9 @@ float f_atan_f32(float x) {
     if (ax <= 0.41421356237309503f) {
         r = f_atan_poly_f32(ax);
     } else if (ax <= 2.414213562373095f) {
-        r = 0.78539816339744830962f + f_atan_poly_f32((ax - 1.0f) / (ax + 1.0f));
+        r = 0.78539816339744830962f + f_atan_poly_f32(f_div_ieee(ax - 1.0f, ax + 1.0f));
     } else {
-        r = 1.57079632679489661923f - f_atan_poly_f32(1.0f / ax);
+        r = 1.57079632679489661923f - f_atan_poly_f32(f_div_ieee(1.0f, ax));
     }
     if (ax == 0.0f) return x;
     return ((bits & 0x80000000u) != 0u) ? -r : r;
@@ -102,9 +187,9 @@ float f_atan2(float y, float x) {
         int de = ey - ex;
         if (de > 127) ratio = asfloat(0x7F800000u);
         else if (de < -126) ratio = 0.0f;
-        else ratio = (ay / ax) * asfloat(uint(de + 127) << 23u);
+        else ratio = f_div_ieee(ay, ax) * asfloat(uint(de + 127) << 23u);
     } else {
-        ratio = abs(y) / abs(x);
+        ratio = f_div_ieee(abs(y), abs(x));
     }
     float a = f_atan_f32(ratio);
     if (!x_neg) return f_copysign(a, y);
@@ -137,7 +222,7 @@ float f_log_f32(float x) {
         m *= 0.5f;
         e += 1;
     }
-    float t = (m - 1.0f) / (m + 1.0f);
+    float t = f_div_ieee(m - 1.0f, m + 1.0f);
     float t2 = t * t;
     float p = 1.0f / 17.0f;
     p = fma(p, t2, 1.0f / 15.0f);
@@ -158,18 +243,11 @@ float f_logaddexp(float a, float b) {
     if (hi == lo && isinf(hi)) return hi;
     float e = exp(lo - hi);
     float u = 1.0f + e;
-    return hi + ((u == 1.0f) ? e : f_log_f32(u) * (e / (u - 1.0f)));
+    return hi + ((u == 1.0f) ? e : f_log_f32(u) * f_div_ieee(e, u - 1.0f));
 }
 
 float f_signed_zero_f32(float x) {
     return asfloat(asuint(x) & 0x80000000u);
-}
-
-float f_div_ieee(float a, float b) {
-    float q = a / b;
-    if (!isfinite(q) || !isfinite(a) || !isfinite(b) || b == 0.0f) return q;
-    float r = fma(-q, b, a);
-    return fma(r, 1.0f / b, q);
 }
 
 float f_floor_div(float a, float b) {
@@ -192,6 +270,59 @@ float f_floor_div(float a, float b) {
     return q2;
 }
 
+// Accurate float32 remainder/fmod via exponent-aligned binary reduction.
+// Single-quotient fma(-q, b, a) breaks when quotient ULP > 1 (e.g. 3e38 % 1e30).
+// Returns |a| mod |b| for finite nonzero a, b with |a| >= |b|.
+float f_mod_core(float a, float b) {
+    uint ua = asuint(a) & 0x7FFFFFFFu;
+    uint ub = asuint(b) & 0x7FFFFFFFu;
+    int ea;
+    int eb;
+    float mx;
+    float my;
+    if (ua < 0x00800000u) {
+        uint sh = 0u;
+        uint m = ua;
+        while ((m & 0x00800000u) == 0u) {
+            m <<= 1u;
+            sh++;
+        }
+        ea = -126 - int(sh);
+        mx = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
+    } else {
+        ea = int(ua >> 23u) - 127;
+        mx = asfloat((ua & 0x007FFFFFu) | 0x3F800000u);
+    }
+    if (ub < 0x00800000u) {
+        uint sh = 0u;
+        uint m = ub;
+        while ((m & 0x00800000u) == 0u) {
+            m <<= 1u;
+            sh++;
+        }
+        eb = -126 - int(sh);
+        my = asfloat((m & 0x007FFFFFu) | 0x3F800000u);
+    } else {
+        eb = int(ub >> 23u) - 127;
+        my = asfloat((ub & 0x007FFFFFu) | 0x3F800000u);
+    }
+    int n = ea - eb;
+    if (n < 0) return 0.0f;
+    float r = mx;
+    for (int i = 0; i < n; ++i) {
+        if (r >= my) r = r - my;
+        r = r + r;
+    }
+    if (r >= my) r = r - my;
+    if (eb < -126) {
+        float s1 = asfloat(uint(eb + 151) << 23u);
+        float s2 = asfloat(uint(103) << 23u);
+        return (r * s1) * s2;
+    }
+    float s = asfloat(uint(eb + 127) << 23u);
+    return r * s;
+}
+
 float f_remainder(float a, float b) {
     if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
     if (isinf(b)) {
@@ -200,35 +331,25 @@ float f_remainder(float a, float b) {
         return opposite ? b : a;
     }
     if (a == 0.0f) return f_signed_zero_f32(b);
+    float r;
     if (abs(a) < abs(b)) {
-        bool opposite = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
-        return opposite ? (a + b) : a;
+        r = a;
+    } else {
+        r = asfloat(asuint(f_mod_core(a, b)) | (asuint(a) & 0x80000000u));
     }
-    float q = floor(f_div_ieee(a, b));
-    float r = fma(-q, b, a);
-    bool dec = (b > 0.0f) ? (r < 0.0f) : (r > 0.0f);
-    bool inc = (b > 0.0f) ? (r >= b) : (r <= b);
-    float q2 = q + (dec ? -1.0f : 0.0f) + (inc ? 1.0f : 0.0f);
-    float r2 = fma(-q2, b, a);
-    if (r2 == 0.0f) return f_signed_zero_f32(b);
-    return r2;
+    if (r == 0.0f) return f_signed_zero_f32(b);
+    bool opposite = ((asuint(r) ^ asuint(b)) & 0x80000000u) != 0u;
+    if (opposite) r = r + b;
+    return r;
 }
 
 float f_fmod(float a, float b) {
     if (isnan(a) || isnan(b) || b == 0.0f || isinf(a)) return asfloat(0x7FC00000u);
     if (isinf(b) || a == 0.0f) return a;
     if (abs(a) < abs(b)) return a;
-    float q = trunc(f_div_ieee(a, b));
-    float r = fma(-q, b, a);
-    bool neg = ((asuint(a) ^ asuint(b)) & 0x80000000u) != 0u;
-    bool a_neg = (asuint(a) & 0x80000000u) != 0u;
-    bool r_wrong = a_neg ? (r > 0.0f) : (r < 0.0f);
-    bool too_big = abs(r) >= abs(b);
-    float qsign = neg ? -1.0f : 1.0f;
-    float q2 = q + (r_wrong ? -qsign : 0.0f) + (too_big ? qsign : 0.0f);
-    float r2 = fma(-q2, b, a);
-    if (r2 == 0.0f) return f_signed_zero_f32(a);
-    return r2;
+    float r = asfloat(asuint(f_mod_core(a, b)) | (asuint(a) & 0x80000000u));
+    if (r == 0.0f) return f_signed_zero_f32(a);
+    return r;
 }
 
 float f_nextafter(float x, float y) {
@@ -245,6 +366,10 @@ float f_nextafter(float x, float y) {
 float f_pow(float a, float b) {
     if (b == 0.0f) return 1.0f;
     if (a == 1.0f) return 1.0f;
+    if (b == 1.0f) return a;
+    if (b == -1.0f) return f_div_ieee(1.0f, a);
+    if (b == 2.0f) return a * a;
+    if (b == -2.0f) return f_div_ieee(1.0f, a * a);
     if (isnan(a) || isnan(b)) return asfloat(0x7FC00000u);
     bool b_is_int = (floor(b) == b) && isfinite(b);
     bool b_is_odd = b_is_int && (floor(b * 0.5f) * 2.0f != b);
@@ -269,6 +394,8 @@ float f_pow(float a, float b) {
         float mag = pow(-a, b);
         return b_is_odd ? -mag : mag;
     }
+    if (b == 0.5f) return sqrt(a);
+    if (b == -0.5f) return f_div_ieee(1.0f, sqrt(a));
     return pow(a, b);
 }
 

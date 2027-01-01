@@ -48,8 +48,8 @@ struct SignBit : ITypedUnaryOp {
 
 struct LogicalNot : ITypedUnaryOp {
     static uint apply(uint u, uint dt, float p0, float p1, float p2) {
-        // For NaN: (NaN == 0.0f) is false -> returns 0u (False), matching NumPy.
-        return (dt == 0u) ? ((asfloat(u) == 0.0f) ? 1u : 0u) : ((asint(u) == 0) ? 1u : 0u);
+        // For NaN: magnitude bits are non-zero -> returns 0u (False), matching NumPy.
+        return (dt == 0u) ? (((u & 0x7FFFFFFFu) == 0u) ? 1u : 0u) : ((asint(u) == 0) ? 1u : 0u);
     }
 }
 

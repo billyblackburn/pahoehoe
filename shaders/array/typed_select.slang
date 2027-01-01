@@ -37,7 +37,7 @@ void typed_where_4d(uint3 tid : SV_DispatchThreadID) {
     uint ia = c0 * pc.s1.x + c1 * pc.s1.y + c2 * pc.s1.z + c3 * pc.s1.w;
     uint ib = c0 * uint(pc.s2.x) + c1 * uint(pc.s2.y) + c2 * uint(pc.s2.z) + c3 * uint(pc.s2.w);
     uint cv = In0[ic];
-    bool truth = (pc.p1 == 0u) ? (asfloat(cv) != 0.0f) : (asint(cv) != 0);
+    bool truth = (pc.p1 == 0u) ? ((cv & 0x7FFFFFFFu) != 0u) : (asint(cv) != 0);
     Out[i] = truth ? In1[ia] : In2[ib];
 }
 

@@ -185,3 +185,57 @@ def test_unique_all_complex64_and_scalar(dev):
     assert scalar.values.shape == (1,)
     assert scalar.values.to_numpy()[0] == np.complex64(2.0 + 1.0j)
     assert scalar.counts.to_numpy()[0] == 1
+
+
+def test_float32_extreme_div_mod_pow_log1p_asinh(dev):
+    xp = pahoe.array_api
+    # Large-divisor division (avoids RADV a * rcp(b) underflow when |b| > ~8.5e37)
+    a_np = np.asarray([1e38, -3e38, 1e38, 3.4e38], dtype=np.float32)
+    b_np = np.asarray([1e38, 1.5e38, -2e38, 3.4e38], dtype=np.float32)
+    a = pahoe.asarray(a_np, device=dev)
+    b = pahoe.asarray(b_np, device=dev)
+    np.testing.assert_allclose(xp.divide(a, b).to_numpy(), np.divide(a_np, b_np), rtol=1e-6)
+    # Broadcast path (typed_binary.slang)
+    b1 = pahoe.asarray(np.asarray([1e38], dtype=np.float32), device=dev)
+    np.testing.assert_allclose(
+        xp.divide(a, b1).to_numpy(), np.divide(a_np, np.float32(1e38)), rtol=1e-6
+    )
+
+    # Large-quotient remainder / fmod (quotient ULP > 1)
+    ma_np = np.asarray([3e38, -3e38, 1e20, -1e20], dtype=np.float32)
+    mb_np = np.asarray([1e30, 1e30, 3.0, -3.0], dtype=np.float32)
+    ma = pahoe.asarray(ma_np, device=dev)
+    mb = pahoe.asarray(mb_np, device=dev)
+    np.testing.assert_array_equal(xp.remainder(ma, mb).to_numpy(), np.remainder(ma_np, mb_np))
+    np.testing.assert_array_equal(xp.fmod(ma, mb).to_numpy(), np.fmod(ma_np, mb_np))
+    mb1 = pahoe.asarray(np.asarray([1e30], dtype=np.float32), device=dev)
+    np.testing.assert_array_equal(
+        xp.remainder(ma, mb1).to_numpy(), np.remainder(ma_np, np.float32(1e30))
+    )
+    np.testing.assert_array_equal(xp.fmod(ma, mb1).to_numpy(), np.fmod(ma_np, np.float32(1e30)))
+
+    # Exact fast-path exponents in power (+-1, +-2, +-0.5)
+    base_np = np.asarray([0.25, 2.0, 3.0, 9.0, 16.0], dtype=np.float32)
+    base = pahoe.asarray(base_np, device=dev)
+    for exp_val in (-2.0, -1.0, -0.5, 0.5, 1.0, 2.0):
+        exp_arr = pahoe.asarray(np.full_like(base_np, exp_val), device=dev)
+        np.testing.assert_allclose(
+            xp.pow(base, exp_arr).to_numpy(), np.power(base_np, np.float32(exp_val)), rtol=1e-6
+        )
+
+    # Extreme-value log1p and asinh
+    big_np = np.asarray([1e7, 1e20, 3e38, -3e38], dtype=np.float32)
+    big = pahoe.asarray(big_np, device=dev)
+    np.testing.assert_allclose(
+        xp.log1p(big[:3]).to_numpy(), np.log1p(big_np[:3]), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(xp.asinh(big).to_numpy(), np.arcsinh(big_np), rtol=1e-6, atol=1e-6)
+
+    # NaN truthiness and not_equal
+    nan_np = np.asarray([np.nan, 0.0, -0.0, 1.0], dtype=np.float32)
+    nan_a = pahoe.asarray(nan_np, device=dev)
+    np.testing.assert_array_equal(nan_a.astype(xp.bool).to_numpy(), nan_np.astype(bool))
+    np.testing.assert_array_equal(xp.logical_not(nan_a).to_numpy(), np.logical_not(nan_np))
+    np.testing.assert_array_equal(xp.not_equal(nan_a, nan_a).to_numpy(), np.not_equal(nan_np, nan_np))
+    assert bool(xp.any(nan_a[:1]).to_numpy()) is True
+    assert bool(xp.all(nan_a[:1]).to_numpy()) is True

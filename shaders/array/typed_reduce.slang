@@ -105,7 +105,7 @@ void typed_reduce(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID) {
         int truth = (pc.op == 4u) ? 1 : 0;
         for (uint r = l; r < pc.reduce_len; r += WG) {
             uint u = X[base + r * pc.inner];
-            bool b = (pc.in_dt == 0u) ? (asfloat(u) != 0.0f) : (asint(u) != 0);
+            bool b = (pc.in_dt == 0u) ? ((u & 0x7FFFFFFFu) != 0u) : (asint(u) != 0);
             int t = b ? 1 : 0;
             if (pc.op == 4u) truth = truth & t;
             else truth = truth | t;
