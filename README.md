@@ -118,7 +118,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 **Not a new framework** — it runs NumPy and custom Slang kernels on the GPU driver Linux already ships.
 
-- **Stock Linux drivers.** Uses Mesa/Vulkan on Arch, Fedora, and SteamOS (primary: AMD **RADV**; also Intel **ANV**, NVIDIA, CPU Lavapipe). Slang is bundled — no vendor SDK or older LTS kernel needed.
+- **Stock Linux drivers.** Runs on any Linux Vulkan 1.2+ driver — including rolling distros like Arch, Fedora, and SteamOS — with Slang bundled. No vendor compute SDK or older LTS kernel needed.
 - **Built for consumer AMD (RDNA 1–4 & APUs).** Official ROCm omits RDNA 1 and consumer RDNA 2 APUs/midrange cards (like Steam Deck); even on supported RDNA 3/4 cards, AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) is still Instinct-only ([see FAQ](#consumer-amd-faq)). `pahoehoe` skips ROCm/HIP/KFD — it compiles NumPy ops and custom Slang kernels to SPIR-V and runs them over Vulkan on stock Mesa RADV across RDNA 1–4 *(not a drop-in for `hipDF`/`hipVS`)*.
 - **Only requires `numpy`.** Everything else is optional, lazy, or connected through open standards (Array API, NEP-13/18, DLPack, Arrow, DMA-BUF).
 - **No silent CPU fallbacks.** Unimplemented `np.*` calls return `NotImplemented` by default. Host-staged ops show up in `device.stats().staged_ops`, and `with pahoe.cpu_fallback():` is opt-in.
