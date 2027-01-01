@@ -490,3 +490,103 @@ def test_bool_mask_zero_dim_and_f64_huge_trig(dev):
         hp = pahoe.asarray(huge, device=dev)
         for name, fn in [("sin", np.sin), ("cos", np.cos), ("tan", np.tan)]:
             np.testing.assert_allclose(fn(hp).to_numpy(), fn(huge), rtol=1e-13, atol=1e-13, err_msg=f"f64.{name}")
+
+
+def test_linalg_integer_promotes_to_float64(dev):
+    """Integer np.linalg.* promotes to float64/complex128 on shaderFloat64 GPUs; int+f32 stays f32."""
+    expected_real = np.float64 if dev.info().has_float64 else np.float32
+    expected_cplx = np.complex128 if dev.info().has_float64 else np.complex64
+    atol = 1e-10 if dev.info().has_float64 else 1e-4
+
+    for dt in (np.int8, np.int32, np.int64, np.uint32):
+        an = np.array([[2, 1], [1, 3]], dtype=dt)
+        vn = np.array([5, 8], dtype=dt)
+        ap = pahoe.asarray(an, device=dev)
+        vp = pahoe.asarray(vn, device=dev)
+
+        for name, fn in [
+            ("inv", lambda a, _v: np.linalg.inv(a)),
+            ("det", lambda a, _v: np.linalg.det(a)),
+            ("solve", lambda a, v: np.linalg.solve(a, v)),
+            ("norm", lambda _a, v: np.linalg.norm(v)),
+            ("qr_q", lambda a, _v: np.linalg.qr(a)[0]),
+            ("svd_s", lambda a, _v: np.linalg.svd(a)[1]),
+            ("eigh_w", lambda a, _v: np.linalg.eigh(a)[0]),
+            ("eigvalsh", lambda a, _v: np.linalg.eigvalsh(a)),
+            ("cholesky", lambda a, _v: np.linalg.cholesky(a)),
+            ("pinv", lambda a, _v: np.linalg.pinv(a)),
+            ("lstsq_x", lambda a, v: np.linalg.lstsq(a, v, rcond=None)[0]),
+            ("slogdet_lad", lambda a, _v: np.linalg.slogdet(a)[1]),
+            ("cond", lambda a, _v: np.linalg.cond(a)),
+        ]:
+            ref = np.asarray(fn(an, vn))
+            got = fn(ap, vp)
+            assert got.dtype == expected_real, f"{dt.__name__}.{name}: got {got.dtype}, expected {expected_real}"
+            np.testing.assert_allclose(got.to_numpy(), ref, rtol=atol, atol=atol, err_msg=f"{dt.__name__}.{name}")
+
+        # eig / eigvals promote integer inputs to complex128 when shaderFloat64 is available.
+        w_eig, v_eig = np.linalg.eig(ap)
+        assert w_eig.dtype == expected_cplx
+        assert v_eig.dtype == expected_cplx
+        assert np.linalg.eigvals(ap).dtype == expected_cplx
+        ref_w, _ = np.linalg.eig(an)
+        np.testing.assert_allclose(
+            np.sort_complex(w_eig.to_numpy()),
+            np.sort_complex(ref_w),
+            rtol=atol,
+            atol=atol,
+            err_msg=f"{dt.__name__}.eig",
+        )
+
+    # Empty int64 vector_norm(..., ord=inf) matches the promoted real dtype.
+    empty_i64 = pahoe.asarray(np.empty((0,), dtype=np.int64), device=dev)
+    empty_norm = np.linalg.vector_norm(empty_i64, ord=np.inf)
+    assert empty_norm.dtype == expected_real
+    assert empty_norm.to_numpy() == 0.0
+
+    # Negative matrix_power on integer matrices promotes to float64 via NEP-18.
+    a_i64 = pahoe.asarray(np.array([[2, 1], [1, 3]], dtype=np.int64), device=dev)
+    assert np.linalg.matrix_power(a_i64, -1).dtype == expected_real
+
+    # Array API linalg keeps its documented float32 default for integer inputs.
+    assert pahoe.array_api.linalg.vector_norm(
+        pahoe.asarray(np.array([1, 2], dtype=np.int32), device=dev)
+    ).dtype == pahoe.float32
+
+    # Mixed int32 + float32 keeps documented Array API 32-bit rule.
+    a_i32 = pahoe.asarray(np.array([[2, 1], [1, 3]], dtype=np.int32), device=dev)
+    b_f32 = pahoe.asarray(np.array([5.0, 8.0], dtype=np.float32), device=dev)
+    assert np.linalg.solve(a_i32, b_f32).dtype == np.float32
+
+
+def test_zero_d_array_round(dev):
+    """0-d Array supports Python round(); complex and non-0-d arrays raise TypeError."""
+    for dt, val in [
+        (np.float32, 3.1415927),
+        (np.float64, 3.141592653589793),
+        (np.int32, 7),
+        (np.int64, -12),
+        (np.bool_, True),
+    ]:
+        if dt == np.float64 and not dev.info().has_float64:
+            continue
+        arr_np = np.array(val, dtype=dt)
+        arr_ph = pahoe.asarray(arr_np, device=dev)
+        scalar = arr_np.item()
+        assert round(arr_ph) == round(scalar)
+        assert type(round(arr_ph)) is type(round(scalar))
+        assert round(arr_ph, 4) == round(scalar, 4)
+        assert type(round(arr_ph, 4)) is type(round(scalar, 4))
+
+    for dt in (np.complex64, np.complex128):
+        if dt == np.complex128 and not dev.info().has_float64:
+            continue
+        c0 = pahoe.asarray(np.array(1.0 + 2.0j, dtype=dt), device=dev)
+        with pytest.raises(TypeError):
+            _ = round(c0)
+
+    v1 = pahoe.asarray(np.array([1.2, 3.4], dtype=np.float32), device=dev)
+    with pytest.raises(TypeError):
+        _ = round(v1)
+    with pytest.raises(TypeError):
+        _ = round(v1, 1)

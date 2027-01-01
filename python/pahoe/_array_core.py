@@ -1999,6 +1999,12 @@ class Array:
             return format(self.to_numpy().reshape(()), format_spec)
         raise TypeError("unsupported format string passed to Array.__format__")
 
+    def __round__(self, ndigits: Optional[int] = None) -> Any:
+        if self.ndim != 0:
+            raise TypeError("type Array doesn't define __round__ method for non-0-d arrays")
+        val = self.to_numpy().reshape(()).item()
+        return round(val) if ndigits is None else round(val, ndigits)
+
     def __copy__(self) -> "Array":
         return self.copy()
 

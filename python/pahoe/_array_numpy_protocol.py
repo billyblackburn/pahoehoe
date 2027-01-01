@@ -1139,11 +1139,70 @@ _register_fft_nep18()
 
 
 def _register_linalg_nep18() -> None:
+    _SINGLE_FLOAT_LINALG = frozenset({
+        "norm", "vector_norm", "matrix_norm",
+        "cholesky", "inv", "det", "slogdet",
+        "qr", "eigh", "eigvalsh", "eig", "eigvals", "svd", "svdvals",
+        "pinv", "matrix_rank", "cond",
+    })
+    _PAIR_FLOAT_LINALG = frozenset({"solve", "lstsq"})
+
+    def _is_int_or_bool_dtype(dt: Any) -> builtins.bool:
+        d = np.dtype(dt)
+        return np.issubdtype(d, np.integer) or d == np.dtype(np.bool_)
+
     def _make_linalg_handler(name: str):
         def handler(*args, **kwargs):
             from . import linalg as _linalg
             if kwargs.get("out") is not None:
                 return NotImplemented
+            if name in _SINGLE_FLOAT_LINALG:
+                if args:
+                    a0 = args[0]
+                    if isinstance(a0, Array) and _is_int_or_bool_dtype(a0.dtype) and a0.device.info().has_float64:
+                        args = (a0.astype(float64),) + args[1:]
+                else:
+                    for key in ("x", "a", "A"):
+                        if key in kwargs:
+                            ak = kwargs[key]
+                            if isinstance(ak, Array) and _is_int_or_bool_dtype(ak.dtype) and ak.device.info().has_float64:
+                                kwargs = dict(kwargs)
+                                kwargs[key] = ak.astype(float64)
+                            break
+            elif name == "matrix_power":
+                exp = args[1] if len(args) >= 2 else kwargs.get("n")
+                if (
+                    isinstance(exp, (int, np.integer))
+                    and not isinstance(exp, (builtins.bool, np.bool_))
+                    and int(exp) < 0
+                    and args
+                    and isinstance(args[0], Array)
+                    and _is_int_or_bool_dtype(args[0].dtype)
+                    and args[0].device.info().has_float64
+                ):
+                    args = (args[0].astype(float64),) + args[1:]
+            elif name in _PAIR_FLOAT_LINALG:
+                has_a_pos = len(args) >= 1
+                has_b_pos = len(args) >= 2
+                a_val = args[0] if has_a_pos else kwargs.get("a")
+                b_val = args[1] if has_b_pos else kwargs.get("b")
+                dev = a_val.device if isinstance(a_val, Array) else (b_val.device if isinstance(b_val, Array) else None)
+                if dev is not None and dev.info().has_float64 and a_val is not None and b_val is not None:
+                    dt_a = a_val.dtype if isinstance(a_val, Array) else np.asarray(a_val).dtype
+                    dt_b = b_val.dtype if isinstance(b_val, Array) else np.asarray(b_val).dtype
+                    if _is_int_or_bool_dtype(dt_a) and _is_int_or_bool_dtype(dt_b):
+                        a_new = a_val.astype(float64) if isinstance(a_val, Array) else asarray(np.asarray(a_val, dtype=np.float64), dtype=float64, device=dev)
+                        b_new = b_val.astype(float64) if isinstance(b_val, Array) else asarray(np.asarray(b_val, dtype=np.float64), dtype=float64, device=dev)
+                        if has_a_pos and has_b_pos:
+                            args = (a_new, b_new) + args[2:]
+                        elif has_a_pos:
+                            args = (a_new,) + args[1:]
+                            kwargs = dict(kwargs)
+                            kwargs["b"] = b_new
+                        else:
+                            kwargs = dict(kwargs)
+                            kwargs["a"] = a_new
+                            kwargs["b"] = b_new
             return getattr(_linalg, name)(*args, **kwargs)
         return handler
 
