@@ -18,21 +18,11 @@ Runs wherever Linux Vulkan does, filling a real gap on AMD RDNA GPUs and APUs. O
 
 Upload once with `pahoe.asarray()`. Standard `np.*` calls run on Vulkan and stay on the GPU until `.to_numpy()`.
 
-> ### ⚠️ Read this before porting NumPy code: Python literals default to 32-bit
+> ### ⚠️ Python literals default to 32-bit — pass `dtype=` for NumPy's `float64`
 >
-> `np.array([1.2345678901234567])` is **`float64`**, but `pahoe.asarray([1.2345678901234567])` is **`float32`** and silently stores `1.2345679` — a real numerical difference, not just a type-label difference. Lists, tuples, Python scalars, and dtype-less constructors (`pahoe.zeros`, `ones`, `empty`, `full`, `arange`, `linspace`, `eye`) follow Array API 2025.12 `default_dtypes()` (`float32`, `complex64`, `int32`, `bool`), and Python `float`/`complex` scalars mixed with integer or bool arrays also stay 32-bit. NumPy's defaults are 64-bit.
+> `np.array([1.2345678901234567])` is `float64`; `pahoe.asarray([1.2345678901234567])` is `float32` and silently stores `1.2345679`. Lists, tuples, Python scalars, and dtype-less constructors (`pahoe.zeros`/`ones`/`empty`/`full`/`arange`/`linspace`/`eye`) follow Array API 2025.12 `default_dtypes()` (`float32`/`complex64`/`int32`/`bool`); Python `float`/`complex` scalars with integer/bool arrays also stay 32-bit.
 >
-> **Preserve precision explicitly:**
-> ```python
-> import numpy as np
-> import pahoe
->
-> x = pahoe.asarray([1.2345678901234567], dtype=pahoe.float64)  # explicit 64-bit
-> y = pahoe.asarray(np.array([1.2345678901234567]))              # exact NumPy ndarray dtype
-> z = pahoe.asarray([1.2345678901234567], dtype=np.float64)      # NumPy dtype accepted too
-> ```
->
-> `pahoe.asarray(np_ndarray)` / `np.generic` never silently downcasts (`float64`/`complex128` require a `shaderFloat64` device, or `with pahoe.cpu_fallback():`). Dtype-less constructors (`pahoe.zeros`/`full`/`arange`/`linspace`/`eye`) also default to 32-bit — pass `dtype=` explicitly. Full rules and examples: [`numpy-differences.md`](docs/standards/numpy-differences.md).
+> **Preserve precision:** pass `dtype=pahoe.float64`/`pahoe.int64`, or upload a NumPy array/scalar (`pahoe.asarray(np.array([...]))` keeps exact dtype; `float64`/`complex128` need `shaderFloat64` or `with pahoe.cpu_fallback():`). Full rules: [`numpy-differences.md`](docs/standards/numpy-differences.md).
 
 ```python
 import numpy as np
