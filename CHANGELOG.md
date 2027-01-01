@@ -4,6 +4,9 @@ All notable changes to `pahoehoe` are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Browser playground link (`README.md`):** added a "Try in browser" badge and callout pointing to the zero-install [`pumice` WebGPU playground](https://billyblackburn.github.io/pumice/) and [live Gray-Scott canvas demo](https://billyblackburn.github.io/pumice/demo/gray_scott.html) — a Pyodide/WebAssembly port of pahoehoe's design covering 32-bit `f32`/`i32`/`u32`/`bool` arrays, NEP-13/18 calls, a JSPI sync bridge for unmodified SciPy, 2-pass reductions and a tiled matmul. The callout notes that `float64`/`complex128`, runtime Slang, autodiff, DLPack/Arrow/DuckDB and native performance remain native-`pahoe` features.
+
 ### Fixed
 - **FreeBSD / NumPy 2.4 test portability (`csrc/CMakeLists.txt`, `tests/conformance/{dlpack,array_api}`, `tests/test_sort_scan.py`, `tests/test_c_sdk.py`, `tests/README.md`):** link `libm` explicitly for C/C++ SDK examples (CMake targets and pkg-config test compiles), fall back from `/proc/self/fd` to `/dev/fd` for DLPack FD-leak checks, guard NumPy 2.5-only `np.sort(..., descending=True)` reference calls on NumPy 2.4, and make complex64 C99 special-value checks stable across NumPy 2.4/2.5 changes in `cos`/`cosh` signed-zero and `pow` results. Documented `SLANG_ROOT` for native-Slang C SDK builds on FreeBSD.
 

@@ -5,6 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/billyblackburn/pahoehoe)](https://github.com/billyblackburn/pahoehoe/releases)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Try in browser](https://img.shields.io/badge/try%20in%20browser-WebGPU%20playground-ff7a45)](https://billyblackburn.github.io/pumice/)
 
 **GPU NumPy and custom Slang kernels on Linux using stock Mesa.**
 
@@ -13,6 +14,11 @@ Runs wherever Linux Vulkan does, filling a real gap on AMD RDNA GPUs and APUs. O
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=4" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
 </p>
+
+> **Try it in your browser — no install:** **[pumice WebGPU playground](https://billyblackburn.github.io/pumice/)** ·
+> **[live Gray-Scott canvas](https://billyblackburn.github.io/pumice/demo/gray_scott.html)**.
+> [pumice](https://github.com/billyblackburn/pumice) is a clean-slate WebGPU port of pahoehoe's design running in Pyodide/WebAssembly: 32-bit `f32`/`i32`/`u32`/`bool` arrays, NEP-13/18 calls, a JSPI sync bridge for unmodified SciPy, 2-pass reductions and a tiled matmul, on your own GPU in a browser tab (Gray-Scott falls back to CPU if no WebGPU adapter is exposed).
+> For `float64`/`complex128`, runtime Slang compilation, autodiff, DLPack/Arrow/DuckDB, and full native performance, install `pahoe` below.
 
 ## See it in action
 
