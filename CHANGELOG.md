@@ -2,7 +2,9 @@
 
 All notable changes to `pahoehoe` are documented here.
 
-## [Unreleased]
+## [0.6.2] - 2027-01-01
+
+Correctness-and-cold-start patch release — hardens NumPy NEP-13/18 semantic edge cases (scalar/bool promotion, reductions, quantiles, sorting, histogram, linalg, FFT), adds integer `np.linalg.*` float64 promotion and 0-d `round()`, GPU complex `diag()` and N-D fancy-index assignment, optional precompiled built-in SPIR-V (shipped in wheels and sdists), and makes the Array API 32-bit Python-literal dtype default prominent in the docs.
 
 ### Added
 - **Optional precompiled built-in SPIR-V lookup (`python/pahoe/cache.py`, `runtime.py`, `scripts/precompile_builtin_spv.py`, `tests/test_precompiled_spv.py`):** built-in `.slang` kernels can be served from a precompiled bundle (`PAHOE_PRECOMPILED_DIR` or packaged `pahoe/_spv/manifest.json`) keyed by shader source SHA-256, entry point, optimization level, and specialization, with full reflection/ABI validation and transparent fallback to Slang compilation on stale/missing/corrupt records. Covers both reflected kernels and explicit-ABI multi-entry modules, and works without any runtime Slang compiler when the bundle contains the kernel (`PAHOE_NO_PRECOMPILED=1` disables lookup). Inline user kernels, `@pahoe.fuse`, and generated kernels are never precompiled. Release wheels and sdists now include a wheel-scoped bundle generated during the full Lavapipe CI test run (`pixi run test-lavapipe-bundle` -> gitignored `python/pahoe/_spv`, included via `sdist.include`; stale/missing records fall back to Slang compilation); `scripts/precompile_builtin_spv.py --shipped-only` remains available for local bundles. Updated `docs/standards/pahoe-programming-model.md`, `scripts/README.md`, `shaders/README.md`, `tests/README.md`, `AGENTS.md`, CI/release workflows, and `pyproject.toml`.

@@ -86,7 +86,7 @@ pahoe doctor --json            # end-to-end compile -> dispatch -> download heal
 <details>
 <summary>Wheel compatibility &amp; building from source (<code>pixi</code>)</summary>
 
-Published `v0.6.1` wheels (`pahoehoe-0.6.1-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.6.1-py3-none-manylinux_2_24_aarch64.whl`) target the `manylinux_2_24` floor (Ubuntu 20.04+/Debian 10+ baseline, Fedora, Arch, DGX OS). See [Verified hardware](benchmarks/README.md#verified-hardware) for exact GPUs and evidence.
+Published `v0.6.2` wheels (`pahoehoe-0.6.2-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.6.2-py3-none-manylinux_2_24_aarch64.whl`) target the `manylinux_2_24` floor (Ubuntu 20.04+/Debian 10+ baseline, Fedora, Arch, DGX OS). See [Verified hardware](benchmarks/README.md#verified-hardware) for exact GPUs and evidence.
 
 - Bundles upstream Slang `2026.24.2` (referenced glibc symbols stay within the `manylinux_2_24` floor; `libpahoe.so` maxes out at `GLIBC_2.14`).
 - Published wheels and sdists include a wheel-scoped precompiled built-in SPIR-V bundle (`pahoe/_spv/`), validated against shader source hashes with runtime fallback to Slang compilation; set `PAHOE_NO_PRECOMPILED=1` to disable it. Source checkouts without a generated bundle compile from Slang.
