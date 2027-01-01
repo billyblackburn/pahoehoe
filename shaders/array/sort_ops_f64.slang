@@ -50,39 +50,102 @@ void quantile_rows_f64(uint3 tid : SV_DispatchThreadID) {
         Out[pc.out_offset + row] = bit_cast<double>(uint64_t(0x7FF8000000000000ULL));
         return;
     }
-    double vp = pc.q * double(n - 1u);
-    uint lo = uint(floor(vp));
-    if (lo >= n) lo = n - 1u;
-    uint hi = (lo + 1u < n) ? (lo + 1u) : lo;
-    double frac = vp - double(lo);
+    double nf = double(n);
+    double q = pc.q;
+    uint method = pc.method;
+    double lo_f = 0.0;
+    double hi_f = 0.0;
+    double gamma = 0.0;
+    bool discrete = false;
+    double idx_f = 0.0;
+
+    if (method == 0u || method == 5u) {
+        double qq = (method == 5u) ? 0.5 : q;
+        double vp = (nf - 1.0) * qq;
+        if (vp < 0.0) { lo_f = 0.0; hi_f = 0.0; }
+        else if (vp >= nf - 1.0) { lo_f = nf - 1.0; hi_f = nf - 1.0; }
+        else { lo_f = floor(vp); hi_f = lo_f + 1.0; gamma = vp - lo_f; }
+    } else if (method == 1u) {
+        discrete = true;
+        idx_f = floor((nf - 1.0) * q);
+    } else if (method == 2u) {
+        discrete = true;
+        idx_f = ceil((nf - 1.0) * q);
+    } else if (method == 3u) {
+        double b = (nf - 1.0) * q;
+        double fl = floor(b);
+        double ce = ceil(b);
+        double vp = 0.5 * (fl + ce);
+        if (vp < 0.0) { lo_f = 0.0; hi_f = 0.0; }
+        else if (vp >= nf - 1.0) { lo_f = nf - 1.0; hi_f = nf - 1.0; }
+        else { lo_f = floor(vp); hi_f = lo_f + 1.0; gamma = (fl == ce) ? 0.0 : 0.5; }
+    } else if (method == 4u) {
+        double vp = (nf - 1.0) * q;
+        double base_idx = floor(vp);
+        double frac_idx = vp - base_idx;
+        double near_idx;
+        if (frac_idx < 0.5) near_idx = base_idx;
+        else if (frac_idx > 0.5) near_idx = base_idx + 1.0;
+        else near_idx = ((uint(base_idx) & 1u) == 0u) ? base_idx : base_idx + 1.0;
+        discrete = true;
+        idx_f = near_idx;
+    } else if (method == 6u) {
+        double v = nf * q - 1.0;
+        double fl = floor(v);
+        double frac = v - fl;
+        discrete = true;
+        idx_f = (frac == 0.0) ? fl : fl + 1.0;
+    } else if (method == 7u) {
+        double vp = nf * q - 1.0;
+        if (vp < 0.0) { lo_f = 0.0; hi_f = 0.0; }
+        else if (vp >= nf - 1.0) { lo_f = nf - 1.0; hi_f = nf - 1.0; }
+        else {
+            lo_f = floor(vp); hi_f = lo_f + 1.0;
+            double frac_v = vp - lo_f;
+            gamma = (frac_v == 0.0) ? 0.5 : 1.0;
+        }
+    } else if (method == 8u) {
+        double v = nf * q - 1.5;
+        double fl = floor(v);
+        double frac = v - fl;
+        int fi = int(fl);
+        bool odd = ((fi < 0 ? -fi : fi) & 1) == 1;
+        discrete = true;
+        idx_f = (frac == 0.0 && odd) ? fl : fl + 1.0;
+    } else {
+        double vp;
+        if (method == 9u) vp = nf * q - 1.0;
+        else if (method == 10u) vp = nf * q - 0.5;
+        else if (method == 11u) vp = (nf + 1.0) * q - 1.0;
+        else if (method == 12u) vp = nf * q + (1.0 + q) / 3.0 - 1.0;
+        else vp = nf * q + (3.0 + 2.0 * q) / 8.0 - 1.0;
+        if (vp < 0.0) { lo_f = 0.0; hi_f = 0.0; }
+        else if (vp >= nf - 1.0) { lo_f = nf - 1.0; hi_f = nf - 1.0; }
+        else { lo_f = floor(vp); hi_f = lo_f + 1.0; gamma = vp - lo_f; }
+    }
+
+    uint lo;
+    uint hi;
+    if (discrete) {
+        if (idx_f < 0.0) idx_f = 0.0;
+        if (idx_f >= nf) idx_f = nf - 1.0;
+        lo = uint(idx_f);
+        hi = lo;
+    } else {
+        if (lo_f < 0.0) lo_f = 0.0;
+        if (lo_f >= nf) lo_f = nf - 1.0;
+        if (hi_f < 0.0) hi_f = 0.0;
+        if (hi_f >= nf) hi_f = nf - 1.0;
+        lo = uint(lo_f);
+        hi = uint(hi_f);
+    }
     double x0 = In0[base + lo];
     double x1 = In0[base + hi];
     double val;
-    if (pc.method == 0u) {
-        val = x0 + (x1 - x0) * frac;
-    } else if (pc.method == 1u) {
-        val = x0;
-    } else if (pc.method == 2u) {
-        val = x1;
-    } else if (pc.method == 3u) {
-        val = 0.5lf * (x0 + x1);
-    } else if (pc.method == 5u) {
-        // NumPy median(): a[n/2] when odd (frac==0), 0.5*(x0+x1) when even.
-        val = (frac == 0.0lf) ? x0 : (0.5lf * (x0 + x1));
+    if (method == 5u) {
+        val = (lo == hi || gamma == 0.0) ? x0 : (0.5 * (x0 + x1));
     } else {
-        // NumPy's nearest method rounds half-way cases to the nearest even index.
-        double base_idx = floor(vp);
-        double frac_idx = vp - base_idx;
-        uint near_idx;
-        if (frac_idx < 0.5lf) {
-            near_idx = uint(base_idx);
-        } else if (frac_idx > 0.5lf) {
-            near_idx = uint(base_idx + 1.0lf);
-        } else {
-            near_idx = ((uint(base_idx) & 1u) == 0u) ? uint(base_idx) : uint(base_idx + 1u);
-        }
-        if (near_idx >= n) near_idx = n - 1u;
-        val = In0[base + near_idx];
+        val = x0 + (x1 - x0) * gamma;
     }
     Out[pc.out_offset + row] = val;
 }

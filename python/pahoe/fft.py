@@ -457,11 +457,10 @@ def _ensure_real_array(x: Any) -> Tuple[Array, bool]:
     if arr.dtype == float64:
         _require_float64(arr.device, "float64 RFFT")
         return arr, True
-    if arr.dtype == complex128:
-        _require_float64(arr.device, "complex128 RFFT")
-        return _arr.real(arr), True
-    if arr.dtype == complex64:
-        return _arr.real(arr), False
+    if _is_complex_dtype(arr.dtype):
+        raise TypeError(
+            "ufunc 'rfft_n_even' not supported for the input types; real-valued input is required"
+        )
     if arr.dtype == float32:
         return arr, False
     return arr.astype(float32), False

@@ -54,6 +54,36 @@ from ._array_core import (
 )
 from .runtime import Buffer, Device
 
+_F32_MAX = 3.4028234663852886e38
+
+
+def _f32_scalar(v: Any) -> float:
+    """Convert a scalar to float32 push-constant form, mapping overflow to +-inf like NumPy."""
+    try:
+        f = float(v)
+    except OverflowError:
+        try:
+            neg = bool(v < 0)
+        except Exception:
+            neg = False
+        return -math.inf if neg else math.inf
+    if math.isfinite(f) and builtins.abs(f) > _F32_MAX:
+        return math.copysign(math.inf, f)
+    return f
+
+
+def _scalar_overflows_f32(v: Any) -> builtins.bool:
+    if isinstance(v, (builtins.float, np.floating)):
+        try:
+            f = float(v)
+        except OverflowError:
+            return True
+        return math.isfinite(f) and builtins.abs(f) > _F32_MAX
+    if isinstance(v, (builtins.complex, np.complexfloating)):
+        c = complex(v)
+        return builtins.any(math.isfinite(p) and builtins.abs(p) > _F32_MAX for p in (c.real, c.imag))
+    return False
+
 # ---------------------------------------------------------------------------
 # Unary elementwise ops
 # ---------------------------------------------------------------------------
@@ -119,6 +149,8 @@ def imag(x: Array) -> Array:
 def conj(x: Array) -> Array:
     """Return the complex conjugate of ``x``."""
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        return _cast(x, np.dtype(np.int8))
     if x.dtype == complex64:
         x = x.contiguous()
         out_buf = _alloc_out(x.device, x.shape, complex64)
@@ -415,12 +447,26 @@ def _typed_unary(
 
 
 def positive(x: Array) -> Array:
-    return copy(_as_gpu(x))
+    x = _as_gpu(x)
+    if x.dtype == bool_:
+        raise TypeError("ufunc 'positive' did not contain a loop with signature matching types (dtype('bool'),) -> None")
+    return copy(x)
 
 
-def negative(x: Array) -> Array: return _unary(x, "unary_neg")
+def negative(x: Array) -> Array:
+    x = _as_gpu(x)
+    if x.dtype == bool_:
+        raise TypeError(
+            "The numpy boolean negative, the `-` operator, is not supported, "
+            "use the `~` operator or the logical_not function instead."
+        )
+    return _unary(x, "unary_neg")
+
+
 def abs(x: Array) -> Array:
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        return copy(x)
     if x.dtype == complex128:
         _require_float64(x.device, "complex128 abs")
         re = real(x)
@@ -448,7 +494,11 @@ def atan(x: Array) -> Array: return _unary(x, "unary_atan")
 def asinh(x: Array) -> Array: return _unary(x, "unary_asinh")
 def acosh(x: Array) -> Array: return _unary(x, "unary_acosh")
 def atanh(x: Array) -> Array: return _unary(x, "unary_atanh")
-def square(x: Array) -> Array: return _unary(x, "unary_square")
+def square(x: Array) -> Array:
+    x = _as_gpu(x)
+    if x.dtype == bool_:
+        return _cast(x, np.dtype(np.int8))
+    return _unary(x, "unary_square")
 def reciprocal(x: Array) -> Array: return _unary(x, "unary_recip")
 def relu(x: Array) -> Array: return _unary(x, "unary_relu")
 def sigmoid(x: Array) -> Array: return _unary(x, "unary_sigmoid")
@@ -466,21 +516,38 @@ arctanh = atanh
 
 def floor(x: Array) -> Array:
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        return copy(x)
     return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_floor")
 
 
 def ceil(x: Array) -> Array:
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        return copy(x)
     return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_ceil")
 
 
 def trunc(x: Array) -> Array:
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        return copy(x)
     return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_trunc")
 
 
 def rint(x: Array) -> Array:
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        return copy(x)
+    if _is_complex_dtype(x.dtype):
+        re = rint(real(x))
+        im = rint(imag(x))
+        if x.dtype == complex64:
+            out_buf = _alloc_out(x.device, x.shape, complex64)
+            if x.size > 0:
+                _c64_dispatch(x.device, "c64_from_parts", re.buffer, im.buffer, out_buf, x.size)
+            return Array(out_buf, x.shape, dtype=complex64)
+        return asarray(np.asarray(re.to_numpy() + 1j * im.to_numpy(), dtype=complex128), dtype=complex128, device=x.device)
     return copy(x) if _is_integer_dtype(x.dtype) else _unary(x, "unary_round")
 
 
@@ -511,6 +578,8 @@ def round(x: Array, decimals: int = 0) -> Array:
 
 def sign(x: Array) -> Array:
     x = _as_gpu(x)
+    if x.dtype == bool_:
+        raise TypeError("ufunc 'sign' did not contain a loop with signature matching types (dtype('bool'),) -> None")
     if x.dtype == int32:
         return _typed_unary(x, "unary_sign_i32", int32)
     return _unary(x, "unary_sign")
@@ -542,6 +611,9 @@ def signbit(x: Array) -> Array:
 
 
 def logical_not(x: Array) -> Array:
+    x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        return logical_and(equal(real(x), 0.0), equal(imag(x), 0.0))
     return _typed_unary(x, "unary_logical_not", bool_)
 
 
@@ -778,19 +850,39 @@ def _binary(a, b, op_name: str) -> Array:
 
     dt_a = _scalar_dtype(a) if a_scalar else a.dtype
     dt_b = _scalar_dtype(b) if b_scalar else b.dtype
-    # Integer/boolean Python scalars are weakly promoted to the array operand's
-    # dtype (Array API 2025.12). Floating/complex Python scalars still promote a
-    # lower-precision integer/bool array to the scalar's kind (e.g. int32 + 0.5
-    # -> float32), preserving pahoehoe's historical Python-float behavior.
+    if a_scalar and b_arr and isinstance(b, Array) and (b.dtype == bool_ or b.dtype in _ALL_INT_DTYPES) and _scalar_overflows_f32(a):
+        if b.device.info().has_float64:
+            dt_a = complex128 if isinstance(a, (builtins.complex, np.complexfloating)) else float64
+    if b_scalar and a_arr and isinstance(a, Array) and (a.dtype == bool_ or a.dtype in _ALL_INT_DTYPES) and _scalar_overflows_f32(b):
+        if a.device.info().has_float64:
+            dt_b = complex128 if isinstance(b, (builtins.complex, np.complexfloating)) else float64
+    # Python integer/boolean scalars are weakly promoted to the array operand's
+    # dtype (Array API 2025.12), except that an integer scalar never collapses
+    # into a bool array (bool + 2 must not compute in bool). Python float/complex
+    # scalars promote integer/bool arrays to the default 32-bit float/complex kind.
+    # NumPy scalar types (np.generic) are strong and keep their concrete dtype.
     float_complex_dtypes = (float32, float64, complex64, complex128)
-    prom_dt_a = dt_b if (a_scalar and not b_scalar and dt_a not in float_complex_dtypes) else dt_a
-    prom_dt_b = dt_a if (b_scalar and not a_scalar and dt_b not in float_complex_dtypes) else dt_b
+    _py_scalar_types = (builtins.bool, builtins.int, builtins.float, builtins.complex)
+
+    def _prom_scalar(dt_s: np.dtype, dt_other: np.dtype, val: Any, other_is_array: builtins.bool) -> np.dtype:
+        if other_is_array and isinstance(val, _py_scalar_types):
+            if dt_s in float_complex_dtypes:
+                return dt_s
+            if dt_other == bool_ and dt_s != bool_:
+                return dt_s
+            return dt_other
+        return dt_s
+
+    prom_dt_a = _prom_scalar(dt_a, dt_b, a, b_arr) if a_scalar and not b_scalar else dt_a
+    prom_dt_b = _prom_scalar(dt_b, dt_a, b, a_arr) if b_scalar and not a_scalar else dt_b
 
     common_code = -1
     if is_bit:
         if dt_a in (float32, float64, complex64, complex128) or dt_b in (float32, float64, complex64, complex128):
             raise TypeError(f"{op_name} is only supported for int32 and bool arrays (got {dt_a}, {dt_b})")
-        if op_name in ("bitwise_left_shift", "bitwise_right_shift"):
+        if op_name in ("bitwise_left_shift", "bitwise_right_shift") and prom_dt_a == bool_ and prom_dt_b == bool_:
+            common = np.dtype(np.int8)
+        elif op_name in ("bitwise_left_shift", "bitwise_right_shift"):
             common = _promote(prom_dt_a, prom_dt_b)
         else:
             common = bool_ if (prom_dt_a == bool_ and prom_dt_b == bool_) else _promote(prom_dt_a, prom_dt_b)
@@ -815,10 +907,20 @@ def _binary(a, b, op_name: str) -> Array:
                 return _binary(a, b, "logical_or")
             if op_name == "multiply":
                 return _binary(a, b, "logical_and")
-            common = int32
+            if op_name in ("pow", "floor_divide", "remainder", "fmod"):
+                common = np.dtype(np.int8)
+            else:
+                common = int32
             out_sem = common
         else:
             out_sem = common
+
+    if op_name == "pow" and common in _ALL_INT_DTYPES:
+        # Scalar negative integer exponents raise without any host readback; the
+        # NEP-13 Array.__array_ufunc__ path additionally validates integer exponent
+        # arrays against NumPy's negative-power rule.
+        if b_scalar and dt_b in _ALL_INT_DTYPES and int(b) < 0:
+            raise ValueError("Integers to negative integer powers are not allowed.")
 
     # Fallback for >4D broadcast shapes (GPU kernels are 4D) and complex128 powers
     # (NumPy's IEEE complex pow covers complex128).
@@ -962,7 +1064,7 @@ def _binary(a, b, op_name: str) -> Array:
             out_buf = _alloc_out(arr.device, arr.shape, out_sem)
             _c64_dispatch(
                 arr.device, "c64_binary", arr.buffer, arr.buffer, out_buf, arr.size,
-                p1=c_op, p2=0, p3=mode, f0=float(sv.real), f1=float(sv.imag),
+                p1=c_op, p2=0, p3=mode, f0=_f32_scalar(sv.real), f1=_f32_scalar(sv.imag),
             )
             return Array(out_buf, arr.shape, dtype=out_sem)
         aa = _cast(a, complex64).contiguous()
@@ -1083,7 +1185,7 @@ def _binary(a, b, op_name: str) -> Array:
                 kern = dev.cached_kernel(
                     "array/binary.slang", entry=_F32_BINARY_ENTRIES[op_name], num_buffers=3, push_bytes=64
                 )
-                push = struct.pack("<IIIf12I", n, 0, mode, float(scalar_val), *([0] * 12))
+                push = struct.pack("<IIIf12I", n, 0, mode, _f32_scalar(scalar_val), *([0] * 12))
                 kern.dispatch([arr.buffer, arr.buffer, out_buf], ((n + 1023) // 1024, 1, 1), push=push)
             else:
                 kern = dev.cached_kernel("array/typed_binary.slang", entry="typed_binary", num_buffers=3, push_bytes=80)

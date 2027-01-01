@@ -409,7 +409,16 @@ struct Acos : IUnaryOp {
 }
 struct Atan : IUnaryOp    { static float apply(float x, uint i, float p0, float p1) { return u_atan_f32(x); } }
 struct Asinh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return (x == 0.0f) ? x : asinh(x); } }
-struct Acosh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return acosh(x); } }
+static float u_acosh_f32(float x) {
+    if (isnan(x)) return x;
+    if (x < 1.0f) return asfloat(0x7FC00000u);
+    if (x == 1.0f) return 0.0f;
+    if (isinf(x)) return x;
+    if (x > 1.0e8f) return u_log_f32(x) + 0.6931471805599453f;
+    float t = x - 1.0f;
+    return u_log1p_f32(t + sqrt(t * (t + 2.0f)));
+}
+struct Acosh : IUnaryOp   { static float apply(float x, uint i, float p0, float p1) { return u_acosh_f32(x); } }
 struct Atanh : IUnaryOp {
     static float apply(float x, uint i, float p0, float p1) {
         if (isnan(x) || x == 0.0f) return x;

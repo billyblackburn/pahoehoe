@@ -515,7 +515,7 @@ def solve(a: Any, b: Any, *, device: Optional[Device] = None) -> Array:
     a_arr = _as_gpu(a, device=dev)
     b_arr = _as_gpu(b, device=dev)
     if a_arr.ndim < 2 or a_arr.shape[-2] != a_arr.shape[-1]:
-        raise ValueError(f"solve requires square (..., M, M) input (got {a_arr.shape})")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     N = a_arr.shape[-1]
     if b_arr.ndim == 1:
         if b_arr.shape[0] != N:
@@ -566,12 +566,12 @@ def inv(a: Any, *, device: Optional[Device] = None) -> Array:
     if np.issubdtype(arr.dtype, np.complexfloating):
         _complex_host_real_dtype(arr, dev, "inv")
         if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-            raise ValueError(f"inv requires square (..., N, N) input (got {arr.shape})")
+            raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
         res_np = np.linalg.inv(arr.to_numpy()).astype(arr.dtype, copy=False)
         return asarray(np.ascontiguousarray(res_np), dtype=arr.dtype, device=dev)
     arr, dt, _, _ = _linalg_dtype(arr, dev, "inv")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-        raise ValueError(f"inv requires square (..., N, N) input (got {arr.shape})")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     N = arr.shape[-1]
     id_mat = broadcast_to(eye(N, dtype=dt, device=dev), arr.shape)
     return solve(arr, id_mat, device=dev)
@@ -584,7 +584,7 @@ def slogdet(a: Any, *, device: Optional[Device] = None) -> SlogdetResult:
     if np.issubdtype(arr.dtype, np.complexfloating):
         real_dt = _complex_host_real_dtype(arr, dev, "slogdet")
         if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-            raise ValueError(f"slogdet requires square (..., N, N) input (got {arr.shape})")
+            raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
         sign_np, logabs_np = np.linalg.slogdet(arr.to_numpy())
         return SlogdetResult(
             asarray(np.asarray(sign_np, dtype=arr.dtype), dtype=arr.dtype, device=dev),
@@ -592,7 +592,7 @@ def slogdet(a: Any, *, device: Optional[Device] = None) -> SlogdetResult:
         )
     arr, dt, _, _ = _linalg_dtype(arr, dev, "slogdet")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-        raise ValueError(f"slogdet requires square (..., N, N) input (got {arr.shape})")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     N = arr.shape[-1]
     batch_shape = arr.shape[:-2]
     if N == 0:
@@ -621,7 +621,7 @@ def det(a: Any, *, device: Optional[Device] = None) -> Array:
     if np.issubdtype(arr.dtype, np.complexfloating):
         _complex_host_real_dtype(arr, dev, "det")
         if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-            raise ValueError(f"det requires square (..., N, N) input (got {arr.shape})")
+            raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
         res_np = np.asarray(np.linalg.det(arr.to_numpy()), dtype=arr.dtype)
         return asarray(res_np, dtype=arr.dtype, device=dev)
     s, logabs = slogdet(arr, device=dev)
@@ -634,18 +634,29 @@ def det(a: Any, *, device: Optional[Device] = None) -> Array:
 
 def qr(a: Any, mode: str = "reduced", *, device: Optional[Device] = None) -> Union[QRResult, Array]:
     """Compute the Householder QR factorization of matrix/batch ``a`` on GPU."""
-    if mode not in ("reduced", "complete", "r"):
-        raise ValueError(f"Unsupported mode {mode!r}; expected 'reduced', 'complete', or 'r'")
+    if mode not in ("reduced", "complete", "r", "raw"):
+        raise ValueError(f"Unsupported mode {mode!r}; expected 'reduced', 'complete', 'r', or 'raw'")
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
-    if np.issubdtype(arr.dtype, np.complexfloating):
-        _complex_host_real_dtype(arr, dev, "qr")
+    if mode == "raw" or np.issubdtype(arr.dtype, np.complexfloating):
+        if mode == "raw" and not np.issubdtype(arr.dtype, np.complexfloating):
+            arr, dt, _, _ = _linalg_dtype(arr, dev, "qr")
+        else:
+            _complex_host_real_dtype(arr, dev, "qr")
         if arr.ndim < 2:
             raise ValueError(f"qr requires at least 2D input (got shape {arr.shape})")
+        dev._record_staged("qr")
         res = np.linalg.qr(arr.to_numpy(), mode=mode)
         if mode == "r":
             r_np = np.asarray(res, dtype=arr.dtype)
             return asarray(np.ascontiguousarray(r_np), dtype=arr.dtype, device=dev)
+        if mode == "raw":
+            h_np, tau_np = res
+            dt = np.dtype(h_np.dtype)
+            return (
+                asarray(np.ascontiguousarray(h_np.astype(dt, copy=False)), dtype=dt, device=dev),
+                asarray(np.ascontiguousarray(tau_np.astype(dt, copy=False)), dtype=dt, device=dev),
+            )
         q_np, r_np = res
         return QRResult(
             asarray(np.ascontiguousarray(q_np.astype(arr.dtype, copy=False)), dtype=arr.dtype, device=dev),
@@ -727,9 +738,19 @@ def eigh(a: Any, UPLO: str = "L", *, device: Optional[Device] = None) -> EighRes
         raise ValueError(f"UPLO must be 'L' or 'U' (got {UPLO!r})")
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        real_dt = _complex_host_real_dtype(arr, dev, "eigh")
+        if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
+            raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
+        dev._record_staged("eigh")
+        w_np, v_np = np.linalg.eigh(arr.to_numpy(), UPLO=uplo)
+        return EighResult(
+            asarray(np.ascontiguousarray(w_np.astype(real_dt, copy=False)), dtype=real_dt, device=dev),
+            asarray(np.ascontiguousarray(v_np.astype(arr.dtype, copy=False)), dtype=arr.dtype, device=dev),
+        )
     arr, dt, shader, suffix = _linalg_dtype(arr, dev, "eigh")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-        raise ValueError(f"eigh requires square (..., N, N) input (got {arr.shape})")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     a3, batch_shape = _reshape_to_3d(arr)
     B, N, _ = a3.shape
     if B == 0 or N == 0:
@@ -749,9 +770,16 @@ def eigvalsh(a: Any, UPLO: str = "L", *, device: Optional[Device] = None) -> Arr
         raise ValueError(f"UPLO must be 'L' or 'U' (got {UPLO!r})")
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
+    if np.issubdtype(arr.dtype, np.complexfloating):
+        real_dt = _complex_host_real_dtype(arr, dev, "eigvalsh")
+        if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
+            raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
+        dev._record_staged("eigvalsh")
+        w_np = np.linalg.eigvalsh(arr.to_numpy(), UPLO=uplo)
+        return asarray(np.ascontiguousarray(w_np.astype(real_dt, copy=False)), dtype=real_dt, device=dev)
     arr, dt, shader, suffix = _linalg_dtype(arr, dev, "eigvalsh")
     if arr.ndim < 2 or arr.shape[-1] != arr.shape[-2]:
-        raise ValueError(f"eigvalsh requires square (..., N, N) input (got {arr.shape})")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     a3, batch_shape = _reshape_to_3d(arr)
     B, N, _ = a3.shape
     if B == 0 or N == 0:
@@ -776,7 +804,7 @@ def _eig_input(a: Any, device: Optional[Device], op: str) -> Tuple[Array, np.dty
     if arr.ndim < 2:
         raise ValueError(f"{op} requires at least 2D input (got shape {arr.shape})")
     if arr.shape[-1] != arr.shape[-2]:
-        raise ValueError(f"{op} requires square (..., N, N) input (got {arr.shape})")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     return arr, out_dt, dev
 
 
@@ -945,6 +973,7 @@ def svdvals(a: Any, *, device: Optional[Device] = None) -> Array:
 def pinv(
     a: Any,
     rcond: Any = None,
+    hermitian: builtins.bool = False,
     *,
     rtol: Any = None,
     device: Optional[Device] = None,
@@ -952,16 +981,20 @@ def pinv(
     """Compute the Moore-Penrose pseudoinverse of matrix/batch ``a`` on GPU."""
     dev = device or (_as_gpu(a).device if isinstance(a, Array) else default_device())
     arr = _as_gpu(a, device=dev)
-    if np.issubdtype(arr.dtype, np.complexfloating):
-        if arr.dtype == complex128:
+    if hermitian or np.issubdtype(arr.dtype, np.complexfloating):
+        if np.issubdtype(arr.dtype, np.complexfloating) and arr.dtype == complex128:
             _require_float64(dev, "complex128 pinv")
+        if arr.dtype == float64:
+            _require_float64(dev, "float64 pinv")
+        dev._record_staged("pinv")
         x_np = arr.to_numpy()
+        kw = {"hermitian": builtins.bool(hermitian)}
         if rtol is not None:
-            res = np.linalg.pinv(x_np, rtol=rtol)
+            res = np.linalg.pinv(x_np, rtol=rtol, **kw)
         elif rcond is not None:
-            res = np.linalg.pinv(x_np, rcond=rcond)
+            res = np.linalg.pinv(x_np, rcond=rcond, **kw)
         else:
-            res = np.linalg.pinv(x_np)
+            res = np.linalg.pinv(x_np, **kw)
         return asarray(res, dtype=arr.dtype, device=dev)
     arr, dt, _, _ = _linalg_dtype(arr, dev, "pinv")
     if arr.ndim < 2:
@@ -1143,7 +1176,7 @@ def matrix_power(x: Any, n: int, /) -> Array:
     if a.ndim < 2:
         raise ValueError(f"matrix_power requires at least 2 dimensions, got shape {a.shape}")
     if a.shape[-2] != a.shape[-1]:
-        raise ValueError(f"matrix_power requires square matrices, got shape {a.shape[-2:]}")
+        raise np.linalg.LinAlgError("Last 2 dimensions of the array must be square")
     size = a.shape[-1]
     if a.ndim > 2 and n == 0:
         ident = eye(size, dtype=a.dtype, device=a.device)
@@ -1180,6 +1213,23 @@ def vector_norm(
 ) -> Array:
     dev = device or (_as_gpu(x).device if isinstance(x, Array) else default_device())
     arr = _as_gpu(x, device=dev)
+    if ord == math.inf:
+        real_dt = float64 if arr.dtype in (float64, complex128) else float32
+        if axis is None and arr.size == 0:
+            if real_dt == float64:
+                _require_float64(dev, "float64 vector_norm")
+            return zeros((), dtype=real_dt, device=dev)
+        if axis is not None:
+            ax = _normalize_axis(int(axis), arr.ndim)
+            if arr.shape[ax] == 0:
+                out_shape = list(arr.shape)
+                if keepdims:
+                    out_shape[ax] = 1
+                else:
+                    del out_shape[ax]
+                if real_dt == float64:
+                    _require_float64(dev, "float64 vector_norm")
+                return zeros(tuple(out_shape), dtype=real_dt, device=dev)
     if np.issubdtype(arr.dtype, np.complexfloating):
         real_dt = _complex_host_real_dtype(arr, dev, "vector_norm")
         a_np = np.abs(arr.to_numpy())
@@ -1267,6 +1317,8 @@ def norm(
     dev = device or (_as_gpu(x).device if isinstance(x, Array) else default_device())
     arr = _as_gpu(x, device=dev)
     if axis is None:
+        if ord is not None and arr.ndim not in (1, 2):
+            raise ValueError("Improper number of dimensions to norm.")
         if arr.ndim == 2 and ord not in (None,):
             return matrix_norm(arr, ord=ord, keepdims=keepdims, device=dev)
         if arr.ndim == 2 and ord is None:

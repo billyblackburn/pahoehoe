@@ -85,21 +85,36 @@ def test_cumulative_nep18_and_ufunc_accumulate(dev):
             rtol=2e-3,
             atol=2e-3,
         )
-        ref_sum = (
-            np.cumulative_sum(x_np, axis=ax, include_initial=True)
-            if ax is not None
-            else np.cumulative_sum(x_np.ravel(), include_initial=True)
-        )
+        if ax is None:
+            # NumPy's cumulative_sum/prod require an explicit axis for >1-D inputs.
+            with pytest.raises(ValueError):
+                np.cumulative_sum(x, axis=None)
+            with pytest.raises(ValueError):
+                np.cumulative_prod(x, axis=None)
+            x1_np = x_np.ravel()
+            x1 = pahoe.asarray(x1_np, device=dev)
+            np.testing.assert_allclose(
+                np.cumulative_sum(x1, include_initial=True).to_numpy(),
+                np.cumulative_sum(x1_np, include_initial=True),
+                rtol=1e-4,
+                atol=2e-3,
+            )
+            ref_prod = np.cumulative_prod(np.clip(x1_np, -0.9, 0.9).astype(np.float32))
+            np.testing.assert_allclose(
+                np.cumulative_prod(pahoe.asarray(np.clip(x1_np, -0.9, 0.9).astype(np.float32), device=dev)).to_numpy(),
+                ref_prod,
+                rtol=2e-3,
+                atol=2e-3,
+            )
+            continue
+        ref_sum = np.cumulative_sum(x_np, axis=ax, include_initial=True)
         np.testing.assert_allclose(
             np.cumulative_sum(x, axis=ax, include_initial=True).to_numpy(),
             ref_sum,
             rtol=1e-4,
             atol=2e-3,
         )
-        ref_prod = np.cumulative_prod(
-            (np.clip(x_np, -0.9, 0.9).astype(np.float32) if ax is not None else np.clip(x_np, -0.9, 0.9).astype(np.float32).ravel()),
-            axis=ax,
-        )
+        ref_prod = np.cumulative_prod(np.clip(x_np, -0.9, 0.9).astype(np.float32), axis=ax)
         np.testing.assert_allclose(
             np.cumulative_prod(pahoe.asarray(np.clip(x_np, -0.9, 0.9), device=dev), axis=ax).to_numpy(),
             ref_prod,
@@ -893,8 +908,15 @@ def test_nan_quantiles_and_empty_errors(dev):
         pahoe.quantile(x, 1.5)
     with pytest.raises(ValueError):
         pahoe.percentile(x, 101)
-    with pytest.raises(NotImplementedError):
-        pahoe.quantile(x, 0.5, method="weibull")
+    # Full Hyndman-Fan method surface now runs on GPU (including weibull).
+    for method in (
+        "inverted_cdf", "averaged_inverted_cdf", "closest_observation",
+        "interpolated_inverted_cdf", "hazen", "weibull",
+        "median_unbiased", "normal_unbiased",
+    ):
+        got = pahoe.quantile(x, 0.37, axis=1, method=method).to_numpy()
+        ref = np.quantile(x.to_numpy(), 0.37, axis=1, method=method)
+        np.testing.assert_allclose(got, ref, rtol=2e-5, atol=2e-5, equal_nan=True)
     with pytest.raises(NotImplementedError):
         pahoe.quantile(x, 0.5, weights=x)
 

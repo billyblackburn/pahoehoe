@@ -806,7 +806,7 @@ def _ufunc_spacing(x: Any) -> "Array":
 
 def _ufunc_bitwise_count(x: Any) -> "Array":
     arr = _as_gpu(x)
-    if not np.issubdtype(arr.dtype, np.integer):
+    if not (np.issubdtype(arr.dtype, np.integer) or arr.dtype == np.dtype(np.bool_)):
         raise TypeError("ufunc 'bitwise_count' not supported for the input types")
     arr.device._record_staged("bitwise_count")
     return asarray(np.bitwise_count(arr.to_numpy()), dtype=uint8, device=arr.device)

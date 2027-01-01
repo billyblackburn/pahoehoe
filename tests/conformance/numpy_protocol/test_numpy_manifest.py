@@ -566,7 +566,7 @@ def test_strict_guardrail_edge_cases(dev):
         cc_ref = np.corrcoef(zv_np)
     np.testing.assert_allclose(np.corrcoef(zv).to_numpy(), cc_ref, rtol=1e-5, atol=1e-5, equal_nan=True)
 
-    # nanargmax / nanargmin keepdims & complex deferral
+    # nanargmax / nanargmin keepdims & complex staging
     xn_np = np.array([[np.nan, 2.0, 5.0], [3.0, np.nan, 1.0]], dtype=np.float32)
     xn = pahoe.asarray(xn_np, device=dev)
     np.testing.assert_array_equal(
@@ -575,8 +575,9 @@ def test_strict_guardrail_edge_cases(dev):
     np.testing.assert_array_equal(
         np.nanargmin(xn, axis=1, keepdims=True).to_numpy(), np.nanargmin(xn_np, axis=1, keepdims=True)
     )
-    with pytest.raises(TypeError):
-        np.nanargmax(c)
+    # Complex nanargmax/nanargmin take the stats-visible NumPy staging path.
+    for fn in (np.nanargmax, np.nanargmin):
+        np.testing.assert_array_equal(fn(c).to_numpy(), fn(c_np))
 
     # array_split with duplicate and negative index-array split points
     v10_np = np.arange(10, dtype=np.float32)

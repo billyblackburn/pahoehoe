@@ -243,39 +243,111 @@ void quantile_rows(uint3 tid : SV_DispatchThreadID) {
         Out[row] = asuint(asfloat(0x7FC00000u));
         return;
     }
-    float vp = pc.q * float(n - 1u);
-    uint lo = uint(floor(vp));
-    if (lo >= n) lo = n - 1u;
-    uint hi = (lo + 1u < n) ? (lo + 1u) : lo;
-    float frac = vp - float(lo);
+    float nf = float(n);
+    float q = pc.q;
+    uint method = pc.method;
+    float lo_f = 0.0f;
+    float hi_f = 0.0f;
+    float gamma = 0.0f;
+    bool discrete = false;
+    float idx_f = 0.0f;
+
+    if (method == 0u || method == 5u) {
+        // linear / median (continuous linear interpolation at 0.5 for median)
+        float qq = (method == 5u) ? 0.5f : q;
+        float vp = (nf - 1.0f) * qq;
+        if (vp < 0.0f) { lo_f = 0.0f; hi_f = 0.0f; }
+        else if (vp >= nf - 1.0f) { lo_f = nf - 1.0f; hi_f = nf - 1.0f; }
+        else { lo_f = floor(vp); hi_f = lo_f + 1.0f; gamma = vp - lo_f; }
+    } else if (method == 1u) {
+        // lower
+        discrete = true;
+        idx_f = floor((nf - 1.0f) * q);
+    } else if (method == 2u) {
+        // higher
+        discrete = true;
+        idx_f = ceil((nf - 1.0f) * q);
+    } else if (method == 3u) {
+        // midpoint
+        float b = (nf - 1.0f) * q;
+        float fl = floor(b);
+        float ce = ceil(b);
+        float vp = 0.5f * (fl + ce);
+        if (vp < 0.0f) { lo_f = 0.0f; hi_f = 0.0f; }
+        else if (vp >= nf - 1.0f) { lo_f = nf - 1.0f; hi_f = nf - 1.0f; }
+        else { lo_f = floor(vp); hi_f = lo_f + 1.0f; gamma = (fl == ce) ? 0.0f : 0.5f; }
+    } else if (method == 4u) {
+        // nearest (ties to even index, matching NumPy's np.around)
+        float vp = (nf - 1.0f) * q;
+        float base_idx = floor(vp);
+        float frac_idx = vp - base_idx;
+        float near_idx;
+        if (frac_idx < 0.5f) near_idx = base_idx;
+        else if (frac_idx > 0.5f) near_idx = base_idx + 1.0f;
+        else near_idx = ((uint(base_idx) & 1u) == 0u) ? base_idx : base_idx + 1.0f;
+        discrete = true;
+        idx_f = near_idx;
+    } else if (method == 6u) {
+        // inverted_cdf
+        float v = nf * q - 1.0f;
+        float fl = floor(v);
+        float frac = v - fl;
+        discrete = true;
+        idx_f = (frac == 0.0f) ? fl : fl + 1.0f;
+    } else if (method == 7u) {
+        // averaged_inverted_cdf
+        float vp = nf * q - 1.0f;
+        if (vp < 0.0f) { lo_f = 0.0f; hi_f = 0.0f; }
+        else if (vp >= nf - 1.0f) { lo_f = nf - 1.0f; hi_f = nf - 1.0f; }
+        else {
+            lo_f = floor(vp); hi_f = lo_f + 1.0f;
+            float frac_v = vp - lo_f;
+            gamma = (frac_v == 0.0f) ? 0.5f : 1.0f;
+        }
+    } else if (method == 8u) {
+        // closest_observation (ties to even order statistic)
+        float v = nf * q - 1.5f;
+        float fl = floor(v);
+        float frac = v - fl;
+        int fi = int(fl);
+        bool odd = ((fi < 0 ? -fi : fi) & 1) == 1;
+        discrete = true;
+        idx_f = (frac == 0.0f && odd) ? fl : fl + 1.0f;
+    } else {
+        // continuous Hyndman-Fan types 4,5,6,8,9
+        float vp;
+        if (method == 9u) vp = nf * q - 1.0f;
+        else if (method == 10u) vp = nf * q - 0.5f;
+        else if (method == 11u) vp = (nf + 1.0f) * q - 1.0f;
+        else if (method == 12u) vp = nf * q + (1.0f + q) / 3.0f - 1.0f;
+        else vp = nf * q + (3.0f + 2.0f * q) / 8.0f - 1.0f;
+        if (vp < 0.0f) { lo_f = 0.0f; hi_f = 0.0f; }
+        else if (vp >= nf - 1.0f) { lo_f = nf - 1.0f; hi_f = nf - 1.0f; }
+        else { lo_f = floor(vp); hi_f = lo_f + 1.0f; gamma = vp - lo_f; }
+    }
+
+    uint lo;
+    uint hi;
+    if (discrete) {
+        if (idx_f < 0.0f) idx_f = 0.0f;
+        if (idx_f >= nf) idx_f = nf - 1.0f;
+        lo = uint(idx_f);
+        hi = lo;
+    } else {
+        if (lo_f < 0.0f) lo_f = 0.0f;
+        if (lo_f >= nf) lo_f = nf - 1.0f;
+        if (hi_f < 0.0f) hi_f = 0.0f;
+        if (hi_f >= nf) hi_f = nf - 1.0f;
+        lo = uint(lo_f);
+        hi = uint(hi_f);
+    }
     float x0 = asfloat(In0[base + lo]);
     float x1 = asfloat(In0[base + hi]);
     float val;
-    if (pc.method == 0u) {
-        val = x0 + (x1 - x0) * frac;
-    } else if (pc.method == 1u) {
-        val = x0;
-    } else if (pc.method == 2u) {
-        val = x1;
-    } else if (pc.method == 3u) {
-        val = 0.5f * (x0 + x1);
-    } else if (pc.method == 5u) {
-        // NumPy median(): a[n/2] when odd (frac==0), 0.5*(x0+x1) when even.
-        val = (frac == 0.0f) ? x0 : (0.5f * (x0 + x1));
+    if (method == 5u) {
+        val = (lo == hi || gamma == 0.0f) ? x0 : (0.5f * (x0 + x1));
     } else {
-        // NumPy's nearest method rounds half-way cases to the nearest even index.
-        float base_idx = floor(vp);
-        float frac_idx = vp - base_idx;
-        uint near_idx;
-        if (frac_idx < 0.5f) {
-            near_idx = uint(base_idx);
-        } else if (frac_idx > 0.5f) {
-            near_idx = uint(base_idx + 1.0f);
-        } else {
-            near_idx = ((uint(base_idx) & 1u) == 0u) ? uint(base_idx) : uint(base_idx + 1u);
-        }
-        if (near_idx >= n) near_idx = n - 1u;
-        val = asfloat(In0[base + near_idx]);
+        val = x0 + (x1 - x0) * gamma;
     }
     Out[row] = asuint(val);
 }

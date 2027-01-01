@@ -411,8 +411,11 @@ def take_along_axis(arr: Any, indices: Any, axis: Any = _NO_VALUE) -> Array:
             idx.shape[d] if d == ax else builtins.max(x.shape[d], idx.shape[d]) for d in range(x.ndim)
         )
         x_shape_b = tuple(x.shape[d] if d == ax else b_shape[d] for d in range(x.ndim))
-        x_b = np.broadcast_to(x_np, x_shape_b)
-        idx_b = np.broadcast_to(idx_np, b_shape)
+        try:
+            x_b = np.broadcast_to(x_np, x_shape_b)
+            idx_b = np.broadcast_to(idx_np, b_shape)
+        except ValueError as exc:
+            raise IndexError("shape mismatch: indexing arrays could not be broadcast together") from exc
         idx_b = _host_normalize_indices(idx_b, x_b.shape[ax], "raise")
         res = np.take_along_axis(x_b, idx_b, axis=ax)
         return _array_from_numpy(res, x.dtype, dev)
@@ -425,10 +428,13 @@ def take_along_axis(arr: Any, indices: Any, axis: Any = _NO_VALUE) -> Array:
         idx.shape[d] if d == ax else builtins.max(x.shape[d], idx.shape[d]) for d in range(x.ndim)
     )
     x_shape_b = tuple(x.shape[d] if d == ax else b_shape[d] for d in range(x.ndim))
-    if x.shape != x_shape_b:
-        x = broadcast_to(x, x_shape_b)
-    if idx.shape != b_shape:
-        idx = broadcast_to(idx, b_shape)
+    try:
+        if x.shape != x_shape_b:
+            x = broadcast_to(x, x_shape_b)
+        if idx.shape != b_shape:
+            idx = broadcast_to(idx, b_shape)
+    except ValueError as exc:
+        raise IndexError("shape mismatch: indexing arrays could not be broadcast together") from exc
 
     src_axis = x.shape[ax]
     _check_index_bounds(idx, src_axis, "raise")

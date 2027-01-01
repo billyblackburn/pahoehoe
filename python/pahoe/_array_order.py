@@ -71,7 +71,21 @@ _KEY_MAPS = {float32: "KeyF32", int32: "KeyI32", bool_: "KeyBool"}
 _KEY_MAPS_EQ = {float32: "KeyF32Eq", int32: "KeyI32", bool_: "KeyBool"}
 _KEY_MAPS_64 = {float64: "KeyF64"}
 _KEY_MAPS_EQ_64 = {float64: "KeyF64Eq"}
-_QUANTILE_METHODS = {"linear": 0, "lower": 1, "higher": 2, "midpoint": 3, "nearest": 4}
+_QUANTILE_METHODS = {
+    "linear": 0,
+    "lower": 1,
+    "higher": 2,
+    "midpoint": 3,
+    "nearest": 4,
+    "inverted_cdf": 6,
+    "averaged_inverted_cdf": 7,
+    "closest_observation": 8,
+    "interpolated_inverted_cdf": 9,
+    "hazen": 10,
+    "weibull": 11,
+    "median_unbiased": 12,
+    "normal_unbiased": 13,
+}
 _RANK_METHODS = {"average": 0, "min": 1, "max": 2, "ordinal": 3, "dense": 4}
 
 UniqueCountsResult = collections.namedtuple("UniqueCountsResult", ["values", "counts"])
@@ -353,7 +367,12 @@ def _sort_2d(
 
 
 def _sort_axis_core(
-    x: Array, axis: Optional[int], *, carry_indices: builtins.bool, want_values: builtins.bool = True
+    x: Array,
+    axis: Optional[int],
+    *,
+    carry_indices: builtins.bool,
+    want_values: builtins.bool = True,
+    equality_keys: builtins.bool = False,
 ) -> Tuple[Optional[Array], Optional[Array]]:
     x = _as_gpu(x)
     if _is_host_int_dtype(x.dtype) or _is_complex_dtype(x.dtype):
@@ -381,7 +400,7 @@ def _sort_axis_core(
             vals = Array(_alloc_out(x.device, (0,), x.dtype), (0,), dtype=x.dtype) if want_values else None
             idxs = Array(_alloc_out(x.device, (0,), int32), (0,), dtype=int32) if carry_indices else None
             return vals, idxs
-        vals2, idxs2 = _sort_2d(x.reshape((1, x.size)), carry_indices=carry_indices, want_values=want_values)
+        vals2, idxs2 = _sort_2d(x.reshape((1, x.size)), carry_indices=carry_indices, want_values=want_values, equality_keys=equality_keys)
         vals = vals2.reshape((x.size,)) if vals2 is not None else None
         idxs = idxs2.reshape((x.size,)) if idxs2 is not None else None
         return vals, idxs
@@ -403,7 +422,7 @@ def _sort_axis_core(
             inv_list[old_ax] = new_pos
         inv = tuple(inv_list)
     x2 = permuted.reshape((rows, L))
-    vals2, idxs2 = _sort_2d(x2, carry_indices=carry_indices, want_values=want_values)
+    vals2, idxs2 = _sort_2d(x2, carry_indices=carry_indices, want_values=want_values, equality_keys=equality_keys)
 
     def restore(a: Optional[Array]) -> Optional[Array]:
         if a is None:
@@ -433,6 +452,10 @@ def sort(x: Array, axis: Optional[int] = -1, *, descending: builtins.bool = Fals
         if descending:
             res = np.invert(res)
         return _array_from_numpy(res, x.dtype, x.device)
+    if descending and x.dtype in (float32, float64):
+        vals, _ = _sort_axis_core(negative(x), axis, carry_indices=False, want_values=True)
+        assert vals is not None
+        return negative(vals)
     vals, _ = _sort_axis_core(x, axis, carry_indices=False, want_values=True)
     assert vals is not None
     if descending:
@@ -456,7 +479,7 @@ def argsort(
             return _array_from_numpy(idx_np, int32, x.device)
         if x.dtype in (float32, float64):
             key = negative(x)
-            _, idxs = _sort_axis_core(key, axis, carry_indices=True, want_values=False)
+            _, idxs = _sort_axis_core(key, axis, carry_indices=True, want_values=False, equality_keys=True)
             assert idxs is not None
             return idxs
         if x.dtype in (int32, bool_):
@@ -481,7 +504,13 @@ def argsort(
         key = np.invert(arr) if descending else arr
         idx_np = np.argsort(key, axis=axis, kind=kind)
         return _array_from_numpy(idx_np, int32, x.device)
-    _, idxs = _sort_axis_core(x, axis, carry_indices=True, want_values=False)
+    _, idxs = _sort_axis_core(
+        x,
+        axis,
+        carry_indices=True,
+        want_values=False,
+        equality_keys=x.dtype in (float32, float64),
+    )
     assert idxs is not None
     if descending:
         idxs = flip(idxs, axis=0 if axis is None else _normalize_axis(axis, x.ndim))
@@ -1600,6 +1629,8 @@ def histogram(
             else:
                 lo = float(min(x_flat).to_numpy())
                 hi = float(max(x_flat).to_numpy())
+                if not (math.isfinite(lo) and math.isfinite(hi)) or builtins.bool(any(isnan(x_flat)).to_numpy()):
+                    raise ValueError(f"autodetected range of [{lo}, {hi}] is not finite")
                 if lo == hi:
                     lo -= 0.5
                     hi += 0.5
@@ -1616,8 +1647,13 @@ def histogram(
             edges_np = np.linspace(lo, hi, nb + 1, dtype=np.float32)
             edges = asarray(edges_np, device=dev)
         widths = diff(edges, n=1)
+        edges_out = edges
     else:
-        edges = _as_gpu(bins, device=dev)
+        if isinstance(bins, Array):
+            edges_out = _as_gpu(bins, device=dev)
+        else:
+            edges_out = asarray(np.asarray(bins), device=dev)
+        edges = edges_out
         if edges.ndim != 1 or edges.size < 2:
             raise ValueError("bins must be an integer or a 1-D array of bin edges")
         if edges.dtype != work_dtype:
@@ -1700,8 +1736,8 @@ def histogram(
             h = _cast(out, float64) if out.dtype != float64 else out
             tot = sum(h)
             h = where(tot == 0.0, 0.0, h / (tot * widths))
-            return h, edges
-        return out, edges
+            return h, edges_out
+        return out, edges_out
 
     out = zeros((nb,), dtype=float32 if weighted else int32, device=dev)
     if n > 0:
@@ -1723,8 +1759,8 @@ def histogram(
             h = h / (float(total) * widths)
         else:
             h = zeros((nb,), dtype=float32, device=dev)
-        return h, edges
-    return out, edges
+        return h, edges_out
+    return out, edges_out
 
 
 def digitize(x: Any, bins: Any, right: builtins.bool = False) -> Array:

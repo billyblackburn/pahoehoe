@@ -4,6 +4,15 @@ All notable changes to `pahoehoe` are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **Semantic conformance audit fixes (NumPy NEP-13/18 + Array API edge cases):**
+  - Scalar/bool promotion: preserved strong NumPy scalar dtypes (`np.float64`/`np.int64` etc.) and fixed bool-array arithmetic with non-bool scalars (values no longer computed in bool); bool `abs`/`square`/`conj`/shifts/`floor_divide`/`reciprocal`/`bitwise_count` and missing bool-domain errors now match NumPy; integer negative powers raise `ValueError`; huge Python float scalars overflow to `±inf`/promote like NumPy instead of raising `OverflowError`.
+  - Complex numerics: fixed `var`/`std` to compute real `mean(|x-mean|²)` with real output dtype, fixed complex `nanmean`/`nanvar`/`nanstd`/`nansum`/`nanprod`/`nanmax`/`nanmin`/`nanarg*`, fixed `np.vdot` conjugation and scalar-shape validation, and added `complex128` `mean`; complex ordering/logical/max/min/arg* take a stats-visible `staged_ops` NumPy path.
+  - Reductions/reductions kwargs: `ddof`/`correction` mutual exclusion and clamped-denominator `inf` behavior, 0-D scalar reduction axis rules, NEP-18 `np.sum`/`np.prod`/`nan*` NumPy `int64`/`uint64` accumulators (Array API accumulators unchanged), and NEP-13 float-only unary ufuncs promote `int32+` to `float64` on `shaderFloat64` devices (fixing `sin(uint32)` and `acosh` negative/overflow domains; hardened `acosh` float32 shader).
+  - Sorting/quantiles: descending float `sort` places NaNs last, stable `argsort` preserves signed-zero tie order, all 13 Hyndman–Fan `quantile`/`percentile`/`nan*` methods run on GPU, and NEP-18 `np.quantile`/`percentile`/`median` follow NumPy dtype promotion.
+  - Shape/histogram/linalg/FFT: `np.split` negative/float split points, `np.roll` tuple shifts, sparse `np.meshgrid`, `np.ravel(order="F")`, `np.diff` `n=0`/`axis=None`/prepend dtype, `np.cumulative_sum`/`prod` explicit-axis requirement, `np.stack(axis=None)` error, tuple `atleast_*`/`gradient`, histogram NaN autodetect range + string bins + bin-edge dtype preservation, weighted `np.bincount` float64, `pinv(hermitian=True)`, complex `eigh`/`eigvalsh`, `qr(mode="raw")`, norm dimension/empty checks, `LinAlgError` square validation, and `rfft` complex-input rejection.
+  - Added `tests/conformance/numpy_protocol/test_semantic_conformance_regressions.py` and updated `docs/standards/numpy-differences.md` / `numpy-protocol.md` with the scalar/accumulator/quantile rules and remaining strict guardrails.
+
 ## [0.6.1] - 2026-12-31
 
 Fusion and runtime-overhead release — adds explicit `@pahoe.fuse` single-kernel fusion for NumPy elementwise chains and terminal reductions, trims per-dispatch Python overhead (`k(kwargs)` 14.7 µs, `_dispatch_fast` 7.4 µs) and removes batched buffer-pool churn, fixes CPU DLPack `stream=` validation across NumPy versions, and completes release/packaging hygiene (PEP 639 license metadata, bundled notices, Python 3.10/3.11 wheel CI, trimmed sdist).

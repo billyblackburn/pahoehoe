@@ -178,6 +178,18 @@ def _promote_f64(dt: np.dtype, dev: Any) -> np.dtype:
     return _normalize_dtype(dt)
 
 
+def _numpy_accum_dtype(dt: np.dtype) -> np.dtype:
+    """NumPy's default sum/prod accumulator dtype (bool promotes to int64)."""
+    dt = np.dtype(dt)
+    if dt == np.dtype(np.bool_):
+        return np.dtype(np.int64)
+    if np.issubdtype(dt, np.signedinteger) and dt.itemsize < 8:
+        return np.dtype(np.int64)
+    if np.issubdtype(dt, np.unsignedinteger) and dt.itemsize < 8:
+        return np.dtype(np.uint64)
+    return dt
+
+
 def _make_reduce_handler(
     fn: Callable[..., Any],
     *,
@@ -185,12 +197,32 @@ def _make_reduce_handler(
     accept_dtype: builtins.bool = False,
     promote_int_to_float64: builtins.bool = False,
     is_nan: builtins.bool = False,
+    numpy_accum: builtins.bool = False,
 ):
     def handler(a, axis=None, dtype=None, out=None, keepdims=_NO_VALUE, initial=_NO_VALUE, where=_NO_VALUE):
         if out is not None and not isinstance(out, Array):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
         arr = _as_gpu(a)
+        if _is_complex_dtype(arr.dtype) and op_name in ("max", "min"):
+            if is_nan:
+                fn_np = np.nanmax if op_name == "max" else np.nanmin
+            else:
+                fn_np = np.max if op_name == "max" else np.min
+            call_kw: dict[str, Any] = {"axis": axis, "keepdims": kd}
+            if initial is not _NO_VALUE and initial is not None:
+                call_kw["initial"] = initial
+            if where is not _NO_VALUE and where is not None and where is not True:
+                call_kw["where"] = where
+            res = _stage_np_call(arr.device, op_name, fn_np, (arr,), call_kw)
+            if not isinstance(res, Array):
+                res = asarray(np.asarray(res), device=arr.device)
+            return _maybe_out(res, out)
+        if numpy_accum and dtype is None and not np.issubdtype(arr.dtype, np.inexact):
+            target = _normalize_dtype(_numpy_accum_dtype(arr.dtype))
+            if target != arr.dtype:
+                arr = _cast(arr, target)
+                a = arr
         if promote_int_to_float64 and dtype is None and not np.issubdtype(arr.dtype, np.inexact):
             a = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
             arr = a
@@ -225,14 +257,21 @@ def _make_reduce_handler(
 
 
 def _make_var_std_handler(fn: Callable[..., Any], *, is_std: builtins.bool, is_nan: builtins.bool = False):
-    def handler(a, axis=None, dtype=None, out=None, ddof=0, keepdims=_NO_VALUE, *, mean=_NO_VALUE, where=_NO_VALUE, correction=_NO_VALUE):
+    def handler(a, axis=None, dtype=None, out=None, ddof=_NO_VALUE, keepdims=_NO_VALUE, *, mean=_NO_VALUE, where=_NO_VALUE, correction=_NO_VALUE):
         if out is not None and not isinstance(out, Array):
             return NotImplemented
+        if ddof is not _NO_VALUE and correction is not _NO_VALUE:
+            raise ValueError("ddof and correction can't be provided simultaneously.")
         arr = _as_gpu(a)
         if dtype is None and not np.issubdtype(arr.dtype, np.inexact):
             arr = _cast(arr, _promote_f64(np.dtype(np.float64), arr.device))
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
-        corr = ddof if correction is _NO_VALUE else correction
+        if correction is not _NO_VALUE:
+            corr = correction
+        elif ddof is not _NO_VALUE:
+            corr = ddof
+        else:
+            corr = 0.0
         has_where = where is not _NO_VALUE and where is not None and where is not True
         has_mean = mean is not _NO_VALUE and mean is not None
         if dtype is not None or has_where or has_mean:
@@ -257,19 +296,26 @@ def _make_argext_handler(fn: Callable[..., Any]):
         if out is not None and not isinstance(out, Array):
             return NotImplemented
         kd = False if keepdims is _NO_VALUE else bool(keepdims)
+        arr = _as_gpu(a)
+        if _is_complex_dtype(arr.dtype):
+            fn_np = np.argmax if fn is argmax else np.argmin
+            res = _stage_np_call(arr.device, fn_np.__name__, fn_np, (arr,), {"axis": axis, "keepdims": kd})
+            if not isinstance(res, Array):
+                res = asarray(np.asarray(res), dtype=int32, device=arr.device)
+            return _maybe_out(res, out)
         return _maybe_out(fn(a, axis=axis, keepdims=kd), out)
     return handler
 
 
-_implements(np.sum)(_make_reduce_handler(sum, op_name="sum", accept_dtype=True))
-_implements(np.prod)(_make_reduce_handler(prod, op_name="prod", accept_dtype=True))
+_implements(np.sum)(_make_reduce_handler(sum, op_name="sum", accept_dtype=True, numpy_accum=True))
+_implements(np.prod)(_make_reduce_handler(prod, op_name="prod", accept_dtype=True, numpy_accum=True))
 _implements(np.mean)(_make_reduce_handler(mean, op_name="mean", accept_dtype=True, promote_int_to_float64=True))
 _implements(np.max, getattr(np, "amax", None))(_make_reduce_handler(max, op_name="max"))
 _implements(np.min, getattr(np, "amin", None))(_make_reduce_handler(min, op_name="min"))
 _implements(np.all)(_make_reduce_handler(all, op_name="all"))
 _implements(np.any)(_make_reduce_handler(any, op_name="any"))
-_implements(np.nansum)(_make_reduce_handler(nansum, op_name="sum", accept_dtype=True, is_nan=True))
-_implements(np.nanprod)(_make_reduce_handler(nanprod, op_name="prod", accept_dtype=True, is_nan=True))
+_implements(np.nansum)(_make_reduce_handler(nansum, op_name="sum", accept_dtype=True, is_nan=True, numpy_accum=True))
+_implements(np.nanprod)(_make_reduce_handler(nanprod, op_name="prod", accept_dtype=True, is_nan=True, numpy_accum=True))
 _implements(np.nanmean)(_make_reduce_handler(nanmean, op_name="mean", accept_dtype=True, promote_int_to_float64=True, is_nan=True))
 _implements(np.nanmax)(_make_reduce_handler(nanmax, op_name="max", is_nan=True))
 _implements(np.nanmin)(_make_reduce_handler(nanmin, op_name="min", is_nan=True))
@@ -335,9 +381,11 @@ def _np_reshape(a, shape=_NO_VALUE, order="C", *, copy=None, **kwargs):
 
 @_implements(np.ravel)
 def _np_ravel(a, order="C"):
-    if order != "C":
+    if order not in ("C", "F", "A", "K"):
         return NotImplemented
-    return ravel(a)
+    if order == "C":
+        return ravel(a)
+    return _as_gpu(a).ravel(order=order)
 
 
 @_implements(np.squeeze)
@@ -404,6 +452,14 @@ def _np_hstack(tup, *, dtype=None, casting="same_kind"):
 
 @_implements(np.split)
 def _np_split(ary, indices_or_sections, axis=0):
+    if isinstance(indices_or_sections, (float, np.floating)):
+        arr = _as_gpu(ary)
+        ax = _normalize_axis(axis, arr.ndim)
+        dim = arr.shape[ax]
+        n = dim // indices_or_sections
+        if n * indices_or_sections != dim:
+            raise ValueError("array split does not result in an equal division")
+        return _np_array_split(ary, indices_or_sections, axis=axis)
     return split(ary, indices_or_sections, axis=axis)
 
 
@@ -623,9 +679,7 @@ def _np_trace(a, offset=0, axis1=0, axis2=1, dtype=None, out=None):
 
 @_implements(np.meshgrid)
 def _np_meshgrid(*xi, copy=True, sparse=False, indexing="xy"):
-    if sparse:
-        return NotImplemented
-    return tuple(meshgrid(*xi, indexing=indexing))
+    return tuple(meshgrid(*xi, indexing=indexing, sparse=builtins.bool(sparse)))
 
 
 @_implements(np.copy)
@@ -762,24 +816,38 @@ def _np_cumprod(a, axis=None, dtype=None, out=None):
 def _np_cumulative_sum(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
     if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return _maybe_out(cumsum(x, axis=axis, dtype=dtype, include_initial=include_initial), out)
+    arr = _as_gpu(x)
+    if axis is None and arr.ndim > 1:
+        raise ValueError("For arrays which have more than one dimension ``axis`` argument is required.")
+    return _maybe_out(cumsum(arr, axis=axis, dtype=dtype, include_initial=include_initial), out)
 
 
 @_implements(getattr(np, "cumulative_prod", None))
 def _np_cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
     if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return _maybe_out(cumprod(x, axis=axis, dtype=dtype, include_initial=include_initial), out)
+    arr = _as_gpu(x)
+    if axis is None and arr.ndim > 1:
+        raise ValueError("For arrays which have more than one dimension ``axis`` argument is required.")
+    return _maybe_out(cumprod(arr, axis=axis, dtype=dtype, include_initial=include_initial), out)
 
 
 @_implements(np.diff)
 def _np_diff(a, n=1, axis=-1, prepend=_NO_VALUE, append=_NO_VALUE):
-    return diff(a, n=n, axis=axis, prepend=prepend, append=append)
+    n_int = int(n)
+    if n_int < 0:
+        raise ValueError(f"order must be non-negative but got {n}")
+    if n_int == 0:
+        return copy(_as_gpu(a))
+    if axis is None:
+        raise TypeError("'NoneType' object cannot be interpreted as an integer")
+    return diff(a, n=n_int, axis=axis, prepend=prepend, append=append)
 
 
 @_implements(np.gradient)
 def _np_gradient(f, *varargs, axis=None, edge_order=1):
-    return gradient(f, *varargs, axis=axis, edge_order=edge_order)
+    res = gradient(f, *varargs, axis=axis, edge_order=edge_order)
+    return tuple(res) if isinstance(res, list) else res
 
 
 @_implements(np.trapezoid, getattr(np, "trapz", None))
@@ -864,25 +932,59 @@ def _np_unique_all(x):
     return unique_all(x)
 
 
+def _numpy_quantile_dtype(arr: Array, fn: Any, q: Any, method: str, *, percentile: builtins.bool = False) -> np.dtype:
+    """Probe NumPy's result dtype rule on a 1-element dummy (no device data read)."""
+    dummy = np.zeros((1,), dtype=arr.dtype)
+    with np.errstate(all="ignore"):
+        if percentile:
+            ref = fn(dummy, q, method=method)
+        else:
+            ref = fn(dummy, q, method=method)
+    return _normalize_dtype(np.asarray(ref).dtype)
+
+
+def _quantile_result_to_numpy_dtype(res: Array, arr: Array, q: Any, method: str, *, percentile: builtins.bool = False) -> Array:
+    fn = np.percentile if percentile else np.quantile
+    try:
+        target = _numpy_quantile_dtype(arr, fn, q, method, percentile=percentile)
+    except Exception:
+        return res
+    target = _promote_f64(target, res.device)
+    if target != res.dtype:
+        res = _cast(res, target)
+    return res
+
+
 @_implements(np.quantile)
 def _np_quantile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=False, *, weights=None):
     if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
-    return _maybe_out(quantile(a, q, axis=axis, method=method, keepdims=keepdims), out)
+    arr = _as_gpu(a)
+    res = quantile(arr, q, axis=axis, method=method, keepdims=keepdims)
+    res = _quantile_result_to_numpy_dtype(res, arr, q, method)
+    return _maybe_out(res, out)
 
 
 @_implements(np.percentile)
 def _np_percentile(a, q, axis=None, out=None, overwrite_input=False, method="linear", keepdims=False, *, weights=None):
     if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
-    return _maybe_out(percentile(a, q, axis=axis, method=method, keepdims=keepdims), out)
+    arr = _as_gpu(a)
+    res = percentile(arr, q, axis=axis, method=method, keepdims=keepdims)
+    res = _quantile_result_to_numpy_dtype(res, arr, q, method, percentile=True)
+    return _maybe_out(res, out)
 
 
 @_implements(np.median)
 def _np_median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
     if out is not None and not isinstance(out, Array):
         return NotImplemented
-    return _maybe_out(median(a, axis=axis, keepdims=keepdims), out)
+    arr = _as_gpu(a)
+    res = median(arr, axis=axis, keepdims=keepdims)
+    target = _promote_f64(_normalize_dtype(np.median(np.zeros((1,), dtype=arr.dtype)).dtype), res.device)
+    if target != res.dtype:
+        res = _cast(res, target)
+    return _maybe_out(res, out)
 
 
 @_implements(np.nanmedian)
@@ -890,7 +992,12 @@ def _np_nanmedian(a, axis=None, out=None, overwrite_input=False, keepdims=_NO_VA
     if out is not None and not isinstance(out, Array):
         return NotImplemented
     kd = False if keepdims is _NO_VALUE else bool(keepdims)
-    return _maybe_out(nanmedian(a, axis=axis, keepdims=kd), out)
+    arr = _as_gpu(a)
+    res = nanmedian(arr, axis=axis, keepdims=kd)
+    target = _promote_f64(_normalize_dtype(np.nanmedian(np.zeros((1,), dtype=arr.dtype)).dtype), res.device)
+    if target != res.dtype:
+        res = _cast(res, target)
+    return _maybe_out(res, out)
 
 
 @_implements(np.nanquantile)
@@ -898,7 +1005,10 @@ def _np_nanquantile(a, q, axis=None, out=None, overwrite_input=False, method="li
     if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
     kd = False if keepdims is _NO_VALUE else bool(keepdims)
-    return _maybe_out(nanquantile(a, q, axis=axis, method=method, keepdims=kd), out)
+    arr = _as_gpu(a)
+    res = nanquantile(arr, q, axis=axis, method=method, keepdims=kd)
+    res = _quantile_result_to_numpy_dtype(res, arr, q, method)
+    return _maybe_out(res, out)
 
 
 @_implements(np.nanpercentile)
@@ -906,16 +1016,36 @@ def _np_nanpercentile(a, q, axis=None, out=None, overwrite_input=False, method="
     if weights is not None or (out is not None and not isinstance(out, Array)):
         return NotImplemented
     kd = False if keepdims is _NO_VALUE else bool(keepdims)
-    return _maybe_out(nanpercentile(a, q, axis=axis, method=method, keepdims=kd), out)
+    arr = _as_gpu(a)
+    res = nanpercentile(arr, q, axis=axis, method=method, keepdims=kd)
+    res = _quantile_result_to_numpy_dtype(res, arr, q, method, percentile=True)
+    return _maybe_out(res, out)
 
 
 @_implements(np.bincount)
 def _np_bincount(x, /, weights=None, minlength=0):
-    return bincount(x, weights=weights, minlength=minlength)
+    res = bincount(x, weights=weights, minlength=minlength)
+    if weights is not None and res.dtype == float32:
+        target = _promote_f64(np.dtype(np.float64), res.device)
+        if target != res.dtype:
+            res = _cast(res, target)
+    return res
 
 
 @_implements(np.histogram)
 def _np_histogram(a, bins=10, range=None, density=None, weights=None):
+    if isinstance(bins, str):
+        arr = _as_gpu(a)
+        dev = arr.device
+        w_arg = weights.to_numpy() if isinstance(weights, Array) else weights
+        edges = _stage_np_call(
+            dev,
+            "histogram_bin_edges",
+            np.histogram_bin_edges,
+            (arr,),
+            {"bins": bins, "range": range, **({"weights": w_arg} if weights is not None else {})},
+        )
+        return histogram(arr, bins=edges, range=None, density=density, weights=weights)
     return histogram(a, bins=bins, range=range, density=density, weights=weights)
 
 
@@ -1063,7 +1193,10 @@ def _np_cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
     if norm_ax < 0 or norm_ax >= a_arr.ndim or norm_bx < 0 or norm_bx >= b_arr.ndim:
         return NotImplemented
     if a_arr.shape[norm_ax] != 3 or b_arr.shape[norm_bx] != 3:
-        return NotImplemented
+        raise ValueError(
+            "Both input arrays must be (arrays of) 3-dimensional vectors, but they are "
+            f"{a_arr.shape[norm_ax]} and {b_arr.shape[norm_bx]} dimensional instead."
+        )
     from . import linalg as _linalg
     return _linalg.cross(a_arr, b_arr, axis=axisa)
 
@@ -1114,7 +1247,7 @@ def _np_atleast_1d(*arys):
     for a in arys:
         arr = _as_gpu(a)
         res.append(arr if arr.ndim >= 1 else reshape(arr, (1,)))
-    return res[0] if len(res) == 1 else res
+    return res[0] if len(res) == 1 else tuple(res)
 
 
 @_implements(np.atleast_2d)
@@ -1127,7 +1260,7 @@ def _np_atleast_2d(*arys):
         elif arr.ndim == 1:
             arr = reshape(arr, (1, arr.shape[0]))
         res.append(arr)
-    return res[0] if len(res) == 1 else res
+    return res[0] if len(res) == 1 else tuple(res)
 
 
 @_implements(np.atleast_3d)
@@ -1142,7 +1275,7 @@ def _np_atleast_3d(*arys):
         elif arr.ndim == 2:
             arr = reshape(arr, (arr.shape[0], arr.shape[1], 1))
         res.append(arr)
-    return res[0] if len(res) == 1 else res
+    return res[0] if len(res) == 1 else tuple(res)
 
 
 @_implements(np.iscomplexobj)
@@ -1327,7 +1460,7 @@ def _np_array_split(ary, indices_or_sections, axis=0):
     arr = _as_gpu(ary)
     ax = _normalize_axis(axis, arr.ndim)
     ntotal = arr.shape[ax]
-    if isinstance(indices_or_sections, (int, np.integer)):
+    if isinstance(indices_or_sections, (int, np.integer, float, np.floating)):
         nsections = int(indices_or_sections)
         if nsections <= 0:
             raise ValueError("number sections must be larger than 0.")
@@ -1504,11 +1637,27 @@ def _nan_argminmax(a, axis, out, keepdims, *, is_max: builtins.bool):
 
 @_implements(np.nanargmax)
 def _np_nanargmax(a, axis=None, out=None, keepdims=False):
+    arr = _as_gpu(a)
+    if _is_complex_dtype(arr.dtype):
+        if out is not None and not isinstance(out, Array):
+            return NotImplemented
+        res = _stage_np_call(arr.device, "nanargmax", np.nanargmax, (arr,), {"axis": axis, "keepdims": keepdims})
+        if not isinstance(res, Array):
+            res = asarray(np.asarray(res), dtype=int32, device=arr.device)
+        return _maybe_out(res, out)
     return _nan_argminmax(a, axis, out, keepdims, is_max=True)
 
 
 @_implements(np.nanargmin)
 def _np_nanargmin(a, axis=None, out=None, keepdims=False):
+    arr = _as_gpu(a)
+    if _is_complex_dtype(arr.dtype):
+        if out is not None and not isinstance(out, Array):
+            return NotImplemented
+        res = _stage_np_call(arr.device, "nanargmin", np.nanargmin, (arr,), {"axis": axis, "keepdims": keepdims})
+        if not isinstance(res, Array):
+            res = asarray(np.asarray(res), dtype=int32, device=arr.device)
+        return _maybe_out(res, out)
     return _nan_argminmax(a, axis, out, keepdims, is_max=False)
 
 
@@ -1995,6 +2144,11 @@ def _np_einsum(*operands, out=None, casting="safe", optimize=False, **kwargs):
             rl, rr = rhs.split("...", 1)
             out_labels = list(rl) + [f"__e{i}" for i in range(ell_len)] + list(rr)
         else:
+            if ell_len > 0:
+                raise ValueError(
+                    "output has more dimensions than subscripts given in einstein sum, "
+                    "but no '...' ellipsis provided to broadcast the extra dimensions."
+                )
             out_labels = list(rhs)
     else:
         counts: dict[str, int] = {}

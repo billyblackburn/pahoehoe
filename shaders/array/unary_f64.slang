@@ -615,7 +615,12 @@ void unary_f64(uint3 tid : SV_DispatchThreadID) {
         else r = bit_cast<double>(sign | 0x3FF0000000000000ULL);
     }
     else if (op == 8u) r = x * x;
-    else if (op == 9u) r = 1.0lf / x;
+    else if (op == 9u) {
+        uint64_t bits = bit_cast<uint64_t>(x);
+        if (isnan(x)) r = x;
+        else if (isinf(x)) r = bit_cast<double>(bits & 0x8000000000000000ULL);
+        else r = 1.0lf / x;
+    }
     else if (op == 10u) r = isnan(x) ? x : max(x, 0.0lf);
     else if (op == 11u) {
         if (isnan(x)) r = x;

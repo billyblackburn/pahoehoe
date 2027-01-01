@@ -483,6 +483,58 @@ def _is_foreign_ufunc_operand(x: Any) -> builtins.bool:
     return isinstance(x, np.ndarray) or hasattr(x, "__array_ufunc__")
 
 
+_COMPLEX_NUMPY_STAGE_UFUNCS = frozenset(
+    obj for name in (
+        "maximum", "minimum", "fmax", "fmin", "less", "less_equal", "greater", "greater_equal",
+        "logical_and", "logical_or", "logical_xor", "floor_divide", "remainder", "fmod",
+        "arctan2", "hypot", "copysign", "logaddexp", "logaddexp2", "nextafter",
+    )
+    if (obj := getattr(np, name, None)) is not None
+)
+
+# Float-only unary ufuncs: NumPy promotes int32/uint32/int64/uint64 inputs to
+# float64 and 8/16-bit inputs to float16/float32. pahoe has no float16 storage,
+# so the NEP-13 path uses float64 for >=32-bit ints (when the device supports
+# shaderFloat64) and float32 for small ints/bool; Array API functions keep the
+# default 32-bit-float rule.
+_NUMPY_INT_TO_FLOAT_UFUNCS = frozenset(
+    obj for name in (
+        "acos", "acosh", "arccos", "arccosh", "arcsin", "arcsinh", "arctan", "arctanh",
+        "asin", "asinh", "atan", "atanh", "cbrt", "cos", "cosh", "exp", "exp2", "expm1",
+        "log", "log10", "log1p", "log2", "rint", "sin", "sinh", "sqrt", "tan", "tanh",
+    )
+    if (obj := getattr(np, name, None)) is not None
+)
+
+
+def _needs_numpy_ufunc_stage(ufunc: Any, method: str, inputs: tuple) -> builtins.bool:
+    """Select NumPy-exact host staging for a few semantics/dtype edge combinations.
+
+    These are supported NEP-13 surface cases whose NumPy behavior differs from the
+    Array API kernel path (integer/bool reciprocal, complex ordering/logical ops,
+    and bool-array arithmetic with non-bool scalars). Staging is counted in
+    ``Device.stats().staged_ops``.
+    """
+    if method != "__call__":
+        return False
+    if ufunc is np.reciprocal and len(inputs) == 1:
+        x = inputs[0]
+        if isinstance(x, Array):
+            return x.dtype == bool_ or x.dtype in _ALL_INT_DTYPES
+        return isinstance(x, (builtins.bool, builtins.int, np.bool_, np.integer))
+    if ufunc in _COMPLEX_NUMPY_STAGE_UFUNCS:
+        for x in inputs:
+            if (isinstance(x, Array) and _is_complex_dtype(x.dtype)) or isinstance(x, (builtins.complex, np.complexfloating)):
+                return True
+    if ufunc.nin == 2 and len(inputs) == 2:
+        a, b = inputs
+        for arr, other in ((a, b), (b, a)):
+            if isinstance(arr, Array) and arr.dtype == bool_ and not isinstance(other, (Array, builtins.bool, np.bool_)):
+                if _is_scalar(other):
+                    return True
+    return False
+
+
 def _copy_buffer_gpu(dev: Device, src_buf: Buffer, dst_buf: Buffer, n: int, dtype: np.dtype) -> None:
     if n <= 0:
         return
@@ -947,7 +999,7 @@ def _normalize_axis(axis: int, ndim: int) -> int:
     if ax < 0:
         ax += ndim
     if ax < 0 or ax >= ndim:
-        raise ValueError(f"axis {axis} is out of bounds for array of dimension {ndim}")
+        raise np.exceptions.AxisError(axis, ndim)
     return ax
 
 
@@ -960,6 +1012,19 @@ def _normalize_axes(axis: AxisArg, ndim: int) -> Optional[Tuple[int, ...]]:
     if len(set(raw)) != len(raw):
         raise ValueError(f"duplicate value in axis {axis!r}")
     return tuple(sorted(raw))
+
+
+def _normalize_reduction_axis(axis: Optional[int], ndim: int) -> Optional[int]:
+    """Normalize a scalar reduction axis; NumPy accepts 0/-1 for 0-D arrays as an all-reduction."""
+    if ndim == 0 and isinstance(axis, (int, np.integer)) and int(axis) in (0, -1):
+        return None
+    return _normalize_axis(axis, ndim)
+
+
+def _normalize_reduction_axes(axis: AxisArg, ndim: int) -> Optional[Tuple[int, ...]]:
+    if ndim == 0 and isinstance(axis, (int, np.integer)) and int(axis) in (0, -1):
+        return None
+    return _normalize_axes(axis, ndim)
 
 
 def _is_scalar(x: object) -> bool:
@@ -1046,9 +1111,15 @@ def _scalar_dtype(value: object) -> np.dtype:
         return dt if dt in _ALL_INT_DTYPES else int32
     if isinstance(value, builtins.int):
         return int32
-    if isinstance(value, (builtins.float, np.floating)):
+    if isinstance(value, np.floating):
+        dt = np.dtype(value.dtype)
+        return dt if dt in (float32, float64) else _normalize_dtype(dt)
+    if isinstance(value, builtins.float):
         return float32
-    if isinstance(value, (builtins.complex, np.complexfloating)):
+    if isinstance(value, np.complexfloating):
+        dt = np.dtype(value.dtype)
+        return dt if dt in (complex64, complex128) else _normalize_dtype(dt)
+    if isinstance(value, builtins.complex):
         return complex64
     return _normalize_dtype(np.asarray(value).dtype)
 
@@ -1586,6 +1657,31 @@ class Array:
         where_kw = kwargs.get("where", _NO_VALUE)
         if where_kw is not _NO_VALUE and _is_foreign_ufunc_operand(where_kw):
             return NotImplemented
+        if (
+            method == "__call__"
+            and len(inputs) == 1
+            and ufunc in _NUMPY_INT_TO_FLOAT_UFUNCS
+            and kwargs.get("dtype") is None
+            and isinstance(inputs[0], Array)
+            and (inputs[0].dtype == bool_ or inputs[0].dtype in _ALL_INT_DTYPES)
+        ):
+            x0 = inputs[0]
+            small = x0.dtype == bool_ or _INT_BITS.get(x0.dtype, 32) <= 16
+            target = float32 if (small or not x0.device.info().has_float64) else float64
+            inputs = (_cast(x0, target),) + inputs[1:]
+        if method == "__call__" and ufunc is np.power and len(inputs) == 2:
+            def _int_kind(v: Any) -> builtins.bool:
+                if isinstance(v, Array):
+                    return v.dtype == bool_ or v.dtype in _ALL_INT_DTYPES
+                return isinstance(v, (builtins.bool, builtins.int, np.bool_, np.integer))
+            if _int_kind(inputs[0]) and _int_kind(inputs[1]) and isinstance(inputs[1], Array):
+                exp = inputs[1]
+                if exp.size > 0 and exp.dtype in _SIGNED_INT_DTYPES:
+                    neg = np.any(np.less(exp, 0))
+                    if builtins.bool(neg.to_numpy().reshape(())):
+                        raise ValueError("Integers to negative integer powers are not allowed.")
+        if _needs_numpy_ufunc_stage(ufunc, method, inputs):
+            return self._stage_ufunc_fallback(ufunc, method, inputs, dict(kwargs))
 
         try:
             res = self._dispatch_ufunc(ufunc, method, inputs, dict(kwargs))
@@ -1656,6 +1752,8 @@ class Array:
                 np.logical_or: (any, logical_or, False, False),
             }.get(ufunc)
             if reduce_spec is None:
+                if ufunc in (np.bitwise_and, np.bitwise_or, np.bitwise_xor):
+                    return self._stage_ufunc_fallback(ufunc, method, inputs, dict(kwargs))
                 return NotImplemented
             red_fn, bin_fn, identity, accepts_dtype = reduce_spec
             has_initial = initial is not _NO_VALUE and initial is not None
@@ -3123,7 +3221,8 @@ def expand_dims(x: Array, axis: AxisArg) -> Array:
         if ax < 0 or ax > x.ndim:
             raise IndexError(f"axis {axis} is out of bounds for array of dimension {x.ndim + 1}")
         return x.reshape(x.shape[:ax] + (1,) + x.shape[ax:])
-    assert axis is not None
+    if axis is None:
+        raise TypeError("'NoneType' object cannot be interpreted as an integer")
     out_ndim = x.ndim + len(axis)
     norm = sorted(_normalize_axis(int(a), out_ndim) for a in axis)
     if len(set(norm)) != len(norm):
@@ -3247,13 +3346,26 @@ def roll(x: Array, shift: Union[int, Sequence[int]], axis: AxisArg = None) -> Ar
         x.device._record_staged("roll")
         return _array_from_numpy(np.roll(x.to_numpy(), shift, axis=axis), x.dtype, x.device)
     if axis is None:
-        sh = int(shift[0]) if isinstance(shift, (tuple, list)) else int(shift)
+        if isinstance(shift, (tuple, list)):
+            sh = builtins.sum(int(s) for s in shift)
+        else:
+            sh = int(shift)
         flat = x.reshape((-1,))
         return roll(flat, sh, axis=0).reshape(x.shape)
-    axes = (axis,) if isinstance(axis, (int, np.integer)) else tuple(axis)
-    shifts = (shift,) * len(axes) if isinstance(shift, (int, np.integer)) else tuple(shift)
-    if len(shifts) != len(axes):
-        raise ValueError("`shift` and `axis` must have the same length")
+    if isinstance(axis, (int, np.integer)):
+        axes = (axis,)
+        if isinstance(shift, (tuple, list)):
+            shifts = (builtins.sum(int(s) for s in shift),)
+        else:
+            shifts = (int(shift),)
+    else:
+        axes = tuple(axis)
+        if isinstance(shift, (tuple, list)):
+            shifts = tuple(int(s) for s in shift)
+            if len(shifts) != len(axes):
+                raise ValueError("`shift` and `axis` must have the same length")
+        else:
+            shifts = (int(shift),) * len(axes)
     back = [0] * x.ndim
     for sh, ax_raw in zip(shifts, axes):
         ax = _normalize_axis(int(ax_raw), x.ndim)
@@ -3541,7 +3653,18 @@ def split(x: Array, indices_or_sections: Union[int, Sequence[int]], axis: int = 
         step = dim // sections
         pts = list(range(0, dim + 1, step))
     else:
-        pts = [0] + [builtins.min(builtins.max(0, int(p)), dim) for p in indices_or_sections] + [dim]
+        norm_pts = []
+        for p in indices_or_sections:
+            if isinstance(p, (float, np.floating)):
+                raise TypeError("slice indices must be integers or None or have an __index__ method")
+            if isinstance(p, (int, np.integer)):
+                ip = int(p)
+            else:
+                ip = int(p.__index__())
+            if ip < 0:
+                ip += dim
+            norm_pts.append(builtins.min(builtins.max(0, ip), dim))
+        pts = [0] + norm_pts + [dim]
     out: list[Array] = []
     for st, sp in zip(pts[:-1], pts[1:]):
         key = tuple(slice(st, sp) if i == ax else slice(None) for i in range(x.ndim))
@@ -3577,7 +3700,7 @@ def hstack(arrays: Sequence[Array]) -> Array:
     return concat(arrs, axis=1)
 
 
-def meshgrid(*arrays: Array, indexing: str = "xy") -> Tuple[Array, ...]:
+def meshgrid(*arrays: Array, indexing: str = "xy", sparse: builtins.bool = False) -> Tuple[Array, ...]:
     if indexing not in ("xy", "ij"):
         raise ValueError(f"Valid values for `indexing` are 'xy' and 'ij' (got {indexing!r})")
     if not arrays:
@@ -3595,7 +3718,8 @@ def meshgrid(*arrays: Array, indexing: str = "xy") -> Tuple[Array, ...]:
     for idx, a in enumerate(arrs):
         target_ax = order[idx]
         view_shape = tuple(a.size if i == target_ax else 1 for i in range(ndim))
-        out.append(broadcast_to(a.reshape(view_shape), shape))
+        view = a.reshape(view_shape)
+        out.append(view if sparse else broadcast_to(view, shape))
     return tuple(out)
 
 
@@ -3663,21 +3787,21 @@ def matmul(a: Array, b: Array) -> Array:
 
     B = _prod(batch_shape) if batch_shape else 1
     out_shape = batch_shape + (M, N)
-    out_buf = _alloc_out(dev, out_shape, work_dtype)
-    if _prod(out_shape) > 0 and K > 0:
-        a = a.contiguous()
-        b = b.contiguous()
-        push = struct.pack("<IIII8I", B, M, N, K, *([0] * 8))
-        if work_dtype == float64:
-            kern = dev.cached_kernel("array/linalg_f64.slang", entry="matmul_batched_f64", num_buffers=3, push_bytes=48)
-            kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 31) // 32, (M + 31) // 32, B), push=push)
-        else:
-            kern = dev.cached_kernel("array/linalg.slang", entry="matmul_batched", num_buffers=3, push_bytes=48)
-            kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 63) // 64, (M + 63) // 64, B), push=push)
-    elif _prod(out_shape) > 0 and K == 0:
-        return zeros(out_shape, dtype=work_dtype, device=dev)
-
-    out = Array(out_buf, out_shape, dtype=work_dtype)
+    if _prod(out_shape) > 0 and K == 0:
+        out = zeros(out_shape, dtype=work_dtype, device=dev)
+    else:
+        out_buf = _alloc_out(dev, out_shape, work_dtype)
+        if _prod(out_shape) > 0 and K > 0:
+            a = a.contiguous()
+            b = b.contiguous()
+            push = struct.pack("<IIII8I", B, M, N, K, *([0] * 8))
+            if work_dtype == float64:
+                kern = dev.cached_kernel("array/linalg_f64.slang", entry="matmul_batched_f64", num_buffers=3, push_bytes=48)
+                kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 31) // 32, (M + 31) // 32, B), push=push)
+            else:
+                kern = dev.cached_kernel("array/linalg.slang", entry="matmul_batched", num_buffers=3, push_bytes=48)
+                kern.dispatch([a.buffer, b.buffer, out_buf], ((N + 63) // 64, (M + 63) // 64, B), push=push)
+        out = Array(out_buf, out_shape, dtype=work_dtype)
     if squeeze_a and squeeze_b:
         return out.reshape(())
     if squeeze_a:
@@ -3741,7 +3865,11 @@ def dot(a: Array, b: Array) -> Array:
 
 def vdot(a: Array, b: Array) -> Array:
     dev = _peer_device(a, b)
-    return sum(ravel(_as_gpu(a, device=dev)) * ravel(_as_gpu(b, device=dev)))
+    aa = ravel(_as_gpu(a, device=dev))
+    bb = ravel(_as_gpu(b, device=dev))
+    if aa.size != bb.size:
+        raise ValueError(f"cannot reshape array of size {bb.size} into shape ({aa.size},)")
+    return sum(conj(aa) * bb)
 
 
 def inner(a: Array, b: Array) -> Array:
@@ -3767,11 +3895,12 @@ def inner(a: Array, b: Array) -> Array:
 def _reduction_geometry(
     x: Array, axis: Optional[int], keepdims: bool
 ) -> tuple[int, int, int, Tuple[int, ...]]:
-    if axis is None:
+    ax_norm = None if axis is None else _normalize_reduction_axis(axis, x.ndim)
+    if ax_norm is None:
         outer_d, reduce_len, inner_d = 1, x.size, 1
         out_shape = (1,) * x.ndim if keepdims else ()
     else:
-        ax = _normalize_axis(axis, x.ndim)
+        ax = ax_norm
         outer_d = _prod(x.shape[:ax])
         reduce_len = x.shape[ax]
         inner_d = _prod(x.shape[ax + 1 :])
@@ -3912,7 +4041,7 @@ def _apply_multi_axis(
     *,
     empty_dtype: Optional[object] = None,
 ) -> Array:
-    axes = _normalize_axes(axis, x.ndim)
+    axes = _normalize_reduction_axes(axis, x.ndim)
     if axes is None:
         return step_fn(x, None, keepdims)
     if len(axes) == 0:
@@ -4059,15 +4188,23 @@ def any(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def mean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
+    if x.ndim == 0 and isinstance(axis, (int, np.integer)) and int(axis) in (0, -1):
+        raise np.exceptions.AxisError(axis, 0)
     if x.dtype == complex64:
         cnt = _axis_count(x.shape, axis)
         s = sum(x, axis=axis, keepdims=keepdims)
         res = s / float(cnt) if cnt > 0 else full(s.shape, complex(math.nan, math.nan), dtype=complex64, device=x.device)
         return _cast(res, dtype) if dtype is not None else res
+    if x.dtype == complex128:
+        _require_float64(x.device, "complex128 mean")
+        x.device._record_staged("mean")
+        target = _normalize_dtype(dtype) if dtype is not None else complex128
+        res_np = np.mean(x.to_numpy(), axis=axis, keepdims=keepdims, dtype=target)
+        return _array_from_numpy(np.asarray(res_np, dtype=target), target, x.device)
     if dtype is not None and _normalize_dtype(dtype) == float64 and x.dtype != float64:
         x = _cast(x, float64)
     if x.dtype == float64:
-        axes = _normalize_axes(axis, x.ndim)
+        axes = _normalize_reduction_axes(axis, x.ndim)
         if axes is None or len(axes) == 1:
             ax = None if axes is None else axes[0]
             res = _reduce_f64(x, "sum", ax, keepdims, divide_by_len=True)
@@ -4082,7 +4219,7 @@ def mean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional
         raise NotImplementedError(f"mean is not implemented for dtype {x.dtype}")
     if x.dtype != float32:
         x = _cast(x, float32)
-    axes = _normalize_axes(axis, x.ndim)
+    axes = _normalize_reduction_axes(axis, x.ndim)
     if axes is None or len(axes) == 1:
         ax = None if axes is None else axes[0]
         res = _reduce(x, "reduce_sum", "mean", ax, keepdims, divide_by_len=True)
@@ -4171,7 +4308,7 @@ def count_nonzero(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Arr
 
 
 def _axis_count(shape: Tuple[int, ...], axis: AxisArg) -> int:
-    axes = _normalize_axes(axis, len(shape))
+    axes = _normalize_reduction_axes(axis, len(shape))
     return _prod(shape) if axes is None else _prod([shape[a] for a in axes])
 
 
@@ -4179,8 +4316,9 @@ def var(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool 
     x = _as_gpu(x)
     mu = mean(x, axis=axis, keepdims=True)
     diff = x - mu
-    sq_sum = sum(square(diff), axis=axis, keepdims=keepdims)
-    denom = float(_axis_count(x.shape, axis)) - float(correction)
+    sq_elem = real(diff * conj(diff)) if _is_complex_dtype(diff.dtype) else square(diff)
+    sq_sum = sum(sq_elem, axis=axis, keepdims=keepdims)
+    denom = builtins.max(float(_axis_count(x.shape, axis)) - float(correction), 0.0)
     return sq_sum / denom
 
 
@@ -4228,7 +4366,7 @@ def _reduce_with_where_initial(
         x = where(w_arr, x, full((), fill_val, dtype=x.dtype, device=x.device))
 
     if has_initial:
-        axes = _normalize_axes(axis, x.ndim)
+        axes = _normalize_reduction_axes(axis, x.ndim)
         is_empty_red = (x.size == 0) if axes is None else builtins.any(x.shape[a] == 0 for a in axes)
         if is_empty_red:
             if axes is None:
@@ -4288,12 +4426,36 @@ def _var_std_with_where(
     is_std: builtins.bool,
 ) -> Array:
     x = _as_gpu(x)
-    if dtype is not None:
-        x = _cast(x, dtype)
-    elif not np.issubdtype(x.dtype, np.inexact):
-        x = _cast(x, float32)
     has_where = where_arg is not _NO_VALUE and where_arg is not None and where_arg is not True
     has_mean = mean_arg is not _NO_VALUE and mean_arg is not None
+    target_dt = _normalize_dtype(dtype) if dtype is not None else None
+    if (
+        target_dt is not None
+        and _is_complex_dtype(x.dtype)
+        and not _is_complex_dtype(target_dt)
+        and not has_where
+    ):
+        # NumPy computes the mean with the requested dtype (discarding the imaginary
+        # part of the mean for a real dtype) but keeps complex differences.
+        if has_mean:
+            mu = _as_gpu(mean_arg, device=x.device)
+            if _is_complex_dtype(mu.dtype):
+                mu = _cast(mu, target_dt)
+        else:
+            mu = mean(x, axis=axis, keepdims=True, dtype=target_dt)
+            if _is_complex_dtype(mu.dtype):
+                mu = _cast(mu, target_dt)
+        diff = x - mu
+        sq = sum(real(diff * conj(diff)), axis=axis, keepdims=keepdims)
+        denom = builtins.max(float(_axis_count(x.shape, axis)) - float(corr), 0.0)
+        res = sq / denom
+        if is_std:
+            res = sqrt(res)
+        return _cast(res, target_dt) if res.dtype != target_dt else res
+    if target_dt is not None:
+        x = _cast(x, target_dt)
+    elif not np.issubdtype(x.dtype, np.inexact):
+        x = _cast(x, float32)
     if has_where:
         w_arr = _as_gpu(where_arg, device=x.device)
         if w_arr.dtype != bool_:
@@ -4306,22 +4468,29 @@ def _var_std_with_where(
         sq_elem = real(diff * conj(diff)) if _is_complex_dtype(diff.dtype) else square(diff)
         sq = sum(sq_elem, axis=axis, keepdims=keepdims)
         cnt = sum(w_b, axis=axis, keepdims=keepdims).astype(sq.dtype)
-        denom = cnt - float(corr)
-        res = where(denom <= 0.0, full((), math.nan, dtype=sq.dtype, device=x.device), sq / denom)
+        denom = maximum(cnt - float(corr), zeros_like(cnt))
+        res = sq / denom
     elif has_mean:
         mu = _as_gpu(mean_arg, device=x.device)
         diff = x - mu
         sq_elem = real(diff * conj(diff)) if _is_complex_dtype(diff.dtype) else square(diff)
         sq = sum(sq_elem, axis=axis, keepdims=keepdims)
-        denom = float(_axis_count(x.shape, axis)) - float(corr)
-        res = full(sq.shape, math.nan, dtype=sq.dtype, device=x.device) if denom <= 0.0 else sq / denom
+        denom = builtins.max(float(_axis_count(x.shape, axis)) - float(corr), 0.0)
+        res = sq / denom
     else:
         res = var(x, axis=axis, correction=corr, keepdims=keepdims)
-    return sqrt(res) if is_std else res
+    res = sqrt(res) if is_std else res
+    if dtype is not None:
+        target = _normalize_dtype(dtype)
+        if target != res.dtype:
+            res = _cast(res, target)
+    return res
 
 
 def nansum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        return sum(where(isnan(x), 0, x), axis=axis, keepdims=keepdims, dtype=dtype)
     if x.dtype not in (float32, float64):
         return sum(x, axis=axis, keepdims=keepdims, dtype=dtype)
     return sum(where(isnan(x), 0.0, x), axis=axis, keepdims=keepdims, dtype=dtype)
@@ -4329,6 +4498,9 @@ def nansum(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Option
 
 def nanprod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        one = full((), complex(1.0, 0.0), dtype=x.dtype, device=x.device)
+        return prod(where(isnan(x), one, x), axis=axis, keepdims=keepdims, dtype=dtype)
     if x.dtype not in (float32, float64):
         return prod(x, axis=axis, keepdims=keepdims, dtype=dtype)
     return prod(where(isnan(x), 1.0, x), axis=axis, keepdims=keepdims, dtype=dtype)
@@ -4336,6 +4508,13 @@ def nanprod(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optio
 
 def nanmean(x: Array, axis: AxisArg = None, keepdims: bool = False, dtype: Optional[object] = None) -> Array:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        valid = logical_not(isnan(x))
+        s = sum(where(valid, x, 0), axis=axis, keepdims=keepdims)
+        real_dt = float64 if x.dtype == complex128 else float32
+        cnt = sum(valid, axis=axis, keepdims=keepdims).astype(real_dt)
+        res = s / cnt
+        return _cast(res, dtype) if dtype is not None else res
     if x.dtype not in (float32, float64):
         return mean(x, axis=axis, keepdims=keepdims, dtype=dtype)
     valid = logical_not(isnan(x))
@@ -4367,15 +4546,24 @@ def nanmin(x: Array, axis: AxisArg = None, keepdims: bool = False) -> Array:
 
 def nanvar(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool = False) -> Array:
     x = _as_gpu(x)
+    if _is_complex_dtype(x.dtype):
+        valid = logical_not(isnan(x))
+        mu = nanmean(x, axis=axis, keepdims=True)
+        diff = where(valid, x - mu, 0)
+        sq_elem = real(diff * conj(diff))
+        cnt = sum(valid, axis=axis, keepdims=keepdims).astype(float64 if x.dtype == complex128 else float32)
+        denom = maximum(cnt - float(correction), zeros_like(cnt))
+        sq = sum(sq_elem, axis=axis, keepdims=keepdims)
+        return sq / denom
     if x.dtype not in (float32, float64):
         return var(x, axis=axis, correction=correction, keepdims=keepdims)
     valid = logical_not(isnan(x))
     mu = nanmean(x, axis=axis, keepdims=True)
     diff = where(valid, x - mu, 0.0)
     cnt = sum(valid, axis=axis, keepdims=keepdims).astype(float64 if x.dtype == float64 else float32)
-    denom = cnt - float(correction)
+    denom = maximum(cnt - float(correction), zeros_like(cnt))
     sq = sum(square(diff), axis=axis, keepdims=keepdims)
-    return where(denom <= 0.0, nan, sq / denom)
+    return sq / denom
 
 
 def nanstd(x: Array, axis: AxisArg = None, correction: float = 0.0, keepdims: bool = False) -> Array:
@@ -4456,24 +4644,27 @@ def can_cast(from_: object, to: object) -> builtins.bool:
 def result_type(*arrays_and_dtypes: object) -> np.dtype:
     """Array API `result_type(*arrays_and_dtypes)` with Python/NumPy scalars.
 
-    Scalar arguments are weakly promoted against array/dtype arguments: integer
-    scalars keep an integer/float/complex result dtype, float scalars promote
+    Python scalar arguments are weakly promoted against array/dtype arguments:
+    integer/bool scalars keep the explicit result dtype, float scalars promote
     integer/bool results to float, and complex scalars promote real results to the
-    matching precision complex dtype.
+    matching precision complex dtype. NumPy scalar types (``np.generic``) keep their
+    concrete dtype, matching NumPy's strong scalar semantics.
     """
     explicit: list[np.dtype] = []
-    scalars: list[object] = []
+    py_scalars: list[object] = []
     for x in arrays_and_dtypes:
         if isinstance(x, Array):
             explicit.append(x.dtype)
-        elif isinstance(x, (builtins.bool, builtins.int, builtins.float, builtins.complex, np.generic)):
-            scalars.append(x)
+        elif isinstance(x, (builtins.bool, builtins.int, builtins.float, builtins.complex)):
+            py_scalars.append(x)
+        elif isinstance(x, np.generic):
+            explicit.append(_scalar_dtype(x))
         else:
             explicit.append(_normalize_dtype(x))
     if not explicit:
-        return _promote(*(_scalar_dtype(x) for x in scalars))
+        return _promote(*(_scalar_dtype(x) for x in py_scalars))
     out = _promote(*explicit)
-    for scalar in scalars:
+    for scalar in py_scalars:
         sdt = _scalar_dtype(scalar)
         if sdt in (float32, float64):
             if out not in (float32, float64, complex64, complex128):
@@ -4481,7 +4672,7 @@ def result_type(*arrays_and_dtypes: object) -> np.dtype:
         elif sdt in (complex64, complex128):
             if out not in (complex64, complex128):
                 out = _promote(out, sdt)
-        # bool/int scalars are weak and keep the explicit result dtype.
+        # bool/int Python scalars are weak and keep the explicit result dtype.
     return out
 
 
@@ -4850,7 +5041,30 @@ def diff(
         raise ValueError("order must be non-negative but got negative value")
     if n == 0:
         return copy(x)
-    if _is_host_int_dtype(x.dtype):
+
+    def _prepend_dtype(v: Any) -> np.dtype:
+        if isinstance(v, Array):
+            return v.dtype
+        if isinstance(v, np.generic):
+            return _normalize_dtype(v.dtype)
+        if isinstance(v, builtins.bool):
+            return bool_
+        if isinstance(v, builtins.int):
+            return int64
+        if isinstance(v, builtins.float):
+            return float64
+        if isinstance(v, builtins.complex):
+            return complex128
+        if np.ndim(v) > 0:
+            return _normalize_dtype(np.asarray(v).dtype)
+        return _normalize_dtype(np.asarray(v).dtype)
+
+    work_dtype = x.dtype
+    if prepend is not _NO_VALUE:
+        work_dtype = _promote(work_dtype, _prepend_dtype(prepend))
+    if append is not _NO_VALUE:
+        work_dtype = _promote(work_dtype, _prepend_dtype(append))
+    if _is_host_int_dtype(x.dtype) or (work_dtype != x.dtype and (x.dtype in _ALL_INT_DTYPES or _is_complex_dtype(x.dtype))):
         kwargs: Dict[str, Any] = {}
         if prepend is not _NO_VALUE:
             kwargs["prepend"] = prepend.to_numpy() if isinstance(prepend, Array) else prepend
@@ -4858,15 +5072,21 @@ def diff(
             kwargs["append"] = append.to_numpy() if isinstance(append, Array) else append
         x.device._record_staged("diff")
         res = np.diff(x.to_numpy(), n=n, axis=axis, **kwargs)
-        return _array_from_numpy(res, x.dtype, x.device)
+        return _array_from_numpy(res, _normalize_dtype(res.dtype), x.device)
     if x.dtype not in (float32, float64, int32, complex64, complex128):
         if x.dtype == bool_:
             raise TypeError("diff is not supported for boolean arrays")
         raise NotImplementedError(f"diff is not implemented for dtype {x.dtype}")
-    if x.dtype == float64:
+    if (work_dtype == float64 or x.dtype == float64) and not x.device.info().has_float64:
+        work_dtype = float32
+    if (work_dtype == complex128 or x.dtype == complex128) and not x.device.info().has_float64:
+        work_dtype = complex64
+    if work_dtype == float64 or x.dtype == float64:
         _require_float64(x.device, "float64 diff")
-    if x.dtype == complex128:
+    if work_dtype == complex128 or x.dtype == complex128:
         _require_float64(x.device, "complex128 diff")
+    if x.dtype != work_dtype:
+        x = _cast(x, work_dtype)
     if axis is None:
         x = x.reshape((x.size,))
         ax = 0
@@ -4879,8 +5099,8 @@ def diff(
             is_arr = isinstance(v, Array) or np.ndim(v) > 0
             if is_arr:
                 va = _as_gpu(v, device=dev)
-                if va.dtype != x.dtype:
-                    va = _cast(va, x.dtype)
+                if va.dtype != work_dtype:
+                    va = _cast(va, work_dtype)
                 if va.size == 1:
                     shp = list(x.shape)
                     shp[ax] = 1
@@ -4888,7 +5108,7 @@ def diff(
                 return va
             shp = list(x.shape)
             shp[ax] = 1
-            return full(tuple(shp), v, dtype=x.dtype, device=dev)
+            return full(tuple(shp), v, dtype=work_dtype, device=dev)
 
         pieces = []
         if prepend is not _NO_VALUE:
