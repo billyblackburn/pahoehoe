@@ -8,7 +8,7 @@
 
 **GPU NumPy and custom Slang kernels on Linux using stock Mesa.**
 
-Runs on AMD APUs and consumer Radeons (RADV), Intel Arc (ANV), NVIDIA, and CPU Lavapipe. Only requires `numpy` — Slang is bundled, and compatibility is tested against Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
+Runs wherever Linux Vulkan does, filling a real gap on AMD RDNA GPUs and APUs. Only requires `numpy` — Slang is bundled, and compatibility is tested against Array API, NumPy, Arrow, and DLPack ([Verified hardware](benchmarks/README.md#verified-hardware)).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/billyblackburn/pahoehoe/main/docs/assets/social-preview.png?v=4" alt="pahoehoe core runtime with sibling primitives pahoe.Array (VkBuffer) and pahoe.Image (VkImage) backed by Vulkan, Slang, and internal vkinterop, supporting four open standards (Array API, NumPy, Apache Arrow, DLPack), lazy plugins (NetworkX, Zarr v3 codecs, Awkward), and 2D/Media consumers (FFmpeg, GStreamer, Wayland, EGL)" width="840" />
