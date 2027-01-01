@@ -16,8 +16,10 @@ Runs wherever Linux Vulkan does, filling a real gap on AMD RDNA GPUs and APUs. O
 </p>
 
 > **Try it in your browser — no install:** **[pumice WebGPU playground](https://billyblackburn.github.io/pumice/)** ·
-> **[live Gray-Scott canvas](https://billyblackburn.github.io/pumice/demo/gray_scott.html)**.
-> [pumice](https://github.com/billyblackburn/pumice) is a clean-slate WebGPU port of pahoehoe's design running in Pyodide/WebAssembly: 32-bit `f32`/`i32`/`u32`/`bool` arrays, NEP-13/18 calls, a JSPI sync bridge for unmodified SciPy, 2-pass reductions and a tiled matmul, on your own GPU in a browser tab (Gray-Scott falls back to CPU if no WebGPU adapter is exposed).
+> **[Gray-Scott](https://billyblackburn.github.io/pumice/demo/gray_scott.html)** ·
+> **[Mandelbrot / Julia](https://billyblackburn.github.io/pumice/demo/fractal.html)** ·
+> **[N-body galaxies](https://billyblackburn.github.io/pumice/demo/nbody.html)**.
+> [pumice](https://github.com/billyblackburn/pumice) is a clean-slate WebGPU port of pahoehoe's design running in Pyodide/WebAssembly: 32-bit `f32`/`i32`/`u32`/`bool` arrays, NEP-13/18 calls, a JSPI sync bridge for unmodified SciPy, 2-pass reductions and a tiled matmul, on your own GPU in a browser tab (the canvas demos fall back to labelled CPU/WASM rendering if no WebGPU adapter is exposed).
 > For `float64`/`complex128`, runtime Slang compilation, autodiff, DLPack/Arrow/DuckDB, and full native performance, install `pahoe` below.
 
 ## See it in action
