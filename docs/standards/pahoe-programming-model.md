@@ -142,6 +142,17 @@ standalone language compiler. Its stack is:
   optimization level, defines, extra flags, source bytes, specialization arguments, and all
   included `.slang` module bytes (`PAHOE_CACHE_DIR` override). Both file and inline kernels use
   the same cache directory and clearing removes both sidecars.
+- **Optional precompiled built-in SPIR-V:** Built-in `.slang` kernels can be loaded from a
+  precompiled bundle (`pahoe/_spv/manifest.json` in a wheel, or `PAHOE_PRECOMPILED_DIR`). Records are
+  keyed by the built-in shader's source SHA-256 plus entry point, optimization level, and link-time
+  specialization, and carry SPIR-V bytes plus the same reflection metadata (or explicit ABI metadata
+  for multi-entry modules whose reflected bindings do not match the requested ABI). Hits go through
+  the same strict ABI validation and Vulkan pipeline creation as runtime compilation; stale,
+  missing, or corrupt records fall back to the normal Slang compiler/cache path. Inline user
+  kernels, `@pahoe.fuse`, and generated kernels are never precompiled. `PAHOE_NO_PRECOMPILED=1`
+  disables lookup. [`scripts/precompile_builtin_spv.py`](../../scripts/precompile_builtin_spv.py)
+  records bundles from a discovery workload (built-in sources only); wheel packaging of a bundle
+  is not enabled yet.
 - **Capability gating:** Optional Vulkan features (`shaderFloat64`, `shaderInt64`, external
   memory/semaphore extensions) **MUST** be gated on runtime `Device.info()` / `capabilities(dev)`
   probes and raise loudly when unavailable.
@@ -157,6 +168,8 @@ standalone language compiler. Its stack is:
 - `PAHOE_REQUIRE_VULKAN=1` — Fail pytest loudly instead of skipping if no Vulkan ICD exists.
 - `PAHOE_TRACE=1` — Print dispatch and host ↔ device transfer traces to `stderr`.
 - `PAHOE_CACHE_DIR=/path` — Override the SHA-256 `.spv` disk cache directory.
+- `PAHOE_PRECOMPILED_DIR=/path` — Override optional precompiled built-in SPIR-V bundle directory (default: packaged `pahoe/_spv/` if present).
+- `PAHOE_NO_PRECOMPILED=1` — Disable precompiled built-in SPIR-V lookup and force Slang compilation/disk cache.
 - `PAHOE_SLANGC=/path` — Override `slangc` executable path (used when falling back from in-process compilation).
 
 ## 6. Conformance and versioning

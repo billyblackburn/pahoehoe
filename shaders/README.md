@@ -74,6 +74,11 @@ kern(a_buf=a, b_buf=b, out_buf=out, alpha=1.25, beta=-0.75)
 - **Caching:** in-process Slang compilation with `slangc` reflection fallback; compiled `.spv` +
   reflection `.json` entries live in `~/.cache/pahoehoe/spv` (override with `PAHOE_CACHE_DIR`).
   Imported `.slang` module bytes are part of the cache key.
+- **Precompiled bundles (optional):** built-in kernels can also be loaded from a precompiled
+  SPIR-V + reflection bundle (`PAHOE_PRECOMPILED_DIR` or a packaged `pahoe/_spv/manifest.json`),
+  keyed by source SHA-256/entry/optimization/specialization with runtime fallback to compilation.
+  Build one with [`scripts/precompile_builtin_spv.py`](../scripts/README.md#precompile_builtin_spvpy);
+  inline/user kernels and `@pahoe.fuse` are never precompiled.
 
 ### Multi-entry modules and legacy ABI
 

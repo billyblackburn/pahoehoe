@@ -4,6 +4,9 @@ All notable changes to `pahoehoe` are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Optional precompiled built-in SPIR-V lookup (`python/pahoe/cache.py`, `runtime.py`, `scripts/precompile_builtin_spv.py`, `tests/test_precompiled_spv.py`):** built-in `.slang` kernels can be served from a precompiled bundle (`PAHOE_PRECOMPILED_DIR` or packaged `pahoe/_spv/manifest.json`) keyed by shader source SHA-256, entry point, optimization level, and specialization, with full reflection/ABI validation and transparent fallback to Slang compilation on stale/missing/corrupt records. Covers both reflected kernels and explicit-ABI multi-entry modules, and works without any runtime Slang compiler when the bundle contains the kernel (`PAHOE_NO_PRECOMPILED=1` disables lookup). Inline user kernels, `@pahoe.fuse`, and generated kernels are never precompiled; no bundle is packaged in wheels yet (`scripts/precompile_builtin_spv.py --shipped-only` builds candidate bundles for measurement). Updated `docs/standards/pahoe-programming-model.md`, `scripts/README.md`, `shaders/README.md`, and `AGENTS.md`.
+
 ### Fixed
 - **Semantic conformance audit fixes (NumPy NEP-13/18 + Array API edge cases):**
   - Scalar/bool promotion: preserved strong NumPy scalar dtypes (`np.float64`/`np.int64` etc.) and fixed bool-array arithmetic with non-bool scalars (values no longer computed in bool); bool `abs`/`square`/`conj`/shifts/`floor_divide`/`reciprocal`/`bitwise_count` and missing bool-domain errors now match NumPy; integer negative powers raise `ValueError`; huge Python float scalars overflow to `±inf`/promote like NumPy instead of raising `OverflowError`.

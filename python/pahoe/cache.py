@@ -9,13 +9,14 @@ runs when inputs actually change.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 DEFAULT_PROFILE = "glsl_450"
 DEFAULT_TARGET = "spirv"
@@ -92,6 +93,193 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Optional precompiled built-in SPIR-V bundle
+# ---------------------------------------------------------------------------
+
+_PRECOMPILED_MANIFEST_CACHE: dict[tuple[str, int, int], Optional[dict]] = {}
+PRECOMPILED_STATS = {
+    "hits": 0,
+    "misses": 0,
+    "manifest_load_ms": 0.0,
+    "kernel_ms": 0.0,
+}
+
+
+def precompiled_dir() -> Optional[Path]:
+    """Return the active precompiled SPIR-V bundle directory, if any.
+
+    ``PAHOE_PRECOMPILED_DIR`` overrides the packaged ``pahoe/_spv`` location;
+    ``PAHOE_NO_PRECOMPILED=1`` disables precompiled lookup entirely.
+    """
+    if os.environ.get("PAHOE_NO_PRECOMPILED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return None
+    override = os.environ.get("PAHOE_PRECOMPILED_DIR")
+    if override is not None:
+        if not override:
+            return None
+        p = Path(override)
+        return p if (p / "manifest.json").is_file() else None
+    pkg = Path(__file__).resolve().parent / "_spv"
+    return pkg if (pkg / "manifest.json").is_file() else None
+
+
+def precompiled_source_key(
+    rel: str,
+    entry: str,
+    *,
+    optimize: int,
+    specialize: Sequence[str] = (),
+) -> str:
+    spec = ",".join(str(v) for v in specialize)
+    return f"source|{rel}|{entry}|{int(optimize)}|{spec}"
+
+
+def precompiled_explicit_key(
+    rel: str,
+    entry: str,
+    *,
+    optimize: int,
+    num_buffers: int,
+    push_bytes: int,
+) -> str:
+    return f"explicit|{rel}|{entry}|{int(optimize)}|{int(num_buffers)}|{int(push_bytes)}"
+
+
+def load_precompiled_manifest() -> Optional[dict]:
+    """Load and cache ``manifest.json`` from the active precompiled bundle.
+
+    Freshness is checked per entry against the caller's source-text SHA-256
+    (``source_index`` + ``source_sha256``), so source checkouts with extra or
+    newer shader files and wheels shipping a shader subset both behave safely.
+    """
+    base = precompiled_dir()
+    if base is None:
+        return None
+    manifest_path = base / "manifest.json"
+    try:
+        st = manifest_path.stat()
+    except OSError:
+        return None
+    cache_key = (str(manifest_path), st.st_mtime_ns, st.st_size)
+    if cache_key in _PRECOMPILED_MANIFEST_CACHE:
+        return _PRECOMPILED_MANIFEST_CACHE[cache_key]
+    t0 = time.perf_counter()
+    manifest: Optional[dict] = None
+    try:
+        raw = json.loads(manifest_path.read_bytes())
+        if (
+            isinstance(raw, dict)
+            and raw.get("format") == 1
+            and isinstance(raw.get("entries"), dict)
+            and isinstance(raw.get("source_index"), dict)
+        ):
+            manifest = raw
+    except (OSError, ValueError, TypeError):
+        manifest = None
+    PRECOMPILED_STATS["manifest_load_ms"] += (time.perf_counter() - t0) * 1e3
+    _PRECOMPILED_MANIFEST_CACHE[cache_key] = manifest
+    return manifest
+
+
+def _resolve_precompiled_record(base: Path, rec: Any) -> Optional[dict]:
+    if not isinstance(rec, dict):
+        return None
+    spv_rel = rec.get("spv")
+    if not isinstance(spv_rel, str) or not spv_rel:
+        return None
+    spv_rel_path = Path(spv_rel)
+    if spv_rel_path.is_absolute() or ".." in spv_rel_path.parts:
+        return None
+    out = dict(rec)
+    out["spv_path"] = base / spv_rel_path
+    out["bundle_dir"] = str(base)
+    return out
+
+
+def _lookup_precompiled_text(
+    source_text: str,
+    entry: str,
+    *,
+    key_prefix: str,
+    suffix: str,
+    require_reflection: bool,
+) -> Optional[dict]:
+    base = precompiled_dir()
+    if base is None:
+        PRECOMPILED_STATS["misses"] += 1
+        return None
+    manifest = load_precompiled_manifest()
+    if manifest is None:
+        PRECOMPILED_STATS["misses"] += 1
+        return None
+    source_sha = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+    rels = manifest["source_index"].get(source_sha)
+    if isinstance(rels, str):
+        rels = [rels]
+    if not isinstance(rels, list):
+        PRECOMPILED_STATS["misses"] += 1
+        return None
+    entries = manifest["entries"]
+    for rel in rels:
+        if not isinstance(rel, str):
+            continue
+        key = f"{key_prefix}|{rel}|{entry}|{suffix}"
+        rec = entries.get(key)
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("source_sha256") != source_sha:
+            continue
+        has_reflection = rec.get("reflection") is not None
+        if require_reflection and not has_reflection:
+            continue
+        if not require_reflection and has_reflection:
+            continue
+        resolved = _resolve_precompiled_record(base, rec)
+        if resolved is not None:
+            return resolved
+    PRECOMPILED_STATS["misses"] += 1
+    return None
+
+
+def precompiled_lookup_source_text(
+    source_text: str,
+    entry: str,
+    *,
+    optimize: int,
+    specialize: Sequence[str] = (),
+) -> Optional[dict]:
+    """Look up a precompiled built-in kernel by exact source text hash."""
+    spec = ",".join(str(v) for v in specialize)
+    return _lookup_precompiled_text(
+        source_text,
+        entry,
+        key_prefix="source",
+        suffix=f"{int(optimize)}|{spec}",
+        require_reflection=True,
+    )
+
+
+def precompiled_lookup_explicit_text(
+    source_text: str,
+    entry: str,
+    *,
+    optimize: int,
+    num_buffers: int,
+    push_bytes: int,
+) -> Optional[dict]:
+    """Look up an explicit-ABI precompiled built-in kernel (no reflection metadata)."""
+    return _lookup_precompiled_text(
+        source_text,
+        entry,
+        key_prefix="explicit",
+        suffix=f"{int(optimize)}|{int(num_buffers)}|{int(push_bytes)}",
+        require_reflection=False,
+    )
 
 
 def find_slangc() -> str:

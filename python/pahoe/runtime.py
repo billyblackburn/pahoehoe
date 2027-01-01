@@ -10,6 +10,7 @@ import re
 import struct
 import sys
 import threading
+import time
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,12 +19,22 @@ from typing import Any, Iterable, Optional, Sequence, Tuple
 import numpy as np
 
 from ._pretty import fmt_bytes, render_box
-from .cache import CompileResult, compile_slang, repo_root, shader_path
+from .cache import (
+    PRECOMPILED_STATS,
+    CompileResult,
+    compile_slang,
+    precompiled_lookup_explicit_text,
+    precompiled_lookup_source_text,
+    repo_root,
+    shader_dir,
+    shader_path,
+)
 from .slang_rt import (
     _PUSH_FMT_MAP,
     Reflection,
     RuntimeCompileResult,
     _normalize_opt_level,
+    _parse_reflection,
     _spv_uses_image_or_sampler,
     compile_source_inprocess,
     compile_source_slangc,
@@ -719,6 +730,22 @@ def _iter_reflection_resources(refl: Reflection) -> tuple[tuple[int, object], ..
         entries.append((_KERNEL_RES_SAMPLER, sb))
     entries.sort(key=lambda item: item[1].binding)
     return tuple(entries)
+
+
+def _precompiled_search_paths_ok(search_paths: Optional[Iterable[str | Path]]) -> bool:
+    """Precompiled built-in records are valid only for the built-in include search path."""
+    if not search_paths:
+        return True
+    try:
+        root = shader_dir().resolve()
+    except OSError:
+        return False
+    for inc in search_paths:
+        try:
+            Path(inc).resolve().relative_to(root)
+        except (OSError, ValueError):
+            return False
+    return True
 
 
 def _validate_m1_resources(
@@ -1964,6 +1991,147 @@ class Device:
             buf.upload_bytes(bytes(alloc))
         return buf
 
+    def _create_reflected_kernel(
+        self,
+        *,
+        entry: str,
+        module_name: str,
+        spv: bytes,
+        refl: Reflection,
+        runtime_info: RuntimeCompileResult,
+        source: str,
+        slang_source: Optional[str],
+    ) -> Kernel:
+        """Validate reflection and create a Vulkan pipeline for reflected SPIR-V."""
+        m1_entries = _validate_m1_resources(refl, module_name=module_name, entry=entry, spv=spv)
+        if m1_entries is not None:
+            manifest = (_PahoeKernelResourceDescC * len(m1_entries))()
+            for i, (kind, obj) in enumerate(m1_entries):
+                manifest[i].binding = int(obj.binding)
+                manifest[i].set = int(obj.set)
+                manifest[i].kind = int(kind)
+                manifest[i].flags = 0 if getattr(obj, "used", True) else _KERNEL_RES_UNUSED_FLAG
+            spv_buf = ctypes.create_string_buffer(spv, len(spv))
+            with self._lock:
+                ptr = _lib().pahoe_kernel_create_ex(
+                    self._ptr,
+                    ctypes.addressof(spv_buf),
+                    len(spv),
+                    entry.encode("utf-8"),
+                    manifest,
+                    len(m1_entries),
+                    refl.push_bytes,
+                )
+                if not ptr:
+                    raise RuntimeError(f"pahoe_kernel_create_ex({entry}) failed: {_err()}")
+                return Kernel(
+                    self,
+                    ptr,
+                    len(refl.buffers),
+                    refl.push_bytes,
+                    reflection=refl,
+                    runtime_compile_info=runtime_info,
+                    entry=entry,
+                    source=source,
+                    slang_source=slang_source,
+                    versioned=True,
+                )
+        if len(refl.buffers) == 0:
+            raise ValueError(
+                f"Kernel {module_name}:{entry} declares 0 storage buffers; pahoehoe requires 1..8 SSBOs on set 0."
+            )
+        for expected_idx, bb in enumerate(refl.buffers):
+            if bb.set != 0 or bb.binding != expected_idx:
+                raise ValueError(
+                    f"Kernel {module_name}:{entry} violates strict pahoehoe ABI: buffer {bb.name!r} "
+                    f"uses (binding={bb.binding}, set={bb.set}), expected contiguous (binding={expected_idx}, set=0)."
+                )
+        num_buffers = len(refl.buffers)
+        spv_buf = ctypes.create_string_buffer(spv, len(spv))
+        with self._lock:
+            ptr = _lib().pahoe_kernel_create(
+                self._ptr,
+                ctypes.addressof(spv_buf),
+                len(spv),
+                entry.encode("utf-8"),
+                num_buffers,
+                refl.push_bytes,
+            )
+            if not ptr:
+                raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
+            return Kernel(
+                self,
+                ptr,
+                num_buffers,
+                refl.push_bytes,
+                reflection=refl,
+                runtime_compile_info=runtime_info,
+                entry=entry,
+                source=source,
+                slang_source=slang_source,
+            )
+
+    def _kernel_from_precompiled(
+        self,
+        rec: dict,
+        *,
+        entry: str,
+        module_name: str,
+        source_label: str,
+        slang_source: Optional[str] = None,
+    ) -> Kernel:
+        """Create a Kernel from a precompiled SPIR-V/reflection manifest record."""
+        t0 = time.perf_counter()
+        spv_bytes = Path(rec["spv_path"]).read_bytes()
+        raw_refl = rec.get("reflection")
+        if raw_refl is not None:
+            refl = _parse_reflection(raw_refl, entry)
+            info = RuntimeCompileResult(True, spv_bytes, refl, "", 0.0, True)
+            kern = self._create_reflected_kernel(
+                entry=entry,
+                module_name=module_name,
+                spv=spv_bytes,
+                refl=refl,
+                runtime_info=info,
+                source=source_label,
+                slang_source=slang_source,
+            )
+        else:
+            num_buffers = int(rec.get("num_buffers", 0))
+            push_bytes = int(rec.get("push_bytes", 0))
+            spv_buf = ctypes.create_string_buffer(spv_bytes, len(spv_bytes))
+            with self._lock:
+                ptr = _lib().pahoe_kernel_create(
+                    self._ptr,
+                    ctypes.addressof(spv_buf),
+                    len(spv_bytes),
+                    entry.encode("utf-8"),
+                    num_buffers,
+                    push_bytes,
+                )
+                if not ptr:
+                    raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
+            cinfo = CompileResult(
+                spv=spv_bytes,
+                spv_path=Path(rec["spv_path"]),
+                cache_key="precompiled",
+                cache_hit=True,
+                compile_ms=0.0,
+                reflection_json=None,
+            )
+            kern = Kernel(
+                self,
+                ptr,
+                num_buffers,
+                push_bytes,
+                compile_info=cinfo,
+                entry=entry,
+                source=source_label,
+            )
+        PRECOMPILED_STATS["hits"] += 1
+        PRECOMPILED_STATS["kernel_ms"] += (time.perf_counter() - t0) * 1e3
+        return kern
+
     def load_slang(
         self,
         source: str | Path,
@@ -1989,9 +2157,11 @@ class Device:
             search_paths = [path.parent]
             if include_dirs:
                 search_paths.extend(include_dirs)
+            source_text = path.read_text(encoding="utf-8")
+            compile_error: Optional[BaseException] = None
             try:
                 kern = self.load_slang_source(
-                    path.read_text(encoding="utf-8"),
+                    source_text,
                     entry=entry,
                     module_name=path.stem,
                     search_paths=search_paths,
@@ -2001,10 +2171,36 @@ class Device:
                 # Multi-entry built-in modules may reuse bindings across entries or omit a
                 # middle binding for a particular entry; fall back to the explicit ABI below.
                 kern = None
+            except OSError as exc:
+                # No usable Slang compiler (missing or non-runnable binary); the explicit
+                # precompiled ABI may still serve this built-in kernel.
+                compile_error = exc
+                kern = None
             if kern is not None:
                 if kern.num_buffers == int(num_buffers) and kern.push_bytes == int(push_bytes):
                     return kern
                 kern.close()
+            if use_cache:
+                # Explicit-ABI precompiled fallback (no reflection metadata in the source path).
+                prec_explicit = precompiled_lookup_explicit_text(
+                    source_text,
+                    entry,
+                    optimize=0,
+                    num_buffers=int(num_buffers),
+                    push_bytes=int(push_bytes),
+                )
+                if prec_explicit is not None:
+                    try:
+                        return self._kernel_from_precompiled(
+                            prec_explicit,
+                            entry=entry,
+                            module_name=path.stem,
+                            source_label=str(source),
+                        )
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+            if compile_error is not None:
+                raise compile_error
         res = compile_slang(
             source,
             entry=entry,
@@ -2045,6 +2241,26 @@ class Device:
         compiled through ``slangc`` with parsed ``-reflection-json`` metadata (no user attributes
         or ``specialize=``).
         """
+        spec_key = tuple(str(s) for s in (specialize or ()))
+        opt_key = _normalize_opt_level(optimize)
+        if use_cache:
+            prec = precompiled_lookup_source_text(
+                source_code, entry, optimize=opt_key, specialize=spec_key
+            )
+            if prec is not None:
+                if not _precompiled_search_paths_ok(search_paths):
+                    PRECOMPILED_STATS["misses"] += 1
+                else:
+                    try:
+                        return self._kernel_from_precompiled(
+                            prec,
+                            entry=entry,
+                            module_name=module_name,
+                            source_label=module_name,
+                            slang_source=source_code,
+                        )
+                    except (OSError, ValueError, KeyError, TypeError):
+                        PRECOMPILED_STATS["misses"] += 1
         compile_fn = compile_source_inprocess if is_inprocess_slang_available() else compile_source_slangc
         res = compile_fn(
             source_code,
@@ -2057,74 +2273,15 @@ class Device:
         )
         if not res.ok or res.reflection is None:
             raise RuntimeError(f"Slang compile failed for {module_name}:{entry}:\n{res.diagnostics}")
-        refl = res.reflection
-        m1_entries = _validate_m1_resources(refl, module_name=module_name, entry=entry, spv=res.spv)
-        if m1_entries is not None:
-            manifest = (_PahoeKernelResourceDescC * len(m1_entries))()
-            for i, (kind, obj) in enumerate(m1_entries):
-                manifest[i].binding = int(obj.binding)
-                manifest[i].set = int(obj.set)
-                manifest[i].kind = int(kind)
-                manifest[i].flags = 0 if getattr(obj, "used", True) else _KERNEL_RES_UNUSED_FLAG
-            spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
-            with self._lock:
-                ptr = _lib().pahoe_kernel_create_ex(
-                    self._ptr,
-                    ctypes.addressof(spv_buf),
-                    len(res.spv),
-                    entry.encode("utf-8"),
-                    manifest,
-                    len(m1_entries),
-                    refl.push_bytes,
-                )
-                if not ptr:
-                    raise RuntimeError(f"pahoe_kernel_create_ex({entry}) failed: {_err()}")
-                return Kernel(
-                    self,
-                    ptr,
-                    len(refl.buffers),
-                    refl.push_bytes,
-                    reflection=refl,
-                    runtime_compile_info=res,
-                    entry=entry,
-                    source=module_name,
-                    slang_source=source_code,
-                    versioned=True,
-                )
-        if len(refl.buffers) == 0:
-            raise ValueError(
-                f"Kernel {module_name}:{entry} declares 0 storage buffers; pahoehoe requires 1..8 SSBOs on set 0."
-            )
-        for expected_idx, bb in enumerate(refl.buffers):
-            if bb.set != 0 or bb.binding != expected_idx:
-                raise ValueError(
-                    f"Kernel {module_name}:{entry} violates strict pahoehoe ABI: buffer {bb.name!r} "
-                    f"uses (binding={bb.binding}, set={bb.set}), expected contiguous (binding={expected_idx}, set=0)."
-                )
-        num_buffers = len(refl.buffers)
-        spv_buf = ctypes.create_string_buffer(res.spv, len(res.spv))
-        with self._lock:
-            ptr = _lib().pahoe_kernel_create(
-                self._ptr,
-                ctypes.addressof(spv_buf),
-                len(res.spv),
-                entry.encode("utf-8"),
-                num_buffers,
-                refl.push_bytes,
-            )
-            if not ptr:
-                raise RuntimeError(f"pahoe_kernel_create({entry}) failed: {_err()}")
-            return Kernel(
-                self,
-                ptr,
-                num_buffers,
-                refl.push_bytes,
-                reflection=refl,
-                runtime_compile_info=res,
-                entry=entry,
-                source=module_name,
-                slang_source=source_code,
-            )
+        return self._create_reflected_kernel(
+            entry=entry,
+            module_name=module_name,
+            spv=res.spv,
+            refl=res.reflection,
+            runtime_info=res,
+            source=module_name,
+            slang_source=source_code,
+        )
 
     def cached_specialized_kernel(
         self,

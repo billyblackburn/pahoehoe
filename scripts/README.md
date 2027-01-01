@@ -52,6 +52,27 @@ python scripts/check_numerical_accuracy.py               # Markdown table for de
 VK_DRIVER_FILES=/path/to/icd.json python scripts/check_numerical_accuracy.py --json
 ```
 
+### `precompile_builtin_spv.py`
+
+Records compiled built-in kernels during a pytest discovery workload (built-in `.slang` sources only;
+inline/user kernels and `@pahoe.fuse` are never recorded) and writes a content-addressed precompiled
+SPIR-V bundle (`manifest.json` + `spv/*.spv`) for the optional runtime lookup. The runtime validates
+each entry against the shader source SHA-256, entry point, optimization level, and specialization,
+falling back to normal Slang compilation on a miss; `tests/test_precompiled_spv.py` covers both
+reflected and explicit-ABI paths. `--shipped-only` restricts the bundle to the 75 shader files
+installed by the wheel (excluding repo-only `domains/`, `mini_llama.slang`, `gguf_quant.slang`, `hmc.slang`).
+Wheel packaging of a bundle is not enabled yet.
+
+```bash
+PYTHONPATH=python .pixi/envs/default/bin/python scripts/precompile_builtin_spv.py \
+  --out /path/to/bundle --shipped-only -- \
+  -q tests --ignore=tests/test_c_sdk.py
+
+PAHOE_PRECOMPILED_DIR=/path/to/bundle PYTHONPATH=python \
+  .pixi/envs/default/bin/python examples/quickstart.py
+PAHOE_NO_PRECOMPILED=1 PYTHONPATH=python .pixi/envs/default/bin/python examples/quickstart.py
+```
+
 ### `make_promo.py`
 
 Renders optional 30-second promo assets locally from a live GPU N-body run and Slang renderer

@@ -65,4 +65,6 @@ pixi run bench               # Run benchmarks and write benchmarks/results/<gpu>
 - `PAHOE_REQUIRE_VULKAN=1` — Fail pytest loudly instead of skipping if no Vulkan device is found.
 - `PAHOE_TRACE=1` — Print stderr trace lines for dispatches and host<->device transfers (or use `Device.stats()` / `Device.reset_stats()`).
 - `PAHOE_CACHE_DIR=/path` — Override SHA-256 `.spv` disk cache location.
+- `PAHOE_PRECOMPILED_DIR=/path` — Override optional precompiled built-in SPIR-V bundle directory (default: packaged `pahoe/_spv/` if present).
+- `PAHOE_NO_PRECOMPILED=1` — Disable precompiled built-in SPIR-V lookup and force Slang compilation/disk cache.
 - `PAHOE_SLANGC=/path/to/slangc` — Override `slangc` binary (falls back to bundled in-process `libslang-compiler.so` if absent).
