@@ -81,6 +81,11 @@ pixi run test-lavapipe                                # full suite + VVL on Mesa
 pixi run test-lavapipe-bundle                         # same, while regenerating python/pahoe/_spv for wheels/sdists
 ```
 
+On FreeBSD with a native Slang build outside the ports prefix, export `SLANG_ROOT=/path/to/slang`
+(plus its library directory on `LD_LIBRARY_PATH`) before running `tests/test_c_sdk.py` so the C
+SDK build uses the native `slang.h`/`libslang-compiler.so` instead of any Linuxulator copy under
+`/usr/local`.
+
 Official Python Array API 2025.12 suite (clones `array-api-tests` into `/tmp` and installs Hypothesis
 deps into a temp target; no runtime dependency changes):
 

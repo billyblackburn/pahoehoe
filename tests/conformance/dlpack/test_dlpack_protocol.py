@@ -19,7 +19,12 @@ pytestmark = pytest.mark.vulkan
 
 
 def _fd_count() -> int:
-    return len(os.listdir("/proc/self/fd"))
+    for fd_dir in ("/proc/self/fd", "/dev/fd"):
+        try:
+            return len(os.listdir(fd_dir))
+        except OSError:
+            continue
+    raise RuntimeError("cannot count open file descriptors: neither /proc/self/fd nor /dev/fd is available")
 
 
 @pytest.fixture(scope="module")

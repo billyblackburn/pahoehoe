@@ -347,6 +347,7 @@ target_compile_options(pahoe_cpp_runtime_only PRIVATE -Wall -Wextra -Wpedantic -
                     # drops -lpahoe if it appears before the source file.
                     str(SMOKE_SOURCE),
                     *flags,
+                    "-lm",
                     "-o",
                     str(pc_exe),
                 ],
@@ -366,6 +367,7 @@ target_compile_options(pahoe_cpp_runtime_only PRIVATE -Wall -Wextra -Wpedantic -
                     "-Wl,--allow-shlib-undefined",
                     str(ARROW_SOURCE),
                     *flags,
+                    "-lm",
                     "-o",
                     str(pc_arrow_exe),
                 ],

@@ -2,6 +2,11 @@
 
 All notable changes to `pahoehoe` are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **FreeBSD / NumPy 2.4 test portability (`csrc/CMakeLists.txt`, `tests/conformance/{dlpack,array_api}`, `tests/test_sort_scan.py`, `tests/test_c_sdk.py`, `tests/README.md`):** link `libm` explicitly for C/C++ SDK examples (CMake targets and pkg-config test compiles), fall back from `/proc/self/fd` to `/dev/fd` for DLPack FD-leak checks, guard NumPy 2.5-only `np.sort(..., descending=True)` reference calls on NumPy 2.4, and make complex64 C99 special-value checks stable across NumPy 2.4/2.5 changes in `cos`/`cosh` signed-zero and `pow` results. Documented `SLANG_ROOT` for native-Slang C SDK builds on FreeBSD.
+
 ## [0.6.2] - 2027-01-01
 
 Correctness-and-cold-start patch release — hardens NumPy NEP-13/18 semantic edge cases (scalar/bool promotion, reductions, quantiles, sorting, histogram, linalg, FFT), adds integer `np.linalg.*` float64 promotion and 0-d `round()`, GPU complex `diag()` and N-D fancy-index assignment, optional precompiled built-in SPIR-V (shipped in wheels and sdists), and makes the Array API 32-bit Python-literal dtype default prominent in the docs.

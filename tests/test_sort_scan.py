@@ -3,6 +3,8 @@ bincount/histogram/rankdata, NEP-18 dispatch, and Array API 2025.12 additions.""
 
 from __future__ import annotations
 
+import inspect
+
 import numpy as np
 import pahoe
 import pytest
@@ -400,11 +402,14 @@ def test_nep18_sort_partition_and_topk(dev):
     x = pahoe.asarray(x_np, device=dev)
     np.testing.assert_allclose(np.sort(x, axis=1).to_numpy(), np.sort(x_np, axis=1))
     np.testing.assert_array_equal(np.argsort(x, axis=1).to_numpy(), np.argsort(x_np, axis=1, kind="stable"))
-    np.testing.assert_allclose(np.sort(x, axis=1, descending=True).to_numpy(), np.sort(x_np, axis=1)[:, ::-1])
-    np.testing.assert_array_equal(
-        np.argsort(x, axis=1, descending=True).to_numpy(),
-        np.argsort(-x_np, axis=1, kind="stable"),
-    )
+    # NumPy 2.5 added descending= to np.sort/np.argsort; guard so the reference
+    # check also runs against NumPy 2.4 (e.g. FreeBSD test VM).
+    if "descending" in inspect.signature(np.sort).parameters:
+        np.testing.assert_allclose(np.sort(x, axis=1, descending=True).to_numpy(), np.sort(x_np, axis=1)[:, ::-1])
+        np.testing.assert_array_equal(
+            np.argsort(x, axis=1, descending=True).to_numpy(),
+            np.argsort(-x_np, axis=1, kind="stable"),
+        )
 
     part = pahoe.partition(x, 3, axis=1).to_numpy()
     sorted_x = np.sort(x_np, axis=1)

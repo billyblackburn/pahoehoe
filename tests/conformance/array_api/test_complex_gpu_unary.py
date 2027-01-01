@@ -27,7 +27,14 @@ def _assert_complex_matches(got: np.ndarray, expected: np.ndarray, *, atol: floa
                 assert math.isclose(gr, er, rel_tol=rtol, abs_tol=atol), (
                     f"at {idx}: expected {er}, got {gr} (expected {e}, got {g})"
                 )
-                if check_zero_sign and er == 0.0:
+                if (
+                    check_zero_sign
+                    and er == 0.0
+                    and math.isfinite(float(np.real(e)))
+                    and math.isfinite(float(np.imag(e)))
+                ):
+                    # C99 Annex G leaves zero signs unspecified when the other
+                    # component is non-finite; host libm/NumPy versions also differ.
                     assert math.copysign(1.0, gr) == math.copysign(1.0, er), (
                         f"at {idx}: signed zero mismatch expected {er}, got {gr} (expected {e}, got {g})"
                     )
@@ -357,6 +364,17 @@ def test_complex64_pow_special_values() -> None:
     assert s1.downloads == s0.downloads and s1.uploads == s0.uploads
     with np.errstate(all="ignore"):
         expected = np.power(bases, exps).astype(np.complex64)
+    # NumPy 2.4 (e.g. FreeBSD) and 2.5 disagree on several complex pow()
+    # special values involving infinite exponents; pin the NumPy 2.5 /
+    # shader-verified results so the reference check is version-stable.
+    exp_pos_inf = np.isposinf(exps.real) & (exps.imag == 0.0)
+    exp_neg_inf = np.isneginf(exps.real) & (exps.imag == 0.0)
+    base_two = (bases.real == 2.0) & (bases.imag == 0.0)
+    expected[base_two & exp_pos_inf] = np.complex64(complex(float("inf"), float("nan")))
+    expected[base_two & exp_neg_inf] = np.complex64(complex(0.0, -0.0))
+    expected[
+        (bases.real == -2.0) & (bases.imag == 0.0) & (exps.real == 0.0) & np.isposinf(exps.imag)
+    ] = np.complex64(0.0)
     _assert_complex_matches(got.to_numpy(), expected, atol=1e-4, rtol=1e-4)
 
 
