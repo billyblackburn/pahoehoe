@@ -119,7 +119,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 **Not a new framework** — it runs NumPy and custom Slang kernels on the GPU driver Linux already ships.
 
 - **Stock Linux drivers.** Uses Mesa/Vulkan on Arch, Fedora, and SteamOS (primary: AMD **RADV**; also Intel **ANV**, NVIDIA, CPU Lavapipe). Slang is bundled — no vendor SDK or older LTS kernel needed.
-- **Built for consumer AMD.** AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) targets Instinct datacenter GPUs, not consumer Radeons or APUs *(see FAQ below)*. `pahoehoe` isn’t a drop-in for it — it fills the NumPy and Slang kernel gap over Mesa RADV.
+- **Built for consumer AMD (RDNA 1–4 & APUs).** Official ROCm omits RDNA 1 and consumer RDNA 2 APUs/midrange cards (like Steam Deck); even on supported RDNA 3/4 cards, AMD’s [Data Science stack](https://rocm.docs.amd.com/projects/datascience/en/latest/about/compatibility-matrix.html) is still Instinct-only ([see FAQ](#consumer-amd-faq)). `pahoehoe` skips ROCm/HIP/KFD — it compiles NumPy ops and custom Slang kernels to SPIR-V and runs them over Vulkan on stock Mesa RADV across RDNA 1–4 *(not a drop-in for `hipDF`/`hipVS`)*.
 - **Only requires `numpy`.** Everything else is optional, lazy, or connected through open standards (Array API, NEP-13/18, DLPack, Arrow, DMA-BUF).
 - **No silent CPU fallbacks.** Unimplemented `np.*` calls return `NotImplemented` by default. Host-staged ops show up in `device.stats().staged_ops`, and `with pahoe.cpu_fallback():` is opt-in.
 
@@ -135,6 +135,7 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 > *Built for humans and coding agents — [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt) · [Programming Model & Runtime Contract](docs/standards/pahoe-programming-model.md).*
 
+<a id="consumer-amd-faq"></a>
 <details>
 <summary><strong>FAQ: Using AMD Data Science (hipDF / hipRAFT / hipVS) on a consumer Radeon or Ryzen AI APU?</strong></summary>
 
@@ -142,8 +143,8 @@ pixi run bench                 # writes benchmarks/results/<gpu>.json
 
 - AMD Data Science 26.10 (`hipDF 4.0`, `hipMM 5.0`, `hipRAFT 2.0`, `hipVS 2.0`, `dask-hip 2.0`) lists **MI355X (`gfx950`)**, **MI300X/MI325X (`gfx942`)**, and **MI210/MI250 (`gfx90a`)** on Ubuntu 22.04/24.04 with ROCm 10.0 as its supported platform — see the [compatibility matrix](https://rocm.docs.amd.com/projects/datascience/en/docs-26.10/about/compatibility-matrix.html) and [hipDF 4.0 system requirements](https://rocm.docs.amd.com/projects/hipDF/en/docs-26.10/install/hipDF-support.html). Consumer Radeons and Ryzen AI APUs are not in that supported install matrix.
 - **Nuance:** hipDF 26.03 added **experimental source-build support** for RDNA targets `gfx1100`, `gfx1101` (RDNA3) and `gfx1200`, `gfx1201` (RDNA4); it is experimental, hipDF-only, and not packaged/supported consumer hardware. The other Data Science components (`hipMM`, `hipRAFT`, `hipVS`, `dask-hip`) are officially Instinct-targeted; community source-build experiments exist (e.g. hipVS on RX 7900 XTX), but they are not supported consumer packages.
-- **Core ROCm** supports select recent Radeon RX (e.g. RX 7900/9000 series) and Ryzen AI Max/300 APUs (including Ryzen AI 300 support in ROCm 10.2) on specific Ubuntu releases, but core ROCm driver support does not imply the Data Science packages support those cards.
-- `pahoehoe` is **not** a drop-in replacement for hipDF’s DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip. It is a NumPy/Array-API compute and custom Slang kernel runtime over stock Mesa RADV on consumer Radeon GPUs/APUs (plus Intel Arc ANV, NVIDIA, and CPU Lavapipe), with `numpy` as the only required Python dependency. If you need GPU DataFrames or vector search specifically, hipDF/hipVS on Instinct or CPU pandas/Polars/DuckDB remain the relevant tools.
+- **Core ROCm vs. Data Science:** Core ROCm omits RDNA 1 and many consumer RDNA 2 APUs/midrange parts (like Steam Deck), and even where core ROCm supports select recent Radeon RX (e.g. RX 7900/9000 series) and Ryzen AI Max/300 APUs on Ubuntu LTS / RHEL, that does **not** include packaged Data Science stack support.
+- **How `pahoehoe` works there (and what it isn’t):** `pahoehoe` skips ROCm/HIP/KFD completely — it compiles NumPy/Array-API ops and custom Slang kernels to standard SPIR-V and dispatches them over Vulkan 1.2+ on stock Mesa RADV across RDNA 1–4 and APUs (plus Intel Arc ANV, NVIDIA, and CPU Lavapipe), with `numpy` as the only required Python dependency. It is **not** a drop-in replacement for hipDF’s DataFrame API, hipMM, hipRAFT, hipVS, or dask-hip; if you need GPU DataFrames or vector search specifically, hipDF/hipVS on Instinct or CPU pandas/Polars/DuckDB remain the relevant tools.
 
 </details>
 
