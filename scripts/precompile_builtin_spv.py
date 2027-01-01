@@ -71,21 +71,18 @@ def _is_shipped_shader(rel: str) -> bool:
     )
 
 
-def _kernel_artifacts(kern: runtime_mod.Kernel) -> tuple[bytes, dict | None, float]:
+def _kernel_artifacts(kern: runtime_mod.Kernel) -> tuple[bytes, dict | None]:
     spv = b""
-    compile_ms = 0.0
     if kern.runtime_compile_info is not None and kern.runtime_compile_info.spv:
         spv = bytes(kern.runtime_compile_info.spv)
-        compile_ms = float(kern.runtime_compile_info.compile_ms or 0.0)
     elif kern.compile_info is not None and kern.compile_info.spv:
         spv = bytes(kern.compile_info.spv)
-        compile_ms = float(kern.compile_info.compile_ms or 0.0)
     refl = None
     if kern.reflection is not None:
         refl = json.loads(_reflection_to_json(kern.reflection))
     if not spv:
         raise RuntimeError(f"kernel {kern.entry} produced no SPIR-V bytes to record")
-    return spv, refl, compile_ms
+    return spv, refl
 
 
 def main() -> int:
@@ -103,8 +100,14 @@ def main() -> int:
     if not pytest_args:
         parser.error("provide discovery pytest arguments after `--`")
 
-    # Ensure discovery uses real compilation, never an existing precompiled bundle.
-    os.environ.pop("PAHOE_PRECOMPILED_DIR", None)
+    # Isolate discovery from any packaged/generated bundle (including a previous
+    # ``python/pahoe/_spv``): tests run real Slang compilation, except tests that
+    # explicitly point PAHOE_PRECOMPILED_DIR at their own temporary bundle.
+    os.environ["PAHOE_PRECOMPILED_DIR"] = ""
+    out_dir: Path = ns.out
+    if not ns.no_clean:
+        shutil.rmtree(out_dir / "spv", ignore_errors=True)
+        (out_dir / "manifest.json").unlink(missing_ok=True)
 
     debug_records: dict[str, dict] = {}
     source_by_hash, sha_by_rel = _shader_source_index()
@@ -112,7 +115,7 @@ def main() -> int:
     def record(key: str, *, rel: str, entry: str, optimize: int, specialize: tuple[str, ...], kind: str, kern: runtime_mod.Kernel) -> None:
         if ns.shipped_only and not _is_shipped_shader(rel):
             return
-        spv, refl, compile_ms = _kernel_artifacts(kern)
+        spv, refl = _kernel_artifacts(kern)
         spv_sha = hashlib.sha256(spv).hexdigest()
         rec = {
             "kind": kind,
@@ -126,7 +129,6 @@ def main() -> int:
             "reflection": refl,
             "num_buffers": int(kern.num_buffers),
             "push_bytes": int(kern.push_bytes),
-            "compile_ms": compile_ms,
         }
         old = debug_records.get(key)
         if old is not None:
@@ -242,12 +244,11 @@ def main() -> int:
     t0 = time.perf_counter()
     rc = int(pytest.main(pytest_args))
     elapsed = time.perf_counter() - t0
+    if rc != 0:
+        print(f"pytest failed (rc={rc}); not writing precompiled bundle to {out_dir}", file=sys.stderr)
+        return rc
 
-    out_dir: Path = ns.out
     out_dir.mkdir(parents=True, exist_ok=True)
-    if not ns.no_clean:
-        shutil.rmtree(out_dir / "spv", ignore_errors=True)
-        (out_dir / "manifest.json").unlink(missing_ok=True)
     spv_dir = out_dir / "spv"
     spv_dir.mkdir(parents=True, exist_ok=True)
 
@@ -276,7 +277,6 @@ def main() -> int:
             "reflection": rec["reflection"],
             "num_buffers": rec["num_buffers"],
             "push_bytes": rec["push_bytes"],
-            "compile_ms_observed": round(rec["compile_ms"], 3),
         }
         by_kind[rec["kind"]] = by_kind.get(rec["kind"], 0) + 1
         modules.add(rec["module"])
@@ -296,7 +296,6 @@ def main() -> int:
         json.dumps(manifest, separators=(",", ":"), sort_keys=True), encoding="utf-8"
     )
     manifest_bytes = (out_dir / "manifest.json").stat().st_size
-    total_bundle = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
     summary = {
         "pytest_rc": rc,
         "discovery_seconds": round(elapsed, 2),
@@ -305,11 +304,10 @@ def main() -> int:
         "unique_spv": len(spv_paths),
         "spv_bytes": total_raw,
         "manifest_bytes": manifest_bytes,
-        "bundle_bytes": total_bundle,
+        "bundle_bytes": manifest_bytes + total_raw,
         "by_kind": by_kind,
         "modules": len(modules),
     }
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("precompiled bundle written:", out_dir)
     print(json.dumps(summary, indent=2))
     return rc

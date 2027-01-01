@@ -66,3 +66,15 @@ def test_no_hardcoded_developer_home_paths():
         if "/home/" + "deck" in text:
             bad.append(str(path.relative_to(ROOT)))
     assert not bad, f"hardcoded developer home paths found: {bad}"
+
+
+def test_precompiled_bundle_packaging_config_in_sync():
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'sdist.include = [' in pyproject
+    assert '"python/pahoe/_spv/manifest.json"' in pyproject
+    assert '"python/pahoe/_spv/spv/*.spv"' in pyproject
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert "python/pahoe/_spv/" in gitignore
+    pixi = (ROOT / "pixi.toml").read_text(encoding="utf-8")
+    assert "test-lavapipe-bundle" in pixi
+    assert "scripts/precompile_builtin_spv.py" in pixi

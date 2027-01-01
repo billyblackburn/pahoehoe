@@ -11,6 +11,7 @@ wheelhouse/
 python/pahoe/libpahoe.so
 python/pahoe/libpahoe_slang.so
 python/pahoe/_shaders/
+python/pahoe/_spv/
 examples/rust/target/
 examples/rust/Cargo.lock
 docs/assets/promo.mp4

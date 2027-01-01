@@ -151,8 +151,10 @@ standalone language compiler. Its stack is:
   missing, or corrupt records fall back to the normal Slang compiler/cache path. Inline user
   kernels, `@pahoe.fuse`, and generated kernels are never precompiled. `PAHOE_NO_PRECOMPILED=1`
   disables lookup. [`scripts/precompile_builtin_spv.py`](../../scripts/precompile_builtin_spv.py)
-  records bundles from a discovery workload (built-in sources only); wheel packaging of a bundle
-  is not enabled yet.
+  records bundles from a discovery workload (built-in sources only). Release wheels and sdists
+  include a generated wheel-scoped bundle under `pahoe/_spv/` (built during the full Lavapipe CI
+  test run by `pixi run test-lavapipe-bundle`, gitignored in source checkouts, and included via
+  `sdist.include`); source checkouts without a generated bundle fall back to Slang compilation.
 - **Capability gating:** Optional Vulkan features (`shaderFloat64`, `shaderInt64`, external
   memory/semaphore extensions) **MUST** be gated on runtime `Device.info()` / `capabilities(dev)`
   probes and raise loudly when unavailable.

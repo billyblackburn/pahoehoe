@@ -78,6 +78,7 @@ pixi run pytest -q tests/ --ignore=tests/conformance  # fast functional slice
 pixi run pytest -q tests/conformance/                 # focused four-surface conformance
 pixi run test-vvl                                     # full suite + Vulkan validation layers
 pixi run test-lavapipe                                # full suite + VVL on Mesa Lavapipe (CPU)
+pixi run test-lavapipe-bundle                         # same, while regenerating python/pahoe/_spv for wheels/sdists
 ```
 
 Official Python Array API 2025.12 suite (clones `array-api-tests` into `/tmp` and installs Hypothesis

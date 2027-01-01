@@ -40,9 +40,9 @@ jobs:
           pixi run build
           pixi run install-editable
 
-      - name: Run full pytest suite and plain Python examples on Vulkan (Lavapipe + VVL)
+      - name: Run full pytest suite (records shipped precompiled SPIR-V bundle) and plain Python examples on Vulkan (Lavapipe + VVL)
         run: |
-          pixi run test-lavapipe
+          pixi run test-lavapipe-bundle
           pixi run bash -c '
             set -e
             LVP_ICD=$(ls "$CONDA_PREFIX/share/vulkan/icd.d"/lvp_icd*.json /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
@@ -76,6 +76,11 @@ jobs:
           import pahoe, numpy as np
           assert pahoe.shader_dir().name == "_shaders"
           assert pahoe.is_inprocess_slang_available()
+          assert pahoe.cache.precompiled_dir() is not None
+          assert pahoe.cache.precompiled_dir().name == "_spv"
+          with pahoe.Device() as dev:
+              k = dev.cached_kernel("array/unary.slang", entry="unary_exp", num_buffers=2, push_bytes=12)
+              assert k.runtime_compile_info is not None and k.runtime_compile_info.cache_hit
           x = pahoe.asarray([1.0, 2.0, 3.0, 4.0]).reshape(1, 4)
           y = pahoe.nn.softmax(x).to_numpy()
           assert abs(float(y.sum()) - 1.0) < 1e-5

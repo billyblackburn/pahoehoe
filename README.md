@@ -89,7 +89,7 @@ void exp_f32(uint3 tid : SV_DispatchThreadID) {
 Requires **Python ≥ 3.10**, **Linux `x86_64` or `aarch64`** *(Linux-only; Windows/macOS out of scope)*, a **Vulkan 1.2+ driver** (`libvulkan.so.1`), and **`numpy>=1.24`**.
 
 ```bash
-pip install pahoehoe           # prebuilt Linux x86_64 + aarch64 wheels (bundles Slang)
+pip install pahoehoe           # prebuilt Linux x86_64 + aarch64 wheels (bundles Slang + precompiled built-in SPIR-V)
 pahoe doctor --json            # end-to-end compile -> dispatch -> download health check
 ```
 
@@ -99,6 +99,7 @@ pahoe doctor --json            # end-to-end compile -> dispatch -> download heal
 Published `v0.6.1` wheels (`pahoehoe-0.6.1-py3-none-manylinux_2_24_x86_64.whl` and `pahoehoe-0.6.1-py3-none-manylinux_2_24_aarch64.whl`) target the `manylinux_2_24` floor (Ubuntu 20.04+/Debian 10+ baseline, Fedora, Arch, DGX OS). See [Verified hardware](benchmarks/README.md#verified-hardware) for exact GPUs and evidence.
 
 - Bundles upstream Slang `2026.24.2` (referenced glibc symbols stay within the `manylinux_2_24` floor; `libpahoe.so` maxes out at `GLIBC_2.14`).
+- Published wheels and sdists include a wheel-scoped precompiled built-in SPIR-V bundle (`pahoe/_spv/`), validated against shader source hashes with runtime fallback to Slang compilation; set `PAHOE_NO_PRECOMPILED=1` to disable it. Source checkouts without a generated bundle compile from Slang.
 - No extra Python dependencies; only the system Vulkan loader (`libvulkan.so.1`) is required at runtime.
 - Optional `shaderFloat64` / `shaderInt64` paths gate cleanly on device capabilities.
 

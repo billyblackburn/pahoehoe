@@ -13,6 +13,7 @@ pixi run lint                # ruff check python/ tests/ benchmarks/ examples/ a
 pixi run test-vvl            # Full pytest suite on local GPU + PAHOE_VALIDATION=1
 pixi run app-array-api       # Plain-Python surface app live viewer (also app-numpy/arrow/dlpack/image/networkx + app-nbody/...)
 pixi run test-lavapipe       # Full pytest suite on Mesa Lavapipe + PAHOE_VALIDATION=1 + PAHOE_REQUIRE_VULKAN=1
+pixi run test-lavapipe-bundle # Same full suite while regenerating python/pahoe/_spv (gitignored; shipped in wheels/sdists)
 pixi run pahoe doctor --json # Full end-to-end compile -> dispatch -> download health check
 pixi run pahoe run shader.slang --describe --json  # Compile + reflect (or dispatch with --input/--param/--output)
 pixi run wheel-repaired      # Build self-contained manylinux wheel via auditwheel (--exclude libvulkan.so.1)

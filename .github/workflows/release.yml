@@ -48,12 +48,12 @@ jobs:
           pixi-version: latest
           cache: true
 
-      - name: Lint and run full Lavapipe + Validation Layers test suite
+      - name: Lint and run full Lavapipe + Validation Layers test suite (records shipped precompiled SPIR-V bundle)
         run: |
           pixi run lint
           pixi run build
           pixi run install-editable
-          pixi run test-lavapipe
+          pixi run test-lavapipe-bundle
 
       - name: Build portable manylinux wheel (upstream Slang glibc-2.28)
         env:
@@ -122,6 +122,10 @@ jobs:
           VK_DRIVER_FILES="$LVP_ICD" VK_ICD_FILENAMES="$LVP_ICD" "$TMPV/venv/bin/python" -c '
           import pahoe, numpy as np
           assert pahoe.is_inprocess_slang_available()
+          assert pahoe.cache.precompiled_dir() is not None
+          with pahoe.Device() as dev:
+              k = dev.cached_kernel("array/unary.slang", entry="unary_exp", num_buffers=2, push_bytes=12)
+              assert k.runtime_compile_info is not None and k.runtime_compile_info.cache_hit
           y = pahoe.nn.softmax(pahoe.asarray([[1., 2., 3., 4.]])).to_numpy()
           assert abs(float(y.sum()) - 1.0) < 1e-5
           arr = pahoe.asarray([1.0, 2.0, 3.0, 4.0])

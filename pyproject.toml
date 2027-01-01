@@ -77,6 +77,10 @@ sdist.exclude = [
     "apps",
     "repros",
 ]
+sdist.include = [
+    "python/pahoe/_spv/manifest.json",
+    "python/pahoe/_spv/spv/*.spv",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

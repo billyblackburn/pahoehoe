@@ -61,9 +61,18 @@ each entry against the shader source SHA-256, entry point, optimization level, a
 falling back to normal Slang compilation on a miss; `tests/test_precompiled_spv.py` covers both
 reflected and explicit-ABI paths. `--shipped-only` restricts the bundle to the 75 shader files
 installed by the wheel (excluding repo-only `domains/`, `mini_llama.slang`, `gguf_quant.slang`, `hmc.slang`).
-Wheel packaging of a bundle is not enabled yet.
+`pixi run test-lavapipe-bundle` runs the full Lavapipe suite through this recorder with
+`--shipped-only --out python/pahoe/_spv`, so release wheels/sdists include a fresh wheel-scoped
+bundle (the generated directory is gitignored; `pyproject.toml` explicitly includes
+`manifest.json` and `spv/*.spv` via `sdist.include`). Source checkouts without a generated bundle
+fall back transparently to Slang compilation. The recorder isolates discovery from any existing
+bundle and does not write output if the discovery pytest run fails.
 
 ```bash
+# Regenerate the wheel-scoped bundle while running the full Lavapipe + VVL suite:
+pixi run test-lavapipe-bundle
+
+# Or record an arbitrary discovery workload to a separate directory:
 PYTHONPATH=python .pixi/envs/default/bin/python scripts/precompile_builtin_spv.py \
   --out /path/to/bundle --shipped-only -- \
   -q tests --ignore=tests/test_c_sdk.py
